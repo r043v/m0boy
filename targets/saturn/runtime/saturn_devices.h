@@ -131,6 +131,9 @@ void saturn_dmac_advance(Saturn *s, unsigned cycles);
 void saturn_slave_idle(Saturn *s, uint64_t target);
 void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value);
 void saturn_cd_reset(Saturn *s);
+void saturn_cd_open_lid(Saturn *s);    /* the player opens the lid: status OPEN, DCHG (ST-162 4.1) */
+void saturn_cd_close_lid(Saturn *s);   /* closes it: the drive reads the disc now in (saturn_change_disc) */
+int saturn_cd_lid_open(const Saturn *s);
 /* Drive timing of movie replays: the TAS reference is BizHawk's Saturnus, whose cdb.cpp defines the seek clock.
  * Off by default: the normal model follows the Sega Saturn stroke specification. */
 void saturn_cd_set_reference_seek(Saturn *s, int on);

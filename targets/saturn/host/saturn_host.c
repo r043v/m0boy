@@ -1,5 +1,6 @@
 #include "saturn_uses.h"
 #include "saturn_image.h"
+#include "saturn_devices.h"
 #if __has_include("m0_native_code.h")
 #include "m0_native_code.h"
 #else
@@ -193,6 +194,25 @@ static int wav_header(FILE *f, uint32_t bytes)
     return fwrite(h, 1, sizeof h, f) == sizeof h;
 }
 
+/* The discs of the game, --disc adding to the first: F9 opens the lid, F9 again puts the next one in and closes it. */
+#define MAX_DISCS 8
+static struct { SaturnImage *image; const char *path[MAX_DISCS]; unsigned count, in; } discs;
+
+static void lid(Saturn *s)
+{
+    if (!saturn_cd_lid_open(s)) {
+        saturn_cd_open_lid(s);
+        fprintf(stderr, "lid open (F9 closes it with disc %u of %u)\n", (discs.in + 1) % discs.count + 1, discs.count);
+        return;
+    }
+    const unsigned next = (discs.in + 1) % discs.count;
+    char error[256];
+    if (next == discs.in || saturn_change_disc(s, discs.image, discs.path[next], error, sizeof error)) discs.in = next;
+    else fprintf(stderr, "saturn_host: %s\n", error);
+    saturn_cd_close_lid(s);
+    fprintf(stderr, "lid closed: disc %u of %u\n", discs.in + 1, discs.count);
+}
+
 int main(int argc, char **argv)
 {
     uint32_t addr = 0, entry = 0, steps = 100000;
@@ -235,6 +255,11 @@ int main(int argc, char **argv)
         }
         if (!strcmp(argv[i], "--bios")) { bios_path = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--cart-rom")) { cart_rom_path = argv[i + 1]; continue; }
+        if (!strcmp(argv[i], "--disc")) {   // another disc of the game (F9 in the window)
+            if (discs.count + 1 >= MAX_DISCS) goto usage;
+            discs.path[++discs.count] = argv[i + 1];
+            continue;
+        }
         if (!strcmp(argv[i], "--wav")) { wav_path = argv[i + 1]; headless = 1; continue; }
         if (!strcmp(argv[i], "--ppm")) { ppm = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--pads")) { pads_path = argv[i + 1]; headless = 1; continue; }   // --pads FILE: replay a recorded pad timeline, frame by frame
@@ -389,7 +414,8 @@ int main(int argc, char **argv)
         const char *back = strrchr(base, '\\');
         if (!name || (back && back > name)) name = back;
 #endif
-        const int status = saturn_window_play(s, name ? name + 1 : base, sound);
+        discs.image = &image; discs.path[0] = disc; discs.count++;
+        const int status = saturn_window_play(s, name ? name + 1 : base, sound, image.sector_size ? lid : NULL);
         if (nvram && !saturn_nvram_save(s, nvram)) { perror(nvram); return 2; }
         report_traces(s);
         return status;
@@ -613,6 +639,6 @@ int main(int argc, char **argv)
     free(s);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: saturn_host [IMAGE] [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--cart-rom F] [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F] [--wav F]\n");
+    fprintf(stderr, "usage: saturn_host [IMAGE] [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--cart-rom F] [--disc F]... [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F] [--wav F]\n");
     return 2;
 }

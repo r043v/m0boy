@@ -35,6 +35,7 @@
 #define ST_STANDBY 0x02u
 #define ST_NODISC 0x07u
 #define ST_SEEK 0x04u
+#define ST_OPEN 0x06u
 #define ST_WAIT 0x80u
 #define FAD_ORIGIN 150u
 #define SECTOR_USER 2048u
@@ -180,6 +181,10 @@ static void respond_status(Saturn *s)
     reg_set(s, REG_CR2, (uint16_t)(control << 8 | (lead_out ? 0xaa : track)));
     reg_set(s, REG_CR3, (uint16_t)(0x0100 | (cd->fad >> 16 & 0xff)));
     reg_set(s, REG_CR4, (uint16_t)cd->fad);
+    if (cd->status == ST_OPEN || cd->status == ST_NODISC) {   // no disc to report: every field is invalid (ST-162 4)
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | 0xff));
+        reg_set(s, REG_CR2, 0xffff); reg_set(s, REG_CR3, 0xffff); reg_set(s, REG_CR4, 0xffff);
+    }
 }
 
 static void respond_periodic_status(Saturn *s)
@@ -601,6 +606,10 @@ static void toc(Saturn *s)
     SaturnCd *cd = &s->state.cdb;
     uint8_t *t = cd->inline_buf;
     memset(t, 0xff, sizeof cd->inline_buf);
+    cd->xfer_kind = 2;
+    cd->xfer_pos = 0;
+    cd->xfer_count = 1;
+    if (cd->status == ST_OPEN || cd->status == ST_NODISC) return;   // the TOC is lost with the disc (ST-162 5.5)
     const SaturnToc *info = s->disc_toc;
     const unsigned count = info ? info->count : 1;
     const uint32_t last_control = info ? info->track[count - 1] & 0xff000000u : 0x41000000u;
@@ -609,9 +618,6 @@ static void toc(Saturn *s)
     toc_entry(t, 99, 0x41010000u);
     toc_entry(t, 100, last_control | count << 16);
     toc_entry(t, 101, last_control | lead_out_fad(s));
-    cd->xfer_kind = 2;
-    cd->xfer_pos = 0;
-    cd->xfer_count = 1;
 }
 
 // ISO9660 view of the data track for the file-system commands (70-75).  Entry 0 is the directory itself, 1 its
@@ -780,12 +786,23 @@ static void command(Saturn *s)
                 (unsigned long long)s->state.frame, (unsigned long long)s->state.cycles);
     cd->cmd_partial = 0; cd->results_read = 0;
     if (!cd->report_cycles && s->disc) cd->report_cycles = cd_clocks(s, 187065u);
-    if (!s->disc) cd->status = ST_NODISC;
+    if (!s->disc && cd->status != ST_OPEN) cd->status = ST_NODISC;
     cd->hirq |= HIRQ_CMOK;
     if (cd->auth_cycles) {
         for (unsigned reg = REG_CR1; reg <= REG_CR4; reg += 4) reg_set(s, reg, 0xffff);
         sync(s);
         return;
+    }
+    if (cd->status == ST_OPEN) {
+        // Nothing moves the drive while the lid is open (the console cannot close it), and the file information is gone
+        // (ST-162 4.1, 5.5).  Selectors, buffered sectors and their commands stay available.
+        const unsigned op = cr1 >> 8;
+        if ((op >= 0x10 && op <= 0x12) || op == 0xe0 || (op >= 0x70 && op <= 0x74)) {
+            respond_status(s);
+            if (op >= 0x70) reg_set(s, REG_CR1, (uint16_t)(0xff00u | 0xff));   // REJECT
+            sync(s);
+            return;
+        }
     }
     switch (cr1 >> 8) {
     case 0x00: respond_status(s); break;                                    // Get Status
@@ -825,7 +842,7 @@ static void command(Saturn *s)
         cd->device_filter = 0;
         if (cr1 & 1u) { s->state.cdx.repeat_max = s->state.cdx.repeat_count = 0; s->state.cdx.get_length = 0; }   // software reset
         cd->xfer_kind = 0; cd->pend_count = 0; cd->pend_file = 0; cd->end_detect_cycles = 0; cd->end_pause_cycles = 0; cd->end_efls = 0;
-        if (!cd->auth_seek_cycles) {
+        if (!cd->auth_seek_cycles && cd->status != ST_OPEN) {
             cd->status = s->disc ? ST_PAUSE : ST_NODISC;
             // Saturnus' Initialize leaves the pickup where it is (only the buffers/filters reset); Ymir parks it at 150
             if (!seek_is_reference(s)) cd->fad = FAD_ORIGIN;
@@ -1323,6 +1340,45 @@ void saturn_cd_clock_changed(Saturn *s, int old_dot352)
 void saturn_cd_set_reference_seek(Saturn *s, int on)
 {
     s->state.cdb.seek_reference = on ? 1 : 0;
+}
+
+// Lid opened by hand (ST-162 4.1, CDC_CdOpen): the drive stops, the TOC and the file information are lost, DCHG and EFLS
+// are raised before the status reads OPEN.  Buffered sectors and selector settings stay.
+void saturn_cd_open_lid(Saturn *s)
+{
+    SaturnCd *cd = &s->state.cdb;
+    if (cd->status == ST_OPEN) return;
+    abort_play_end(s);
+    cd->pend_count = cd->pend_file = 0;
+    cd->seek_cycles = cd->pace_acc = cd->spin = cd->spin_wait = 0;
+    cd->dir_cycles = cd->dir_seek_cycles = 0;
+    cd->auth_cycles = cd->auth_seek_cycles = cd->startup_cycles = 0;
+    cd->end_detect_cycles = cd->end_pause_cycles = cd->end_efls = 0;
+    cd->root_cached = 0; cd->dir_lba = cd->dir_size = 0;
+    cd->auth_type = 0;
+    cd->xfer_kind = 0;
+    s->cdda.count = s->cdda.playing = 0; s->cdda.at = 0;
+    cd->status = ST_OPEN;
+    cd->hirq |= HIRQ_DCHG | HIRQ_EFLS;
+    if (!cd->report_cycles) cd->report_cycles = cd_clocks(s, 187065u);
+    sync(s);
+}
+
+int saturn_cd_lid_open(const Saturn *s) { return s->state.cdb.status == ST_OPEN; }
+
+// Lid closed: the drive is BUSY while it spins up and reads the TOC of whatever disc is there now, then pauses at the
+// start of track 1; NODISC when it can read none (ST-162 4.1).
+void saturn_cd_close_lid(Saturn *s)
+{
+    SaturnCd *cd = &s->state.cdb;
+    if (cd->status != ST_OPEN) return;
+    cd->fad = FAD_ORIGIN;
+    if (!s->disc) cd->status = ST_NODISC;
+    else {
+        cd->startup_cycles = (unsigned)((uint64_t)sector_cycles(s) * 150u) + seek_time(s, FAD_ORIGIN, FAD_ORIGIN);
+        cd->status = ST_BUSY;
+    }
+    sync(s);
 }
 
 void saturn_cd_reset(Saturn *s)

@@ -131,6 +131,8 @@ typedef struct {
     unsigned shots;     /* screenshots taken */
     int paused;         /* present does not return while set */
     int takes_commands; /* the caller has save states */
+    int takes_lid;      /* the console has a disc drive: F9 opens and closes it */
+    int lid_asked;      /* F9 not taken yet */
     int step;           /* pictures to let through although paused */
     int shot_wanted;
     int fast;           /* Tab held: the caller should not wait between frames */

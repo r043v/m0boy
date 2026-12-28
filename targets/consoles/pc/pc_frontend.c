@@ -85,6 +85,8 @@ void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
                 pc->snapshot_asked = 1;
             else fprintf(stderr, "no save states in this window yet\n");
         }
+        else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F9 && pc->takes_lid)
+            pc->lid_asked = 1;
         else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F6) {
             pc->slot = (pc->slot + 1u) % PC_SLOTS;
             fprintf(stderr, "state slot: %u (F6)\n", pc->slot);

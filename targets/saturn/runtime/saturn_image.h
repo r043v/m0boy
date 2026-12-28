@@ -33,6 +33,9 @@ int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
 void saturn_image_close(SaturnImage *image);
 int saturn_image_set_cart_rom(SaturnImage *image, const char *path, char *error, size_t error_size);
 int saturn_boot(Saturn *s, const SaturnImage *image);
+/* Another disc while the lid is open (saturn_cd_open_lid): `image`, the one `s` reads, is replaced in place.  0: the new
+ * one does not open, `image` is left as it was. */
+int saturn_change_disc(Saturn *s, SaturnImage *image, const char *path, char *error, size_t error_size);
 
 #ifdef __cplusplus
 }

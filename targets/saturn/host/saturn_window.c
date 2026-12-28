@@ -259,12 +259,13 @@ static int present(Player *p, const char *title)
     return 0;
 }
 
-int saturn_window_play(Saturn *s, const char *title, int sound)
+int saturn_window_play(Saturn *s, const char *title, int sound, void (*lid)(Saturn *s))
 {
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 2; }
     Player p = { .saturn = s, .pc = { .display = pc_display_default(PC_DISPLAY_FIT), .aspect = 4.0 / 3.0 } };
     p.pc.nominal_hz = saturn_is_pal(s) ? 50.0 : 59.82;
     p.pc.takes_snapshots = 1;
+    p.pc.takes_lid = lid != NULL;
     int on_device = 0;
 #ifdef SATURN_HOST_VULKAN
     const char *backend = getenv("DEEPEEL_SATURN_VIDEO");
@@ -367,6 +368,7 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         const uint64_t pump_started = audit ? window_mono_ns() : 0;
         pc_frontend_poll(&p.pc, 1);
         if (audit) window_audit.pump_ns += window_mono_ns() - pump_started;
+        if (p.pc.lid_asked) { p.pc.lid_asked = 0; lid(s); }
         const uint64_t sampled = trace ? window_mono_ns() : 0;
         uint16_t pad = (uint16_t)pc_frontend_layout(&p.pc, layout, sizeof layout / sizeof *layout);
         if (movie) {

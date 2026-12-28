@@ -456,11 +456,35 @@ int saturn_image_set_cart_rom(SaturnImage *image, const char *path, char *error,
     return 1;
 }
 
-int saturn_boot(Saturn *s, const SaturnImage *image)
+static void insert_disc(Saturn *s, const SaturnImage *image)
 {
     s->disc_toc = image->toc.count ? &image->toc : NULL;
     s->disc = image->disc; s->disc_size = image->disc_size;
     s->disc_sector = image->sector_size; s->disc_header = image->sector_header;
+}
+
+int saturn_change_disc(Saturn *s, SaturnImage *image, const char *path, char *error, size_t error_size)
+{
+    SaturnImage next;
+    if (!saturn_image_open(&next, path, 0, 0, error, error_size)) return 0;
+    if (!next.sector_size) {
+        if (error_size) snprintf(error, error_size, "%s: not a disc image", path);
+        saturn_image_close(&next);
+        return 0;
+    }
+    /* the machine's cartridges do not leave with the disc */
+    next.cart_ram_enabled = image->cart_ram_enabled;
+    next.cart_rom = image->cart_rom; next.cart_rom_size = image->cart_rom_size;
+    image->cart_rom = NULL; image->cart_rom_size = 0;
+    saturn_image_close(image);
+    *image = next;
+    insert_disc(s, image);
+    return 1;
+}
+
+int saturn_boot(Saturn *s, const SaturnImage *image)
+{
+    insert_disc(s, image);
     s->cart_rom = image->cart_rom; s->cart_rom_size = image->cart_rom_size;
     s->cart_ram_enabled = image->cart_ram_enabled;
     saturn_reset(s, image->entry, image->stack);
