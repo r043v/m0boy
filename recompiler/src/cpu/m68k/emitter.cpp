@@ -85,7 +85,9 @@ struct Form {
 class Emitter {
 public:
     Emitter(const std::vector<uint8_t> &rom, bool fold_reads = true, bool port = false) : rom_(rom), fold_reads_(fold_reads), port_(port) {}
-    std::string banked(const std::set<uint32_t> &seeds, uint32_t first, EmitStats &stats, std::vector<std::string> &chunks);
+    /* `image` is the vector rom_ refers to: each bank is copied into its window in turn. */
+    std::string banked(std::vector<uint8_t> &image, const std::set<uint32_t> &seeds, const std::vector<M68kBank> &banks,
+                       uint32_t first, EmitStats &stats, std::vector<std::string> &chunks);
     std::string run(const std::set<uint32_t> &seeds, EmitStats &stats);
     std::string ram(const RamProgram &program, unsigned wait, EmitStats &stats);
 
@@ -670,6 +672,7 @@ void Emitter::plan() {
      * entry, since the slice may end after any of them */
     const size_t cap = 256;
     for (auto &[a, in] : ins_) {
+        if (in.region >= 0) continue;   /* planned by an earlier pass (banked) */
         const bool joins = !regions_.empty() && regions_.back().size() < cap && ins_.at(regions_.back().back()).next == a &&
                            (window_shift_ == 31 || (a >> window_shift_) == (regions_.back().back() >> window_shift_));
         if (!joins) regions_.emplace_back();
@@ -889,7 +892,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
                       << "    " << form.region_fn << ti->second.region << "(m, " << ti->second.local << ");\n"
                       << "    sr_ = m->sr; fc_ = st_ = m->frame_cycles; lim_ = m->slice_limit; pc_ = m->pc;\n";
                     if (form.exact) o << "    at_ = fc_;\n";
-                    o << "    if (pc_ != " << hx(in.next) << ") goto out;\n";
+                    /* the callee may have switched a bank or spent the slice: nothing more starts here */
+                    o << "    if (pc_ != " << hx(in.next) << " || M68K_OVER) goto out;\n";
                     continue;
                 }
             }
@@ -1035,35 +1039,95 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     return o.str();
 }
 
-/* Regions over several files, found by address: `chunks` gets the files, the result is the one with the tables.  What is
- * mapped at m->pc is for the caller to know. */
-std::string Emitter::banked(const std::set<uint32_t> &seeds, uint32_t first, EmitStats &stats, std::vector<std::string> &chunks) {
+/* Regions over several files, found by address: `chunks` gets the files, the result is the one with the tables.  The
+ * fixed program first, then one pass per bank of the window, each with its own tables: a bank's code is entered only
+ * while the board shows that bank, and a write to the bank register ends the slice, so no region runs on past it. */
+std::string Emitter::banked(std::vector<uint8_t> &image, const std::set<uint32_t> &seeds, const std::vector<M68kBank> &banks,
+                            uint32_t first, EmitStats &stats, std::vector<std::string> &chunks) {
     first_ = first;
     switched_ = 0x200000u;      /* the P ROM bank window */
     window_shift_ = 20;
-    select(seeds);
-    plan();
     Form form;
     form.wait_loops = form.exact = form.fixed_bits = true;
     form.port = port_;
     form.direct_calls = port_;
     form.region_fn = "ng68k_r";
     ng_io_ = port_;
-    if (port_) {
+
+    std::vector<std::string> bodies;   /* the files without the header, which needs every region's name */
+    std::ostringstream chunk, tables;
+    size_t held = 0;
+    const auto close = [&] {
+        if (held) bodies.push_back(chunk.str());
+        chunk.str({});
+        held = 0;
+    };
+    /* by page of 2 KiB, then by address / 2: 1 + (region << 8 | entry), 0 where nothing is compiled */
+    const auto page_tables = [&](const std::string &name, uint32_t base) -> uint32_t {
+        std::map<uint32_t, std::vector<uint32_t>> pages;
         for (const auto &[a, in] : ins_) {
-            if (in.op == 0x60feu || (in.op == 0x4ef9u && in.target == a)) {
-                stats.waits++;
-                char row[80];
-                std::snprintf(row, sizeof row, "%06x -> %06x self-loop", a, a);
-                stats.wait_rows.emplace_back(row);
-            } else if (m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), 0x100000u, a)) {
-                stats.waits++;
-                char row[80];
-                std::snprintf(row, sizeof row, "%06x -> %06x test+bcc idle loop", a, a);
-                stats.wait_rows.emplace_back(row);
+            if (a < base || (!base && !banks.empty() && a >= switched_)) continue;
+            auto &page = pages[(a - base) >> 11];
+            page.resize(1024);
+            page[(a & 0x7ffu) >> 1] = 1u + (unsigned(in.region) << 8 | in.local);
+        }
+        for (const auto &[at, page] : pages) {
+            tables << "static const uint32_t " << name << at << "[1024] = {";
+            for (size_t i = 0; i < page.size(); ++i) tables << (i % 32 ? "" : "\n    ") << page[i] << ",";
+            tables << "\n};\n";
+        }
+        const uint32_t last = pages.empty() ? 0 : pages.rbegin()->first + 1;
+        tables << "static const uint32_t *const " << name << "ages[" << last + 1 << "] = {";
+        for (uint32_t p = 0; p < last; ++p) tables << (p % 16 ? " " : "\n    ") << (pages.count(p) ? name + std::to_string(p) : "0") << ",";
+        tables << "\n    0\n};\n";
+        return last;
+    };
+    size_t regions_done = 0;
+    const auto pass = [&](const std::set<uint32_t> &heads) {
+        select(heads);
+        plan();
+        if (port_) {
+            for (const auto &[a, in] : ins_) {
+                if (size_t(in.region) < regions_done) continue;
+                if (in.op == 0x60feu || (in.op == 0x4ef9u && in.target == a)) {
+                    stats.waits++;
+                    char row[80];
+                    std::snprintf(row, sizeof row, "%06x -> %06x self-loop", a, a);
+                    stats.wait_rows.emplace_back(row);
+                } else if (m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), 0x100000u, a)) {
+                    stats.waits++;
+                    char row[80];
+                    std::snprintf(row, sizeof row, "%06x -> %06x test+bcc idle loop", a, a);
+                    stats.wait_rows.emplace_back(row);
+                }
             }
         }
+        /* a region's code is written while its bytes are in the image */
+        for (size_t r = regions_done; r < regions_.size(); ++r) {
+            chunk << "\nvoid ng68k_r" << r << "(M68kMachine *m, unsigned entry) {\n";
+            region(chunk, r, form, stats);
+            if ((held += regions_[r].size()) >= 6000) close();
+        }
+        close();
+        for (auto &[a, in] : ins_) if (size_t(in.region) >= regions_done) ++stats.compiled;
+        regions_done = regions_.size();
+    };
+
+    pass(seeds);
+    const uint32_t fixed_last = page_tables("p", 0);
+    std::map<uint32_t, uint32_t> shown;   /* bank number -> pages of its window */
+    for (const auto &bank : banks) {
+        /* what the previous view held in the window is not this one's */
+        ins_.erase(ins_.lower_bound(switched_), ins_.end());
+        std::fill(image.begin() + switched_, image.end(), 0xff);
+        std::copy_n(bank.bytes.begin(), std::min(bank.bytes.size(), image.size() - switched_), image.begin() + switched_);
+        pass(bank.seeds);
+        const uint32_t k = bank.offset >> window_shift_;
+        shown[k] = page_tables("b" + std::to_string(k) + "p", switched_);
     }
+    stats.entries = stats.compiled;
+    stats.regions = regions_.size();
+
     std::string header = "/* Generated by m0recomp --system neogeo";
     header += port_ ? " --neogeo-port" : "";
     header += ". Do not edit.";
@@ -1092,45 +1156,32 @@ std::string Emitter::banked(const std::set<uint32_t> &seeds, uint32_t first, Emi
     }
     for (size_t r = 0; r < regions_.size(); ++r)
         header += "void ng68k_r" + std::to_string(r) + "(M68kMachine *, unsigned);\n";
-    std::ostringstream chunk, o;
-    size_t held = 0;
-    const auto close = [&] {
-        if (held) chunks.push_back(header + chunk.str());
-        chunk.str({});
-        held = 0;
-    };
-    o << header;
-    for (size_t r = 0; r < regions_.size(); ++r) {
-        chunk << "\nvoid ng68k_r" << r << "(M68kMachine *m, unsigned entry) {\n";
-        region(chunk, r, form, stats);
-        if ((held += regions_[r].size()) >= 6000) close();
-    }
-    close();
-    stats.compiled = stats.entries = ins_.size();
-    stats.regions = regions_.size();
-    o << "\nstatic void (*const regions[])(M68kMachine *, unsigned) = {";
+    for (const auto &body : bodies) chunks.push_back(header + body);
+
+    std::ostringstream o;
+    o << header << "\nstatic void (*const regions[])(M68kMachine *, unsigned) = {";
     for (size_t r = 0; r < regions_.size(); ++r) o << (r % 8 ? " " : "\n    ") << "ng68k_r" << r << ",";
-    o << " 0 };\n/* by page of 2 KiB, then by address / 2: 1 + (region << 8 | entry), 0 where nothing is compiled */\n";
-    std::map<uint32_t, std::vector<uint32_t>> pages;
-    for (const auto &[a, in] : ins_) {
-        auto &page = pages[a >> 11];
-        page.resize(1024);
-        page[(a & 0x7ffu) >> 1] = 1u + (unsigned(in.region) << 8 | in.local);
-    }
-    for (const auto &[at, page] : pages) {
-        o << "static const uint32_t p" << at << "[1024] = {";
-        for (size_t i = 0; i < page.size(); ++i) o << (i % 32 ? "" : "\n    ") << page[i] << ",";
-        o << "\n};\n";
-    }
-    const uint32_t last = pages.empty() ? 0 : pages.rbegin()->first + 1;
-    o << "static const uint32_t *const pages[" << last + 1 << "] = {";
-    for (uint32_t p = 0; p < last; ++p) o << (p % 16 ? " " : "\n    ") << (pages.count(p) ? "p" + std::to_string(p) : "0") << ",";
-    o << "\n    0\n};\n\n"
-         "/* One region from m->pc; 0 when the instruction there is not compiled. */\n"
+    o << " 0 };\n/* by page of 2 KiB, then by address / 2: 1 + (region << 8 | entry), 0 where nothing is compiled */\n"
+      << tables.str();
+    o << "\n/* One region from m->pc; 0 when the instruction there is not compiled. */\n"
          "int ng68k_native(M68kMachine *m) {\n"
          "    const uint32_t pc = m->pc;\n"
-         "    if (pc >= " << hx(last << 11) << " || (pc & 1u) || !pages[pc >> 11]) return 0;\n"
-         "    const uint32_t e = pages[pc >> 11][(pc & 0x7ffu) >> 1];\n"
+         "    const uint32_t *page;\n"
+         "    if (pc & 1u) return 0;\n";
+    if (!banks.empty()) {
+        o << "    if (pc - " << hx(switched_) << " < " << hx(1u << window_shift_) << ") {   /* the tables of the bank shown now */\n"
+             "        const uint32_t at = pc - " << hx(switched_) << ";\n"
+             "        switch (ng68k_bank((const NgMachine *)m->user) >> " << window_shift_ << ") {\n";
+        for (const auto &[k, last] : shown)
+            o << "        case " << k << ": if (at >= " << hx(last << 11) << ") return 0; page = b" << k << "pages[at >> 11]; break;\n";
+        o << "        default: return 0;\n        }\n    } else {\n"
+             "        if (pc >= " << hx(fixed_last << 11) << ") return 0;\n"
+             "        page = pages[pc >> 11];\n    }\n";
+    } else
+        o << "    if (pc >= " << hx(fixed_last << 11) << ") return 0;\n"
+             "    page = pages[pc >> 11];\n";
+    o << "    if (!page) return 0;\n"
+         "    const uint32_t e = page[(pc & 0x7ffu) >> 1];\n"
          "    if (!e) return 0;\n"
          "    regions[(e - 1u) >> 8](m, (e - 1u) & 255u);\n"
          "    return 1;\n}\n";
@@ -1185,8 +1236,11 @@ std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> 
 }
 
 std::string emit_m68k_banked(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, uint32_t first,
-                             EmitStats &stats, std::vector<std::string> &chunks, bool port) {
-    return Emitter(rom, false, port).banked(seeds, first, stats, chunks);
+                             EmitStats &stats, std::vector<std::string> &chunks, bool port,
+                             const std::vector<M68kBank> &banks) {
+    std::vector<uint8_t> image = rom;
+    if (!banks.empty() && image.size() < 0x300000u) image.resize(0x300000u, 0xff);
+    return Emitter(image, false, port).banked(image, seeds, banks, first, stats, chunks);
 }
 
 } // namespace m0boy::m68k

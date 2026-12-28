@@ -13,11 +13,21 @@ struct EmitStats { size_t compiled = 0, regions = 0, entries = 0, idle_loops = 0
  * regions behind md_full_step_native. */
 std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats,
                       bool port = false);
+/* One view of the Neo Geo's P ROM window ($200000-$2FFFFF): the ROM offset the bank register selects, the bytes shown
+ * there and the instruction heads (CPU addresses inside the window) the coverage holds for them. */
+struct M68kBank {
+    uint32_t offset = 0;
+    std::vector<uint8_t> bytes;
+    std::set<uint32_t> seeds;
+};
 /* The Neo Geo's program: the same regions, spread over the files in `chunks`; the result holds `int ng68k_native(m)`,
- * which finds them by address.  `rom` is what the CPU sees from address 0, nothing below `first` is compiled, and the
- * caller checks that this ROM is still the one mapped at m->pc.  Counts instructions as the interpreter does. */
+ * which finds them by address.  `rom` is what the CPU sees from address 0 and nothing below `first` is compiled.  Each
+ * entry of `banks` is translated on its own and dispatched only while ng68k_bank() names it; without `banks` the window
+ * is what `rom` holds there, and the caller checks that it is still the one mapped at m->pc.  Counts instructions as the
+ * interpreter does. */
 std::string emit_m68k_banked(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, uint32_t first,
-                             EmitStats &stats, std::vector<std::string> &chunks, bool port = false);
+                             EmitStats &stats, std::vector<std::string> &chunks, bool port = false,
+                             const std::vector<M68kBank> &banks = {});
 /* A program that runs in RAM behind an external bus (the sound 68000 of the Saturn): the same regions as emit_m68k,
  * but every instruction first compares its own words with the memory, so a program loaded over it or an instruction
  * it patches goes to the interpreter.  `known` marks the bytes of `image` that are its code or data (empty: all).

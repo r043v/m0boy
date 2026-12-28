@@ -9,18 +9,18 @@
 
 #ifdef NG_NATIVE
 /* Region after region up to the end of the slice.  Returns 0 when nothing could run: the caller interprets one
- * instruction.  A loop that waits for an interrupt is left to the interpreter as soon as it is recognised.  The bank at
- * $200000 cannot change inside the slice: writing its register ends it. */
+ * instruction.  A loop that waits for an interrupt is left to the interpreter as soon as it is recognised.  The
+ * generated ng68k_native enters the code of the bank shown at $200000, and the bank cannot change inside a region:
+ * writing its register ends the slice. */
 static int run_native(NgMain *n)
 {
     if (ng_native_off) return 0;
     M68kMachine *m = &n->cpu;
     const uint32_t first = m->instructions;
-    const int bank = ng68k_bank(m->user) == 0x100000u;
     int ran = 0;
     if (n->trace.end || m->wait.length) return 0;
     do {
-        if ((m->pc >= 0x100000u && !bank) || !ng68k_native(m)) break;
+        if (!ng68k_native(m)) break;
         ran = 1;
         if (m->branch_at) {
             if (m->wait_ram) m68k_wait_branch(m, m->branch_at);

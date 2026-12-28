@@ -1,6 +1,7 @@
 /* The compiled sound 68000 (recompiler/src/saturn_sound.h) against the interpreter: every row of saturn_sound_rows.py
  * from several register states, one instruction at a time; registers, time and memory must agree.  Then a patched
- * instruction must be refused. */
+ * instruction must be refused, whether its opcode or an extension word changed, and two versions of a program that
+ * differ in an extension word must each run their own code, a third one none. */
 #include "saturn_m68k_native.h"
 #include "m68k_interp.h"
 #include <stdio.h>
@@ -62,16 +63,24 @@ static int differ(uint32_t pc, unsigned op) {
 
 int main(void) {
     uint8_t *const ram[2] = {machine[0].state.sound, machine[1].state.sound};
-    unsigned rows = 0, bad = 0, compiled = 0;
+    unsigned rows = 0, bad = 0, compiled = 0, extensions = 0, versions = 0;
+    static struct { uint32_t pc; uint8_t code[16]; } alt[8];
     for (unsigned i = 0; i < RAM; i++) start[i] = (uint8_t)rnd();
     FILE *f = fopen("sound/rows.txt", "r");
     char line[128];
     static uint32_t at[8192];
     if (!f) { perror("sound/rows.txt"); return 1; }
     while (fgets(line, sizeof line, f) && rows < 8192) {
-        unsigned pc;
+        unsigned pc, hits;
         unsigned long long code[2];   /* deepeel v1: @address, then the 16 bytes in two ~ tokens */
-        if (sscanf(line, "%*x %*x %*x %*u @%x ~%llx ~%llx", &pc, &code[0], &code[1]) != 3 || pc > RAM - 16) continue;
+        if (sscanf(line, "%*x %*x %*x %u @%x ~%llx ~%llx", &hits, &pc, &code[0], &code[1]) != 4 || pc > RAM - 16) continue;
+        if (hits == 2) {
+            if (versions == 8) continue;
+            alt[versions].pc = pc;
+            for (unsigned i = 0; i < 16; i++) alt[versions].code[i] = (uint8_t)(code[i / 8] >> (8u * (7u - i % 8)));
+            versions++;
+            continue;
+        }
         for (unsigned i = 0; i < 16; i++) start[pc + i] = (uint8_t)(code[i / 8] >> (8u * (7u - i % 8)));
         at[rows++] = pc;
     }
@@ -97,9 +106,42 @@ int main(void) {
         reset(pc, 2);
         if (sat68k_holds(pc, ram[1] + pc) || sat68k_native(&cpu[1]) || cpu[1].pc != pc || cpu[1].cycles) { fprintf(stderr, "%05x op %04x: patched, yet run\n", pc, op); bad++; }
         ram[1][pc] ^= 0x40;
+        /* one extension word alone changed, then the program restored: refused, then run again.  The length is what
+         * the interpreter advanced by, for the instructions that do not jump. */
+        reset(pc, 2);
+        m68k_step_interp(&cpu[0]);
+        const uint32_t length = cpu[0].pc - pc;
+        if (length >= 4 && length <= 10 && !(length & 1) && (op >> 12) != 6 && (op & 0xff00u) != 0x4e00u && (op & 0xf0f8u) != 0x50c8u) {
+            memcpy(ram[0], start, RAM); memcpy(ram[1], start, RAM);
+            ram[1][pc + length - 1] ^= 0x40;
+            reset(pc, 2);
+            if (sat68k_holds(pc, ram[1] + pc) || sat68k_native(&cpu[1]) || cpu[1].pc != pc || cpu[1].cycles) {
+                fprintf(stderr, "%05x op %04x: extension patched, yet run\n", pc, op);
+                bad++;
+            }
+            ram[1][pc + length - 1] ^= 0x40;
+            if (!sat68k_holds(pc, ram[1] + pc)) { fprintf(stderr, "%05x op %04x: restored, not held\n", pc, op); bad++; }
+            extensions++;
+        }
+        memcpy(ram[0], start, RAM); memcpy(ram[1], start, RAM);
         /* the stores of the rounds must not reach the rows */
         if (memcmp(ram[0] + 0x1000, start + 0x1000, 0x3f000)) { memcpy(ram[0], start, RAM); memcpy(ram[1], start, RAM); }
     }
-    printf("%u instructions, %u compiled, %u wrong\n", rows, compiled, bad);
-    return bad || compiled < 3700;   /* the other rows are not 68000 instructions */
+    /* the two versions of one address: each runs as the interpreter does; a third runs nothing */
+    for (unsigned v = 0; v < versions; v++) {
+        const uint32_t pc = alt[v].pc;
+        memcpy(ram[0], start, RAM); memcpy(ram[1], start, RAM);
+        memcpy(ram[0] + pc, alt[v].code, 16); memcpy(ram[1] + pc, alt[v].code, 16);
+        reset(pc, 1);
+        m68k_step_interp(&cpu[0]);
+        if (!sat68k_holds(pc, ram[1] + pc) || !sat68k_native(&cpu[1]) || differ(pc, pc)) { fprintf(stderr, "%05x version %u: not run as interpreted\n", pc, v); bad++; }
+        ram[1][pc + 3] ^= 0x01;   /* a third immediate, in no profile */
+        reset(pc, 1);
+        if (sat68k_holds(pc, ram[1] + pc) || sat68k_native(&cpu[1]) || cpu[1].pc != pc || cpu[1].cycles || cpu[1].d[0] != cpu[0].d[0]) {
+            fprintf(stderr, "%05x version %u: unknown version run\n", pc, v);
+            bad++;
+        }
+    }
+    printf("%u instructions, %u compiled, %u extension words patched, %u versions, %u wrong\n", rows, compiled, extensions, versions, bad);
+    return bad || compiled < 3700 || extensions < 500 || versions != 4;   /* the other rows are not 68000 instructions */
 }

@@ -19,3 +19,10 @@ for i in range(65536 + len(same)):
     lo = int.from_bytes(raw[8:16], "big")
     print("%02x %04x 61 1 @%08x ~%016x ~%016x" % (at >> 14, at & 0x3fff, at, hi, lo))
     at += 32
+# Two versions of one program that differ in an extension word alone (hits 2, run by their own check):
+# MOVE.W #imm,D0 then ADDI.W #imm,D1, at the same addresses.
+for at, op in ((0x3f000, 0x303c), (0x3f020, 0x0641)):
+    for imm in (0x1234, 0x5678):
+        raw = b"".join(w.to_bytes(2, "big") for w in (op, imm, 0x4e71, 0x4e71, 0x4e71, 0x4e71, 0x4e71, 0x4e71))
+        print("%02x %04x 61 2 @%08x ~%016x ~%016x" % (at >> 14, at & 0x3fff, at, int.from_bytes(raw[:8], "big"),
+                                                     int.from_bytes(raw[8:], "big")))

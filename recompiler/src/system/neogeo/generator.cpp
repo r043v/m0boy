@@ -93,22 +93,33 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
                   const std::vector<SoundCovLine> &m_lines, const std::vector<SoundCovLine> &sm1_lines, std::string &error,
                   bool port)
 {
-    // P-ROM: the first MiB at 0, the first bank at $200000 (the runtime only runs
-    // it while that bank is mapped; the other banks stay interpreted).  Below $80
-    // stand the vectors, which the BIOS can swap.  The build
-    // boots the HLE BIOS, as deepeel does, so there is no BIOS code to compile.
+    // P-ROM: the first MiB at 0, then every bank of the $200000 window the coverage
+    // names, each translated as its own view (run only while the bank register shows
+    // it; a bank without coverage stays interpreted).  Below $80 stand the vectors,
+    // which the BIOS can swap.  The build boots the HLE BIOS, as deepeel does, so
+    // there is no BIOS code to compile.
     constexpr uint32_t bank = 0x100000;
-    const uint32_t mapped = std::min<uint32_t>(rom.p.size, 2 * bank);
-    std::vector<uint8_t> logical(mapped > bank ? 3 * bank : mapped, 0xff);
-    std::copy_n(rom.p.bytes, std::min(mapped, bank), logical.begin());
-    if (mapped > bank) std::copy_n(rom.p.bytes + bank, mapped - bank, logical.begin() + 2 * bank);
+    const std::vector<uint8_t> fixed(rom.p.bytes, rom.p.bytes + std::min<uint32_t>(rom.p.size, bank));
     std::set<uint32_t> starts;
-    for (uint32_t i = 0; i < mapped; i += 2)
-        if (coverage[i]) starts.insert(i < bank ? i : i + bank);
+    std::vector<m68k::M68kBank> banks;
+    size_t heads = 0;
+    for (uint32_t i = 0; i < std::min<size_t>(rom.p.size, coverage.size()); i += 2) {
+        if (!coverage[i]) continue;
+        ++heads;
+        if (i < bank) { starts.insert(i); continue; }
+        const uint32_t offset = i & ~(bank - 1);
+        if (banks.empty() || banks.back().offset != offset) {
+            m68k::M68kBank view;
+            view.offset = offset;
+            view.bytes.assign(rom.p.bytes + offset, rom.p.bytes + std::min<uint32_t>(rom.p.size, offset + bank));
+            banks.push_back(std::move(view));
+        }
+        banks.back().seeds.insert(2 * bank + (i - offset));
+    }
 
     m68k::EmitStats stats;
     std::vector<std::string> chunks;
-    const std::string main_code = m68k::emit_m68k_banked(logical, starts, 0x80, stats, chunks, port);
+    const std::string main_code = m68k::emit_m68k_banked(fixed, starts, 0x80, stats, chunks, port, banks);
     if (!stats.compiled) {
         error = "the coverage holds no 68000 code";
         return false;
@@ -136,8 +147,8 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
             write_file(dir.parent_path() / "port_waits.txt", w.str());
             write_file(dir / "neogeo_config.h", "#pragma once\n#ifndef NG_PORT\n#define NG_PORT 1\n#endif\n");
         }
-        std::cout << "68000=" << stats.compiled << '/' << starts.size() << " instructions/starts, " << stats.regions
-                   << " regions; Z80=" << z80_stats.compiled << " instructions, " << z80_stats.regions
+        std::cout << "68000=" << stats.compiled << '/' << heads << " instructions/starts, " << stats.regions
+                   << " regions, " << banks.size() << " window bank(s); Z80=" << z80_stats.compiled << " instructions, " << z80_stats.regions
                    << " regions\n";
     }
     return ok;
