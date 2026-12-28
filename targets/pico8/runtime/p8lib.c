@@ -638,9 +638,9 @@ int n_cartdata(Val *base, int nargs, Clo *cl) {
         if (!(c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
             p8_error("bad cartdata name", "");
     }
+    if (strlen(cartdata.id) != s->len || memcmp(cartdata.id, s->s, s->len)) memset(cartdata.bytes, 0, sizeof cartdata.bytes);
     memcpy(cartdata.id, s->s, s->len);
     cartdata.id[s->len] = 0;
-    memset(cartdata.bytes, 0, sizeof cartdata.bytes);
     cartdata.open = 1;
     /* the manual: true when stored data was loaded (femto8 says true on any first open) */
     RET_BOOL(p8_cartdata_load(cartdata.id, cartdata.bytes));
@@ -838,6 +838,9 @@ int n_memset(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl;
 #if !defined(P8_CART_RELOAD)
 int n_reload(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; p8_error("not built in", "reload"); }
 #endif
+
+/* run(): cartdata may be opened again, its bytes stay */
+void p8_lib_restart(void) { cartdata.open = 0; }
 
 void p8_lib_state_io(p8_state_fn io, void *ctx) {
     io(&rng_hi, sizeof rng_hi, ctx);

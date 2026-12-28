@@ -1,3 +1,4 @@
+#include <setjmp.h>
 #include "p8main.h"
 #include "p8_audio.h"
 #include <string.h>
@@ -205,28 +206,63 @@ static void run_until_present(int startup) {
     if (!suspended) phase = UPDATE;
 }
 
-void p8_start(void) {
+/* run() leaves whatever is executing and starts the cartridge again */
+static jmp_buf restart_point;
+
+int n_run(Val *base, int nargs, Clo *cl) {
+    (void)base; (void)nargs; (void)cl;
+    longjmp(restart_point, 1);
+}
+
+int n_reset(Val *base, int nargs, Clo *cl) {
+    (void)base; (void)nargs; (void)cl;
+    p8_gfx_reset();
+    return 0;
+}
+
+static void boot(void) {
     running = NULL;
+    p8_gen_reset_globals(); /* none may still point into the old heap */
     p8_heap_init();
+#if defined(P8_CART_RELOAD) && defined(P8_CART_WRITABLE)
+    for (unsigned i = 0; i < P8_CART_BYTES; i++) p8_cart[i] = p8_rom_u8(&p8_cart_rom[i]);
+#endif
     memset(p8_screen, 0, sizeof p8_screen);
     p8_gfx_reset();
     p8_input_reset();
     p8_input_update(0);
     p8_seed_rng(0);
+    p8_lib_restart();
     p8_audio_init(p8_audio_rate_hint);
     p8_fps = 30;
     p8_top = p8_stack;
     p8_gen_reset_resume();
     phase = MAIN;
     suspended = pending = 0;
-    run_until_present(1);
-    pending = suspended;
+}
+
+/* a run() during the frame boots again and draws up to the first frame */
+static void run_or_restart(int startup) {
+    volatile int restarted = 0;
+    if (setjmp(restart_point)) {
+        const uint32_t frames = p8_frames; /* the host's frame count goes on */
+        boot();
+        p8_frames = frames;
+        restarted = 1;
+    }
+    run_until_present(startup || restarted);
+    pending = (startup || restarted) && suspended;
+}
+
+void p8_start(void) {
+    boot();
+    run_or_restart(1);
 }
 
 void p8_frame(uint16_t buttons) {
     /* Startup may already have drawn the first explicit frame. */
-    if (!pending) run_until_present(0);
-    pending = 0;
+    if (pending) pending = 0;
+    else run_or_restart(0);
     p8_input_update(buttons);
     p8_frames++;
 }

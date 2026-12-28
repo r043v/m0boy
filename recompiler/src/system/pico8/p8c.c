@@ -190,7 +190,7 @@ static void emit_sites(void) {
 
 static int resumable;
 static int cart_writable;
-static int uses_mem, uses_reload;
+static int uses_mem, uses_reload, uses_run;
 
 /* A failed access unwinds like error(), with no resume point of its own. */
 /* A metamethod can suspend: the access site is then a resume point, entered at
@@ -524,6 +524,7 @@ static int needs_env_table(void) {
 
 /* what a name the cartridge can reach asks of the runtime */
 static void note_name(const char *name) {
+    if (!strcmp(name, "run")) uses_run = 1;
     if (!strcmp(name, "flip") || !strcmp(name, "coresume")) resumable = 1;
     if (!strcmp(name, "mset") || !strcmp(name, "sset") || !strcmp(name, "fset")) cart_writable = 1;
     if (!strncmp(name, "peek", 4) || !strncmp(name, "poke", 4) || !strncmp(name, "mem", 3) || !strcmp(name, "reload")) {
@@ -578,6 +579,7 @@ int p8c_main(int argc, char **argv) {
             warnings++;
         }
     }
+    if (uses_run && cart_writable) uses_reload = 1; /* run() takes the data as built again */
     if (info) {
         printf("functions %d, globals %d, strings %d, warnings %d\n", n_protos, n_globals, n_strs, warnings);
         return 0;
@@ -619,6 +621,15 @@ int p8c_main(int argc, char **argv) {
         else E("static Val G%d; /* %s */\n", i, g->name);
     }
     if (env_table) E("static Val env_value, main_value;\n");
+    E("\nvoid p8_gen_reset_globals(void) {\n");
+    for (int i = 0; i < n_globals; i++) {
+        const Global *g = &globals[i];
+        if (!has_global_slot(g)) continue;
+        if (g->native >= 0) E("    G%d = (Val)V_CFN(%s);\n", i, native_fns[g->native]);
+        else if (g->constant >= 0) E("    G%d = (Val)V_NUM((fix32_t)0x%xu);\n", i, const_globals[g->constant].raw);
+        else E("    G%d = p8_k_nil;\n", i);
+    }
+    E("}\n");
     E("\nvoid p8_gen_mark_roots(void (*mark)(const Val *v)) {\n");
     if (env_table) E("    mark(&env_value);\n    mark(&main_value);\n");
     for (int i = 0; i < n_globals; i++) {
