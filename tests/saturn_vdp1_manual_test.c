@@ -153,10 +153,60 @@ static void edsr(void)
     expect_reg("EDSR at reset", 0x10, 0x0001);
 }
 
+/* p.37 table 4.2: rotation 8 is 8 bits/pixel on a 512 x 512 plane (not a 1024 x 256 high-resolution
+ * buffer); clipping coordinates stay in the frame buffer plane (p.15). */
+static void tvmr(void)
+{
+    static const int clip[8] = { 0, 0, 0, 0, 511, 511, 0, 0 }, box[8] = { 500, 300, 510, 300, 510, 310, 500, 310 };
+    saturn_reset(&machine, 0, 0);
+    memset(machine.state.framebuffer, 0, sizeof machine.state.framebuffer);
+    reg_write(0, 0x0003);
+    command(0, 9, 0x00c0, 0, clip);
+    command(1, POLYGON, 0x00c0, 0x12ab, box);
+    word(64, 0x8000);
+    saturn_vdp1_start(&machine);
+    for (unsigned n = 0; n < 100000 && saturn_vdp1_walk(&machine, 263) == 0; n++) {}
+    uint8_t *fb = machine.state.framebuffer[machine.state.vdp1_draw_fb];
+    if (fb[305 * 512 + 505] != 0xab) {
+        printf("rotation 8 8bpp pixel: %02x\n", fb[305 * 512 + 505]);
+        bad++;
+    }
+    if (fb[300 * 1024 + 600] != 0) {
+        printf("rotation 8 wrote outside its 512-byte rows\n");
+        bad++;
+    }
+    /* p.46-49: erase/write fills the frame buffer plane; in 8bpp EWDR high byte is even X, low byte odd X;
+       coordinates use 16-dot units for 8bpp and 8-dot units for 16bpp, and an empty window fills 1 dot
+       (8 in rotation or HDTV). */
+    memset(machine.state.framebuffer, 0, sizeof machine.state.framebuffer);
+    machine.state.vdp1_erase_rot8 = 1; machine.vdp1_erase_tvm = 3;
+    machine.state.vdp1_erase_ewlr = (0u << 9) | 300u;
+    machine.state.vdp1_erase_ewrr = (32u << 9) | 500u;
+    machine.state.vdp1_regs[6] = 0x12; machine.state.vdp1_regs[7] = 0xab;
+    saturn_vdp1_erase(&machine, 0);
+    fb = machine.state.framebuffer[0];
+    if (fb[300 * 512 + 0] != 0x12 || fb[300 * 512 + 1] != 0xab || fb[500 * 512 + 511] != 0xab || fb[501 * 512] != 0) {
+        printf("rotation 8 erase: %02x %02x %02x %02x\n", fb[300 * 512], fb[300 * 512 + 1], fb[500 * 512 + 511], fb[501 * 512]);
+        bad++;
+    }
+    memset(machine.state.framebuffer, 0, sizeof machine.state.framebuffer);
+    machine.state.vdp1_erase_rot8 = 0; machine.vdp1_erase_tvm = 4;   /* HDTV, 16bpp */
+    machine.state.vdp1_erase_ewlr = (10u << 9) | 20u;    /* X1 = 80 */
+    machine.state.vdp1_erase_ewrr = (5u << 9) | 20u;     /* X3 < X1: 8 dots in HDTV */
+    machine.state.vdp1_regs[6] = 0x55; machine.state.vdp1_regs[7] = 0xaa;
+    saturn_vdp1_erase(&machine, 0);
+    fb = machine.state.framebuffer[0];
+    if (fb[(20 * 512 + 80) * 2] != 0x55 || fb[(20 * 512 + 81) * 2] != 0x55 || fb[(20 * 512 + 87) * 2] != 0x55 ||
+        fb[(20 * 512 + 88) * 2] != 0 || fb[(21 * 512 + 80) * 2] != 0) {
+        printf("HDTV single-dot erase window\n");
+        bad++;
+    }
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); } groups[] = {
-        { "mon", mon }, { "gouraud", gouraud }, { "lines", lines }, { "registers", registers }, { "edsr", edsr } };
+        { "mon", mon }, { "gouraud", gouraud }, { "lines", lines }, { "registers", registers }, { "edsr", edsr }, { "tvmr", tvmr } };
     for (unsigned i = 0; i < sizeof groups / sizeof *groups; i++)
         if (argc < 2 || !strcmp(argv[1], groups[i].name)) groups[i].run();
     printf("%s\n", bad ? "WRONG" : "good");

@@ -27,6 +27,7 @@ layout(push_constant) uniform Frame {
     uint height;
     uint spriteWordOffset;
     uint registerStride;
+    uint spriteMode;
 } screen;
 // The enlarged composition: SCALE dots per screen dot and per side.  The sprites come from the enlarged VDP1 picture; the
 // scrolls and zooms keep their fractions; everything else (windows, line tables, colours) works on the screen's dots.
@@ -352,6 +353,7 @@ bool gRotRepeatChar;    // screen-over process 1: outside dots use the OVPNR cha
 uint gRotSel;           // rotation parameter in use (0 = A, 1 = B)
 uvec2 gRotPos;
 bool gRbg1;             // drawing RBG1: the NBG0 layer slot with rotation parameter B
+uint gSpriteMode;       // TVMR TVM 0..4: normal, high-res 8bpp, rotation 16/8, HDTV
 
 // Coefficient fetch.  Returns false when the pixel is transparent.
 bool rotCoefficient(uint sel, uint ka, out int value, out uint lineData)
@@ -985,10 +987,48 @@ Sprite fetchSprite(uvec2 p)
     uint sx = gHires ? 2u : 1u;
     uvec2 dot = uvec2(p.x + gMargin, p.y) * SCALE + gSub;
     bool woven = screen.spriteWordOffset >> 31u != 0u;
+    uint control = R0E0();
+    uint type = control & 15u;
+    uint spriteBase = screen.spriteWordOffset & 0x7fffffffu;
 #ifdef RASTER
     uvec4 parts = uvec4(0u);
     uint raw;
     if (woven) raw = wovenDot(p, sx);
+    else if (gSpriteMode == 1u || gSpriteMode == 2u || gSpriteMode == 3u) {
+        uint at = 0u;
+        bool ok = false;
+        if (gSpriteMode == 1u) {
+            uint ox = uint(int(p.x + gMargin)) & 1023u, oy = uint(int(p.y)) >> (gYScale >> 1u);
+            at = oy * 1024u + ox; ok = true;
+            uint word = sprites.words[spriteBase + (at >> 2u)];
+            uint b = byteAt(word, at);
+            raw = (b == 0u || type >= 8u) ? b : 0xff00u | b;
+        } else {
+            uint base = ((((reg(0xbcu) & 7u) << 16) | reg(0xbeu)) * 2u) & 0xfff7cu;
+            int Xst = sfield(vramLong(base), 6u, 23u), Yst = sfield(vramLong(base + 4u), 6u, 23u);
+            int dXst = sfield(vramLong(base + 12u), 6u, 13u), dYst = sfield(vramLong(base + 16u), 6u, 13u);
+            int dX = sfield(vramLong(base + 20u), 6u, 13u), dY = sfield(vramLong(base + 24u), 6u, 13u);
+            int xx = gHires ? int(p.x) >> 1 : int(p.x), yy = int(p.y);
+            int fx = Xst + yy * dXst + xx * dX, fy = Yst + yy * dYst + xx * dY;
+            int px = fx >> 10, py = fy >> 10;
+            if (px >= 0 && py >= 0 && px < 512 && py < (gSpriteMode == 3u ? 512 : 256)) {
+                ok = true;
+                if (gSpriteMode == 3u) {
+                    uint off = uint(py * 512 + px);
+                    uint b = byteAt(sprites.words[spriteBase + (off >> 2u)], off);
+                    raw = (b == 0u || type >= 8u) ? b : 0xff00u | b;
+                } else {
+                    uint off = uint(py * 512 + px) * 2u;
+                    raw = halfAt(sprites.words[spriteBase + (off >> 2u)], off);
+                }
+            }
+        }
+        if (!ok) raw = 0u;
+        if (ok) {
+            parts = uvec4(raw & 255u, (raw >> 5) & 255u, (raw >> 10) & 255u, ((raw & 0x8000u) != 0u) ? 255u : 0u);
+            if (gSpriteMode == 1u || gSpriteMode == 3u) parts = uvec4(raw & 255u, 0u, 0u, 0u);
+        }
+    }
     else {
         parts = uvec4(texelFetch(enlarged, ivec3(dot.x >> (sx >> 1u), dot.y >> (gYScale >> 1u), (screen.spriteWordOffset & 255u) + gVeil * (screen.spriteWordOffset >> 8)), 0) * 255.0 + 0.5);
         raw = parts.a >= 64u ? 0x8000u | parts.r >> 3 | parts.g >> 3 << 5 | parts.b >> 3 << 10
@@ -997,13 +1037,40 @@ Sprite fetchSprite(uvec2 p)
 #else
     uint raw;
     if (woven) raw = wovenDot(p, sx);
+    else if (gSpriteMode == 1u || gSpriteMode == 2u || gSpriteMode == 3u) {
+        bool ok = false; raw = 0u;
+        if (gSpriteMode == 1u) {
+            uint ox = uint(int(p.x + gMargin)) & 1023u, oy = uint(int(p.y)) >> (gYScale >> 1u);
+            uint off = oy * 1024u + ox;
+            uint b = byteAt(sprites.words[spriteBase + (off >> 2u)], off);
+            raw = (b == 0u || type >= 8u) ? b : 0xff00u | b; ok = true;
+        } else {
+            uint base = ((((reg(0xbcu) & 7u) << 16) | reg(0xbeu)) * 2u) & 0xfff7cu;
+            int Xst = sfield(vramLong(base), 6u, 23u), Yst = sfield(vramLong(base + 4u), 6u, 23u);
+            int dXst = sfield(vramLong(base + 12u), 6u, 13u), dYst = sfield(vramLong(base + 16u), 6u, 13u);
+            int dX = sfield(vramLong(base + 20u), 6u, 13u), dY = sfield(vramLong(base + 24u), 6u, 13u);
+            int xx = gHires ? int(p.x) >> 1 : int(p.x), yy = int(p.y);
+            int fx = Xst + yy * dXst + xx * dX, fy = Yst + yy * dYst + xx * dY;
+            int px = fx >> 10, py = fy >> 10;
+            if (px >= 0 && py >= 0 && px < 512 && py < (gSpriteMode == 3u ? 512 : 256)) {
+                ok = true;
+                if (gSpriteMode == 3u) {
+                    uint off = uint(py * 512 + px);
+                    uint b = byteAt(sprites.words[spriteBase + (off >> 2u)], off);
+                    raw = (b == 0u || type >= 8u) ? b : 0xff00u | b;
+                } else {
+                    uint off = uint(py * 512 + px) * 2u;
+                    raw = halfAt(sprites.words[spriteBase + (off >> 2u)], off);
+                }
+            }
+        }
+        if (!ok) raw = 0u;
+    }
     else {
         uint at = (dot.y >> (gYScale >> 1u)) * 512u * SCALE + (dot.x >> (sx >> 1u));
-        raw = halfAt(sprites.words[screen.spriteWordOffset + (at >> 1u)], at * 2u);
+        raw = halfAt(sprites.words[spriteBase + (at >> 1u)], at * 2u);
     }
 #endif
-    uint control = R0E0();
-    uint type = control & 15u;
     bool spriteWindow = (control & 16u) != 0u;
 
     if ((control & 32u) != 0u && (raw & 0x8000u) != 0u) {
@@ -1160,7 +1227,8 @@ void main()
         return;
     }
     gHires = (tvmd & 2u) != 0u;
-    gYScale = ((tvmd >> 6) & 3u) == 3u ? 2u : 1u;
+    gYScale = ((tvmd & 4u) != 0u || ((tvmd >> 6) & 3u) == 3u) ? 2u : 1u;
+    gSpriteMode = screen.spriteMode & 7u;
     uint line = p.y;   // the software renderer indexes the per-line tables by output line too
 
     uint back = reg(0xacu);

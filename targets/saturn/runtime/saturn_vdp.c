@@ -156,9 +156,11 @@ static uint32_t cram_color(const Saturn *s, unsigned idx)
 // ---------------------------------------------------------------- VDP1 ----------------------------------------
 
 typedef struct {
-    uint8_t *fb;                  // 512 x 256 sprite frame buffer, big-endian bytes as on the bus; NULL = timing only
+    uint8_t *fb;                  // sprite frame buffer, big-endian bytes as on the bus; NULL = timing only
     const uint8_t *vram;          // the VDP1 memory the commands and their textures are read from
-    unsigned bits8;               // TVMR 8 bits a pixel, not rotation: the buffer is 1024 x 256 bytes (hi-res)
+    unsigned bits8;               // TVMR 8 bits a pixel (high-resolution TVM 1 or rotation 8 TVM 3)
+    unsigned tvm;                 // TVMR TVM 0..4 (normal, high-res, rotation 16/8, HDTV)
+    unsigned stride, fb_w, fb_h;  // frame buffer row stride in bytes and plane bounds
     unsigned eos;                 // FBCR.EOS: high speed shrink reads the odd columns
     unsigned lace;                // FBCR.DIE (8) and DIL (4): only the lines of one field are drawn, at half height
     int sys_x, sys_y;             // system clipping (inclusive)
@@ -195,7 +197,10 @@ static void v1_probe_init(void)
 static inline void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
 {
     if (!v->fb) return;
-    if (x < 0 || y < 0 || x > v->sys_x || y > v->sys_y || x >= (v->bits8 ? 1024 : 512) || y >= (v->lace & 8u ? 512 : 256)) return;
+    const unsigned fw = v->fb_w ? v->fb_w : (v->bits8 ? 1024u : 512u);
+    const unsigned fh = v->fb_h ? v->fb_h : (v->tvm == 3u ? 512u : 256u);
+    const unsigned stride = v->stride ? v->stride : (v->tvm == 3u ? 512u : 1024u);
+    if (x < 0 || y < 0 || x > v->sys_x || y > v->sys_y || (unsigned)x >= fw || (unsigned)y >= (v->lace & 8u ? 512u : fh)) return;
     if (v1_probe_n < 0) v1_probe_init();
     for (int i = 0; i < v1_probe_n; i++)   // diagnostic: DEEPEEL_SAT_V1PX (see v1_probe_init)
         if (v1_probe_x[i] == x && v1_probe_y[i] == y)
@@ -211,11 +216,11 @@ static inline void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
     }
     if (v->bits8) {   // the low byte of the colour; there is no colour calculation in this mode
         // MSB ON is not to be used with 8 bits a pixel (ST-013): the colour is written as without it.
-        v->fb[y * 1024 + x] = (uint8_t)col;
+        v->fb[y * stride + x] = (uint8_t)col;
         v->drawn++;
         return;
     }
-    uint8_t *p = &v->fb[(y * 512 + x) * 2];
+    uint8_t *p = &v->fb[y * stride + x * 2];
     if (pmod & 0x8000u) {   // MSB ON (ST-013 p.97): bit 15 of the dot already there; the part's colour is not written
         p[0] |= 0x80;
         v->drawn++;
@@ -940,7 +945,11 @@ static void v1_load(const Saturn *s, V1 *v)
     const SaturnState *st = &s->state;
     memset(v, 0, sizeof *v);
     v->vram = st->vdp1; v->eos = st->vdp1_regs[3] & 0x10; v->lace = st->vdp1_regs[3] & 0x0cu;
-    v->bits8 = (st->vdp1_regs[1] & 3u) == 1u;
+    v->tvm = st->vdp1_regs[1] & 7u;
+    v->bits8 = v->tvm == 1u || v->tvm == 3u;
+    v->stride = v->tvm == 3u ? 512u : 1024u;
+    v->fb_w = v->tvm == 1u ? 1024u : 512u;
+    v->fb_h = v->tvm == 3u ? 512u : 256u;
     v->fb = st->vdp1_gpu || s->vdp1_blind || (v1w.on && s == v1w.owner) ? NULL : (uint8_t *)st->framebuffer[st->vdp1_draw_fb];
     v->sys_x = st->vdp1_sys_x; v->sys_y = st->vdp1_sys_y;
     v->usr_x0 = st->vdp1_usr_x0; v->usr_y0 = st->vdp1_usr_y0;
@@ -1009,8 +1018,9 @@ void saturn_vdp1_start(Saturn *s)
     st->vdp1_regs[0x11] &= ~2u;                           // StartDrawing clears CEF
     s->vdp1_field[st->vdp1_draw_fb] = st->vdp1_regs[3] & 0x0cu;
     s->vdp1_field_at[st->vdp1_draw_fb] = s->vdp1_changes;
-    // the video device rasterises 16-bit buffers only
-    if (s->draw_vdp1 && (st->vdp1_regs[1] & 3u) != 1u && !(st->vdp1_regs[3] & 8u) && s->draw_vdp1(s->user, st->vdp1, st->vdp1_draw_fb)) {
+    // the video device rasterises 16-bit normal-layout buffers only (not high-res or rotation 8)
+    const unsigned tvm = st->vdp1_regs[1] & 7u;
+    if (s->draw_vdp1 && (tvm == 0u || tvm == 2u || tvm == 4u) && !(st->vdp1_regs[3] & 8u) && s->draw_vdp1(s->user, st->vdp1, st->vdp1_draw_fb)) {
         st->vdp1_gpu = 1;                                 // the video device rasterises the list itself
     } else {
         if (s->access_vdp1) s->access_vdp1(s->user, st->vdp1_draw_fb, SATURN_VDP1_WRITE);   // draws over what the erase left (Saturnus: no clear at StartDrawing)
@@ -1668,6 +1678,8 @@ typedef struct {
     unsigned width, xs, ys, ccctl, offset_enable, offset_select;
     unsigned gradation_screen, gradation_source;  // BOKN, and its SRC_ bit (0: no gradation)
     int sprite8, extended, layer_dbg;
+    unsigned sprite_mode;                         // TVMR TVM 0..4
+    int64_t sprite_rot[6];                        // rotation parameter A: Xst, Yst, dXst, dYst, dX, dY (1/1024 dot)
 } Frame;
 
 typedef struct {
@@ -1696,6 +1708,21 @@ static uint32_t average(uint32_t a, uint32_t b)
 /* The sprite dot under column x, as the 16-bit word of the types that take two bytes. */
 static inline unsigned sprite_word(const Frame *f, unsigned x, unsigned y)
 {
+    if (f->sprite_mode == 2u || f->sprite_mode == 3u) {
+        // Rotated frame buffer read (ST-058 6.4): screen coordinates from rotation parameter A.
+        const int64_t hx = (int64_t)(x / f->xs), vy = (int64_t)(y / f->ys);
+        const int64_t fx = f->sprite_rot[0] + vy * f->sprite_rot[2] + hx * f->sprite_rot[4];
+        const int64_t fy = f->sprite_rot[1] + vy * f->sprite_rot[3] + hx * f->sprite_rot[5];
+        const int px = (int)(fx >> 10), py = (int)(fy >> 10);
+        const int h = f->sprite_mode == 3u ? 512 : 256;
+        if (px < 0 || py < 0 || px >= 512 || py >= h) return 0;
+        if (f->sprite_mode == 3u) {
+            const unsigned dot = f->vis[py * 512u + px];
+            return !dot || f->sptype >= 8 ? dot : 0xff00u | dot;
+        }
+        const unsigned at = ((unsigned)(py * 512 + px)) * 2u;
+        return ((unsigned)f->vis[at] << 8) | f->vis[at + 1];
+    }
     if (f->sprite8) {   // the upper byte reads as ones, except where the sprite types take 8 bits
         const unsigned dot = f->vis[(y / f->ys) * 1024u + (x & 1023u)];
         return !dot || f->sptype >= 8 ? dot : 0xff00u | dot;
@@ -1928,10 +1955,11 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
     const uint64_t render_ns = render_timed ? vdp_mono_ns() : 0;
     const unsigned tvmd = reg(s, 0x00);
     const unsigned xs = (tvmd & 2) ? 2 : 1;              // HRESO bit 1: hi-res (640/704); the VDP1 layer stays 320 wide
-    const unsigned ys = ((tvmd >> 6) & 3) == 3 ? 2 : 1;  // LSMD double density: 480 lines; the VDP1 layer keeps 240
+    const unsigned monitor = (tvmd & 4) ? 1u : 0u;       // exclusive 31 kHz monitor mode: VRESO ignored, 480 lines
+    const unsigned ys = monitor || ((tvmd >> 6) & 3) == 3 ? 2 : 1;  // double density / monitor: 2 screen lines per VDP1 line
     const unsigned width = ((tvmd & 1) ? 352 : 320) * xs;
     const unsigned vres = (tvmd >> 4) & 3;
-    const unsigned height = (vres == 0 ? 224 : vres == 1 ? 240 : 256) * ys;
+    const unsigned height = monitor ? 480u : (vres == 0 ? 224 : vres == 1 ? 240 : 256) * ys;
     *w = width; *h = height;
     if (!(tvmd & 0x8000)) { memset(argb, 0, (size_t)width * height * sizeof *argb); return -1; }
 
@@ -1993,7 +2021,18 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
     }
     const unsigned windows[] = {reg(s, 0xd0) & 255, reg(s, 0xd0) >> 8,
                                 reg(s, 0xd2) & 255, reg(s, 0xd2) >> 8, reg(s, 0xd4) >> 8};
-    const int sprite8 = (s->state.vdp1_regs[1] & 3u) == 1u;   // one byte a dot, a dot of the picture each in hi-res
+    const unsigned sprite_tvm = s->state.vdp1_regs[1] & 7u;
+    const int sprite8 = sprite_tvm == 1u || sprite_tvm == 3u;   // one byte a dot: high-res or rotation 8
+    int64_t sprite_rot[6] = { 0, 0, 0, 0, 0, 0 };
+    if (sprite_tvm == 2u || sprite_tvm == 3u) {
+        const unsigned a = (((reg(s, 0xbc) << 17) | (reg(s, 0xbe) << 1)) & 0xfff7cu);
+        sprite_rot[0] = signed_field(v2l(s, a) >> 6, 1u << 22);
+        sprite_rot[1] = signed_field(v2l(s, a + 4) >> 6, 1u << 22);
+        sprite_rot[2] = signed_field(v2l(s, a + 12) >> 6, 1u << 12);
+        sprite_rot[3] = signed_field(v2l(s, a + 16) >> 6, 1u << 12);
+        sprite_rot[4] = signed_field(v2l(s, a + 20) >> 6, 1u << 12);
+        sprite_rot[5] = signed_field(v2l(s, a + 24) >> 6, 1u << 12);
+    }
     // The general compositor is only worth its cost when a register asks for it.
     const unsigned mzctl = reg(s, 0x22), mosaic = mzctl & 0x1f;
     const int general = (ccctl & 0x7f) || (reg(s, 0xea) & 0x3ff) || mosaic;
@@ -2014,6 +2053,7 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
         .gradation_screen = gradation_screen, .gradation_source = gradation_source,
         .s = s, .bg = bg, .rot = rot, .rot1 = rbg1 ? &rot1 : NULL, .rbg = rbg, .mode = mode, .rot_window = rot_window, .select_window = select_window,
         .windows = windows, .calc_window = calc_window, .vis = vis, .sprite8 = sprite8, .sptype = sptype,
+        .sprite_mode = sprite_tvm, .sprite_rot = { sprite_rot[0], sprite_rot[1], sprite_rot[2], sprite_rot[3], sprite_rot[4], sprite_rot[5] },
         .sp_rgb_mode = sp_rgb_mode, .sp_caos = sp_caos, .width = width, .xs = xs, .ys = ys, .ccctl = ccctl,
         .extended = !(tvmd & 6) && (ccctl & 0x400), .offset_enable = offset_enable, .offset_select = offset_select,
         .mosaic_x = mosaic_x, .mosaic = mosaic, .offsets = offsets, .layer_dbg = layer_dbg, .hit_count = hit_count, .src_count = src_count,

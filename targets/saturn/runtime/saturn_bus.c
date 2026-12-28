@@ -154,6 +154,7 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     s->system_reset_pending = 0;
     s->smpc_port[0] = smpc_port0; s->smpc_port[1] = smpc_port1;
     memset(s->smpc_port_latch, 0, sizeof s->smpc_port_latch);
+    s->vdp1_erase_tvm = 0;
     s->scu_timer0_count = 0; s->scu_timer1_value = 0; s->scu_timer1_cycles = 0;
     s->scu_timer0_line = 0; s->sound_req = 0;
     s->bios = bios; s->bios_size = bios_size;

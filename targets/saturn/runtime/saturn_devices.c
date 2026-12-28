@@ -562,11 +562,10 @@ void saturn_devices_reset(Saturn *s)
     oc[0x1e2] = 0x03; oc[0x1e3] = 0xf0;   // BCR1 $FFFFFFE0
     oc[0x1e6] = 0x00; oc[0x1e7] = 0xfc;   // BCR2 $FFFFFFE4
     oc[0x1ea] = 0xaa; oc[0x1eb] = 0xff;   // WCR  $FFFFFFE8
-    // VDP1 state the real BIOS leaves after its video init (Saturnus, Clockwork Knight US at BIOS start):
-    // 16-bit colour (TVMR), manual frame change (FBCR.FCM — no automatic exchange at VBlank), drawing ready to run
-    // (PTMR), erase window over the full screen (EWRR).  Without FCM the buffers would exchange every VBlank and the
-    // game's direct framebuffer writes would alternate between the two halves until the game sets the mode itself.
-    const uint8_t vdp1_init[] = { 0x00, 0x03, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x58, 0xe0 };
+    // VDP1 state after video init: 16-bit colour (TVMR TVM 0; TVM 3 is rotation 8 in ST-013 table 4.2, so the
+    // normal 16bpp mode is seeded for the default drawing path), manual frame change (FBCR.FCM — no automatic
+    // exchange at VBlank), drawing ready to run (PTMR), erase window over the full screen (EWRR).
+    const uint8_t vdp1_init[] = { 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x58, 0xe0 };
     memcpy(s->state.vdp1_regs, vdp1_init, sizeof vdp1_init);
     vdp1_mode_status(s);
     s->state.vdp1_regs[0x11] = 0x01;   // EDSR: before-frame end (BEF, bit 0; the other bits read 0)
@@ -1067,7 +1066,8 @@ static void vdp1_exchange(Saturn *s)
         s->state.vdp1_regs[0x13] = s->state.vdp1_regs[0x15];
         s->state.vdp1_draw_fb ^= 1u;
         s->vdp1_changes++;
-        s->state.vdp1_erase_rot8 = (s->state.vdp1_regs[1] & 3u) == 3u;
+        s->state.vdp1_erase_rot8 = (s->state.vdp1_regs[1] & 7u) == 3u;
+        s->vdp1_erase_tvm = s->state.vdp1_regs[1] & 7u;   // latched TVMR TVM
         s->state.vdp1_erase_ewlr = (uint16_t)((s->state.vdp1_regs[8] << 8) | s->state.vdp1_regs[9]);
         s->state.vdp1_erase_ewrr = (uint16_t)((s->state.vdp1_regs[10] << 8) | s->state.vdp1_regs[11]);
         if (s->state.vdp1_regs[5] & 2u) saturn_vdp1_start(s);

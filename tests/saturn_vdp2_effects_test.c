@@ -318,6 +318,56 @@ static void rotation(void)
     expect("RPMD 2, A transparent: parameter B", 3, 3, GREEN);
 }
 
+/* ST-013 4.1 table 4.2 and ST-058 6.4: TVMR TVM 2/3 read the frame buffer through rotation parameter A;
+ * TVM 4 (HDTV) displays each VDP1 dot as a 2x2 block in VDP2 exclusive monitor mode.  TVM 3 is 8bpp on a
+ * 512 x 512 plane (rotation 16 is 512 x 256 at 16 bits/pixel). */
+static void tvm_rotation_table(unsigned xst, unsigned yst, unsigned dxst, unsigned dyst, unsigned dx, unsigned dy)
+{
+    const unsigned rbc = (unsigned)(m.state.vdp2_regs[0xbc] << 8 | m.state.vdp2_regs[0xbd]);
+    const unsigned rbe = (unsigned)(m.state.vdp2_regs[0xbe] << 8 | m.state.vdp2_regs[0xbf]);
+    const unsigned a = (((rbc << 17) | (rbe << 1)) & 0xfff7cu);
+    w32(a + 0, xst << 6); w32(a + 4, yst << 6);
+    w32(a + 12, dxst << 6); w32(a + 16, dyst << 6);
+    w32(a + 20, dx << 6); w32(a + 24, dy << 6);
+}
+
+static void tvmr(void)
+{
+    memset(&m, 0, sizeof m);
+    reg(0x00, 0x8000); reg(0xe0, 0x0000); reg(0xf0, 3);
+    color(4, 31, 0, 0);
+    m.state.vdp1_regs[1] = 2;
+    tvm_rotation_table(0, 0, 1024, 0, 0, 1024);
+    w16(m.state.framebuffer[1], (10 * 512 + 20) * 2, 4);
+    draw();
+    if (width != 320 || height != 224) { printf("tvmr rot16 size %ux%u\n", width, height); failures++; }
+    expect("rotation 16 readout", 10, 20, RED);
+    expect("rotation 16 empty", 20, 10, 0x000000);
+
+    memset(&m, 0, sizeof m);
+    reg(0x00, 0x8000); reg(0xe0, 8); reg(0xf0, 3);   /* sprite type 8: 8-bit palette index */
+    color(4, 0, 0, 31);
+    m.state.vdp1_regs[1] = 3;
+    tvm_rotation_table(0, 300 * 1024, 0, 1024, 1024, 0);   /* source y = 300 + output y */
+    m.state.framebuffer[1][300 * 512 + 40] = 4;
+    draw();
+    expect("rotation 8 readout beyond line 255", 40, 0, BLUE);
+    expect("rotation 8 empty", 40, 1, 0x000000);
+
+    memset(&m, 0, sizeof m);
+    reg(0x00, 0x8006); reg(0xe0, 0x0000); reg(0xf0, 3);
+    color(4, 0, 31, 0);
+    m.state.vdp1_regs[1] = 4;
+    w16(m.state.framebuffer[1], (20 * 512 + 10) * 2, 4);
+    draw();
+    if (width != 640 || height != 480) { printf("tvmr hdtv size %ux%u\n", width, height); failures++; }
+    expect("HDTV 2x2 top left", 20, 40, GREEN);
+    expect("HDTV 2x2 top right", 21, 40, GREEN);
+    expect("HDTV 2x2 bottom left", 20, 41, GREEN);
+    expect("HDTV 2x2 bottom right", 21, 41, GREEN);
+    expect("HDTV before block", 19, 40, 0x000000);
+}
+
 int main(void)
 {
     color_calculation();
@@ -328,6 +378,7 @@ int main(void)
     gradation();
     cell_scroll_both();
     rotation();
+    tvmr();
     printf("%u failures\n", failures);
     return failures != 0;
 }

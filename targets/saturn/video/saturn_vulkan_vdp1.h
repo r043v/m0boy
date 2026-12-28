@@ -166,7 +166,7 @@ static void native_erase(SaturnVulkan *v, VkCommandBuffer command)
     for (unsigned i = 0; i < d->erases; i++) {
         const uint32_t *push = d->erase[i].push;
         const unsigned y0 = push[1] & 0x1ffu, y1 = push[1] >> 9 & 0x1ffu, x0 = push[2] & 0x3ffu, x1 = push[2] >> 10 & 0x3ffu;
-        const int fill = !(push[1] & 0x40000u) && x1 <= 512;
+        const int fill = !(push[1] & 0x40000u) && x1 <= 512 && !(x1 & 1u) && y1 < 256;   /* whole 16-bit pixels inside the plane */
         queue_barrier(command);   /* erases may overlap */
         if (!fill) {
             if (filling != 0) bind_set(v, command, v->set);
@@ -504,7 +504,7 @@ static void device_erase(void *user, unsigned buffer, unsigned y0, unsigned y1, 
     const unsigned i = d->erases++;
     d->erase[i].rows = y1 - y0 + 1;
     d->erase[i].push[0] = (1u + buffer) * SPRITE_BYTES / 4;
-    d->erase[i].push[1] = y0 | y1 << 9 | (rot8 ? 1u : 0u) << 18;
+    d->erase[i].push[1] = y0 | y1 << 9 | (rot8 & 7u) << 18;
     d->erase[i].push[2] = 0x80000000u | x0 | x1 << 10;
     d->erase[i].push[3] = fill & 0xffffu;
 }

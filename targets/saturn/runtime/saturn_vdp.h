@@ -43,7 +43,7 @@ typedef struct {
     void *user;
     void (*memory)(void *user, uint32_t at, const uint8_t *bytes, uint32_t count);
     void (*shape)(void *user, unsigned buffer, const uint32_t shape[SATURN_VDP1_SHAPE_WORDS]);
-    void (*erase)(void *user, unsigned buffer, unsigned y0, unsigned y1, unsigned x0, unsigned x1, unsigned rot8, unsigned fill);
+    void (*erase)(void *user, unsigned buffer, unsigned y0, unsigned y1, unsigned x0, unsigned x1, unsigned tvm, unsigned fill);
     void (*flush)(void *user);                                             /* start drawing what was handed over */
     void (*read)(void *user, unsigned buffer, uint8_t *framebuffer);       /* the pixels drawn so far, waited for */
     void (*write)(void *user, unsigned buffer, const uint8_t *framebuffer);/* the CPU's pixels replace them */

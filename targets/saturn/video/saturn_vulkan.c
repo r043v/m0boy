@@ -556,7 +556,7 @@ static int open_pipeline(SaturnVulkan *v, uint32_t family, const char *title)
 {
     // vdp2.comp reads three words (width, height, sprite bank); vdp1.comp uses the fourth for its
     // command/erase mode.
-    const VkPushConstantRange push = { PUSH_STAGES, 0, 4 * sizeof(uint32_t) };
+    const VkPushConstantRange push = { PUSH_STAGES, 0, 5 * sizeof(uint32_t) };
     const VkPipelineLayoutCreateInfo layout = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
         .pSetLayouts = &v->bindings, .pushConstantRangeCount = 1, .pPushConstantRanges = &push,
@@ -998,9 +998,10 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     const int woven = v->weave && (tvmd & 0x80c0) == 0x80c0 && !bank && s->vdp1_field[visible] & 8u;
     const uint32_t dimensions[] = {
         ((tvmd & 1) ? 352u : 320u) * ((tvmd & 2) ? 2u : 1u),
-        (vres == 0 ? 224u : vres == 1 ? 240u : 256u) * ((tvmd & 0xc0) == 0xc0 ? 2u : 1u),
+        (tvmd & 4u) ? 480u : (vres == 0 ? 224u : vres == 1 ? 240u : 256u) * ((tvmd & 0xc0) == 0xc0 ? 2u : 1u),
         woven ? 3 * SPRITE_BYTES / sizeof(uint32_t) | 1u << 31 : bank * SPRITE_BYTES / sizeof(uint32_t),   // bit 31: 512 lines
         s->view.valid ? sizeof s->view.lines[0] / sizeof(uint32_t) : 0,
+        state->vdp1_regs[1] & 7u,
     };
     const size_t frame_size = (size_t)dimensions[0] * dimensions[1] * sizeof *argb;
     if (v->in_flight) {
@@ -1178,7 +1179,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
             queue_barrier(v->command);
         }
         const unsigned scale = shown_scale;
-        uint32_t push[4];
+        uint32_t push[5];
         memcpy(push, dimensions, sizeof push);
         push[2] = (visible + 2 * (unsigned)between) * (v->raster.on ? 1 : LARGE_SPRITES(v->scale) / 4);
         if (v->raster.veils) push[2] |= LARGE_PICTURES(v) << 8;   /* where the mesh layers are (vdp2.comp) */
@@ -1479,7 +1480,7 @@ int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffe
 // which already wait for the queue, so the exchange never blocks on the compose still finishing.  Rows
 // wrap at 256 with the TVMR 8bpp+rotate bit, columns at 256 there too, as in saturn_devices.c.
 int saturn_vulkan_erase_vdp1(SaturnVulkan *v, unsigned buffer, unsigned y0, unsigned y1,
-                             unsigned x0, unsigned x1, unsigned rot8, unsigned fill)
+                             unsigned x0, unsigned x1, unsigned tvm, unsigned fill)
 {
     const unsigned bit = 1u << buffer;
     if (y0 > y1 || x0 >= x1) return 1;   // empty window: the CPU fill writes nothing either
@@ -1490,7 +1491,7 @@ int saturn_vulkan_erase_vdp1(SaturnVulkan *v, unsigned buffer, unsigned y0, unsi
     }
     if (!(v->resident_vdp1 & bit)) return 1;   // CPU bytes are authoritative, the next draw uploads them
     v->erase_pending[buffer].push[0] = (1u + buffer) * SPRITE_BYTES / sizeof(uint32_t);
-    v->erase_pending[buffer].push[1] = (y0 & 0x1ffu) | (y1 & 0x1ffu) << 9 | (rot8 ? 1u : 0u) << 18;
+    v->erase_pending[buffer].push[1] = (y0 & 0x1ffu) | (y1 & 0x1ffu) << 9 | (tvm & 7u) << 18;
     v->erase_pending[buffer].push[2] = 0x80000000u | (x0 & 0x3ffu) | (x1 & 0x3ffu) << 10;
     v->erase_pending[buffer].push[3] = fill & 0xffffu;
     v->erase_pending_mask |= bit;

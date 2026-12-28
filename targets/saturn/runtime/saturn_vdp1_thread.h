@@ -185,18 +185,36 @@ static void v1w_command(const Saturn *s, const V1 *v, uint32_t addr)
     v1w.mark[buffer] = v1w_sent(item);
 }
 
-static void v1_erase(uint8_t *fb, unsigned rot8, unsigned ewlr, unsigned ewrr, unsigned fill)
+// Automatic erase/write (ST-013 4.4): coordinates in 8- or 16-dot units according to TVMR TVM, rows in Y,
+// invalid windows fill 1 dot (8 in rotation or HDTV); 8bpp writes two pixels from EWDR (high byte even X,
+// low byte odd X).  The buffers are 512x256 (16bpp), 1024x256 (hi-res 8bpp) or 512x512 (rotation 8bpp).
+static void v1_erase(uint8_t *fb, unsigned tvm, unsigned ewlr, unsigned ewrr, unsigned fill)
 {
-    const unsigned xmask = rot8 ? 0xffu : 0x1ffu;
-    const unsigned x_start = ((ewlr >> 9) & 0x3fu) << 3, x_bound = ((ewrr >> 9) & 0x7fu) << 3, y_end = ewrr & 0x1ffu;
-    for (unsigned y = ewlr & 0x1ffu; y <= y_end; y++) {
-        uint8_t *row = fb + ((y & 0xffu) << 10) + (rot8 ? (y & 0x100u) << 1 : 0);
-        unsigned x = x_start;
-        do {
-            for (unsigned sub = 0; sub < 8; sub++, x++) {
-                row[(x & xmask) << 1] = (uint8_t)(fill >> 8); row[((x & xmask) << 1) + 1] = (uint8_t)fill;
-            }
-        } while (x < x_bound);
+    const int bits8 = tvm == 1u || tvm == 3u;
+    const int rot = tvm == 2u || tvm == 3u;
+    const int hdtv = tvm == 4u;
+    const unsigned fw = tvm == 1u ? 1024u : 512u;
+    const unsigned fh = tvm == 3u ? 512u : 256u;
+    const unsigned stride = tvm == 3u ? 512u : 1024u;
+    const int unit = bits8 ? 16 : 8;
+    int x1 = (int)((ewlr >> 9) & 0x3fu) * unit;
+    int x3 = (int)((ewrr >> 9) & 0x7fu) * unit - 1;
+    int y1 = (int)(ewlr & 0x1ffu), y3 = (int)(ewrr & 0x1ffu);
+    if (x1 >= x3 || y1 > y3) {
+        x3 = x1 + ((rot || hdtv) ? 7 : 0);
+        y3 = y1;
+    }
+    if (x1 < 0) x1 = 0;
+    if (y1 < 0) y1 = 0;
+    if (x3 >= (int)fw) x3 = (int)fw - 1;
+    if (y3 >= (int)fh) y3 = (int)fh - 1;
+    for (int y = y1; y <= y3; y++) {
+        uint8_t *row = fb + (unsigned)y * stride;
+        if (bits8) {
+            for (int x = x1; x <= x3; x++) row[x] = (uint8_t)((x & 1) ? fill : fill >> 8);
+        } else {
+            for (int x = x1; x <= x3; x++) { row[x * 2] = (uint8_t)(fill >> 8); row[x * 2 + 1] = (uint8_t)fill; }
+        }
     }
 }
 
@@ -206,10 +224,11 @@ void saturn_vdp1_erase(Saturn *s, unsigned buffer)
     const unsigned fill = (unsigned)st->vdp1_regs[6] << 8 | st->vdp1_regs[7];   /* EWDR */
     uint8_t *fb = s->state.framebuffer[buffer];
     // A buffer of double interlace drawing stays on the CPU's side (saturn_vdp1_walk()): no round trip for its erase.
-    if (!v1w.on || s != v1w.owner || (v1w.device && s->vdp1_field[buffer] & 8u && v1w.stored[buffer])) { v1_erase(fb, st->vdp1_erase_rot8, st->vdp1_erase_ewlr, st->vdp1_erase_ewrr, fill); return; }
+    const unsigned tvm = s->vdp1_erase_tvm ? s->vdp1_erase_tvm : (st->vdp1_erase_rot8 ? 3u : 0u);
+    if (!v1w.on || s != v1w.owner || (v1w.device && s->vdp1_field[buffer] & 8u && v1w.stored[buffer])) { v1_erase(fb, tvm, st->vdp1_erase_ewlr, st->vdp1_erase_ewrr, fill); return; }
     v1w_target(s, buffer);
     V1Erase *item = (V1Erase *)v1w_item(V1W_ERASE, (sizeof *item + 15) & ~15u);
-    item->fb = fb; item->buffer = buffer; item->rot8 = st->vdp1_erase_rot8; item->ewlr = st->vdp1_erase_ewlr; item->ewrr = st->vdp1_erase_ewrr; item->fill = fill;
+    item->fb = fb; item->buffer = buffer; item->rot8 = tvm; item->ewlr = st->vdp1_erase_ewlr; item->ewrr = st->vdp1_erase_ewrr; item->fill = fill;
     v1w.mark[buffer] = v1w_sent(&item->head);
     v1w_kick();
 }
@@ -246,8 +265,17 @@ static void *v1w_run(void *unused)
             case V1W_COMMAND: v.eos = item->b & 0x10u; v.lace = item->b & 0x0cu; v1_command(&v, item->a); break;
             case V1W_ERASE: { const V1Erase *e = (const V1Erase *)item;
                 if (v1w.device) {
-                    const unsigned x0 = ((e->ewlr >> 9) & 0x3fu) << 3, x1 = ((e->ewrr >> 9) & 0x7fu) << 3, y0 = e->ewlr & 0x1ffu, y1 = e->ewrr & 0x1ffu;
-                    if (y0 <= y1) v1w.device->erase(v1w.device->user, e->buffer, y0, y1, x0, x1 > x0 ? x1 : x0 + 8, e->rot8, e->fill);
+                    const unsigned tvm = e->rot8, unit = (tvm == 1u || tvm == 3u) ? 16u : 8u;
+                    const unsigned fw = tvm == 1u ? 1024u : 512u, fh = tvm == 3u ? 512u : 256u;
+                    unsigned x0 = ((e->ewlr >> 9) & 0x3fu) * unit, x1 = ((e->ewrr >> 9) & 0x7fu) * unit;
+                    unsigned y0 = e->ewlr & 0x1ffu, y1 = e->ewrr & 0x1ffu;
+                    const unsigned single = (tvm == 2u || tvm == 3u || tvm == 4u) ? 8u : 1u;
+                    if (x0 >= x1 || y0 > y1) { x1 = x0 + single; y1 = y0; }
+                    if (x0 > fw) x0 = fw;
+                    if (x1 > fw) x1 = fw;
+                    if (y0 > fh) y0 = fh;
+                    if (y1 > fh) y1 = fh - 1u;
+                    if (y0 <= y1 && x0 < x1) v1w.device->erase(v1w.device->user, e->buffer, y0, y1, x0, x1, tvm, e->fill);
                     break;
                 }
                 v1_erase(e->fb, e->rot8, e->ewlr, e->ewrr, e->fill); break; }

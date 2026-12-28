@@ -8,6 +8,9 @@ layout(std430, binding = 2) buffer Framebuffer {
 layout(push_constant) uniform Frame {
     uint width;
     uint height;
+    uint unused1;
+    uint unused2;
+    uint unused3;
 } screen;
 
 // Four ARGB pixels produce three contiguous words of RGB888.

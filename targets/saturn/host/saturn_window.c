@@ -160,12 +160,21 @@ static void access_vdp1(void *user, unsigned buffer, SaturnVdp1Access access)
     if (p->video && access == SATURN_VDP1_ERASE) {
         // The runtime is about to run the automatic erase on this buffer (saturn_devices.c): replay the same
         // window on the GPU slot.  Same latched parameters, same EWDR fill word, same do-while row quirk.
-        const unsigned rot8 = p->saturn->state.vdp1_erase_rot8;
+        const unsigned tvm = p->saturn->vdp1_erase_tvm ? p->saturn->vdp1_erase_tvm : (p->saturn->state.vdp1_erase_rot8 ? 3u : 0u);
+        const unsigned unit = tvm == 1u || tvm == 3u ? 16u : 8u;
         const unsigned ewlr = p->saturn->state.vdp1_erase_ewlr, ewrr = p->saturn->state.vdp1_erase_ewrr;
-        const unsigned x_start = ((ewlr >> 9) & 0x3fu) << 3, x_bound = ((ewrr >> 9) & 0x7fu) << 3;
-        saturn_vulkan_erase_vdp1(p->video, buffer, ewlr & 0x1ffu, ewrr & 0x1ffu,
-                                 x_start, x_start >= x_bound ? x_start + 8 : x_bound, rot8,
-                                 (unsigned)p->saturn->state.vdp1_regs[6] << 8 | p->saturn->state.vdp1_regs[7]);
+        const unsigned fw = tvm == 1u ? 1024u : 512u, fh = tvm == 3u ? 512u : 256u;
+        unsigned x_start = ((ewlr >> 9) & 0x3fu) * unit, x_bound = ((ewrr >> 9) & 0x7fu) * unit;
+        unsigned y_start = ewlr & 0x1ffu, y_end = ewrr & 0x1ffu;
+        const unsigned single = tvm == 2u || tvm == 3u || tvm == 4u ? 8u : 1u;
+        if (x_start >= x_bound || y_start > y_end) { x_bound = x_start + single; y_end = y_start; }
+        if (x_start > fw) x_start = fw;
+        if (x_bound > fw) x_bound = fw;
+        if (y_start > fh) y_start = fh;
+        if (y_end > fh) y_end = fh - 1u;
+        if (y_start <= y_end && x_start < x_bound)
+            saturn_vulkan_erase_vdp1(p->video, buffer, y_start, y_end, x_start, x_bound, tvm,
+                                     (unsigned)p->saturn->state.vdp1_regs[6] << 8 | p->saturn->state.vdp1_regs[7]);
     }
     if (p->video && !saturn_vulkan_access_vdp1(p->video, buffer, p->saturn->state.framebuffer[buffer], access))
         fprintf(stderr, "Saturn VDP1: Vulkan framebuffer readback failed\n");

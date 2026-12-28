@@ -31,20 +31,39 @@ int readSigned(uint address)
     return bitfieldExtract(int(readWord(address)), 0, 13);
 }
 
-// One automatic-erase window row (Saturnus EraseParams, as saturn_devices.c): fill pixels x0 until x1
-// with the EWDR word.  TVMR 8bpp+rotate wraps rows at 256 (offset by half the buffer) and columns at 256.
-void eraseRow(uint y, uint x0, uint x1, bool rotate, uint fill)
+// One automatic-erase window row (ST-013 4.4): fill dots x0 until x1 (exclusive) with EWDR.  TVM selects the
+// plane layout: 512x256 16bpp, 1024x256 or 512x512 8bpp (two pixels in one EWDR word, high byte even X).
+void putByte(uint offset, uint value)
+{
+    uint idx = draw.wordOffset + (offset >> 2u), sh = (offset & 3u) * 8u;
+    sprites.pixels[idx] = (sprites.pixels[idx] & ~(0xffu << sh)) | ((value & 0xffu) << sh);
+}
+
+void eraseRow(uint y, uint x0, uint x1, uint tvm, uint fill)
 {
     uint scale = uint(SCALE), line = y / scale;
-    uint base = ((line & 0xffu) * scale + y % scale) * 256u * scale + (rotate && line >= 256u ? 128u * scale : 0u);   // row base, in words
-    uint mask = (rotate ? 256u : 512u) * scale;
-    // Pixels are big-endian bus bytes packed into little-endian words (as the Draw block writes them).
-    uint word = ((fill & 0xffu) << 8) | ((fill >> 8) & 0xffu);
-    if (MARGIN > 0 && !rotate) {
+    bool bits8 = tvm == 1u || tvm == 3u, rotate = tvm == 2u || tvm == 3u;
+    uint stride = tvm == 3u ? 512u : 1024u;                // bytes per unscaled dot row
+    uint fw = tvm == 1u ? 1024u : 512u, fh = tvm == 3u ? 512u : 256u;
+    if (line >= fh) return;
+    if (MARGIN > 0u && !rotate) {
         if (x0 > 0u) x0 += uint(MARGIN);
-        x1 = min(x1 + uint(x1 >= 320u ? 2 * MARGIN : MARGIN), 512u);
+        x1 = min(x1 + uint(x1 >= 320u ? 2u * MARGIN : MARGIN), fw);
     }
-    for (uint x = x0 * scale; x < x1 * scale; ++x) sprites.pixels[draw.wordOffset + base + (x % mask) / 2u] = word | word << 16;
+    if (x1 > fw) x1 = fw;
+    uint row_bytes = (line * scale + (y % scale)) * stride * scale;
+    uint hi = (fill >> 8) & 0xffu, lo = fill & 0xffu;
+    for (uint x = x0; x < x1; ++x) {
+        for (uint s = 0u; s < scale; ++s) {
+            uint col = x * scale + s;
+            if (bits8) {
+                putByte(row_bytes + col, ((x & 1u) != 0u) ? lo : hi);
+            } else {
+                putByte(row_bytes + col * 2u, hi);
+                putByte(row_bytes + col * 2u + 1u, lo);
+            }
+        }
+    }
 }
 
 void busRow(uint y)
@@ -70,8 +89,9 @@ void main()
     }
     if ((draw.b & 0x80000000u) != 0u) {   // erase window: one invocation per row of the window
         const uint y = uint(row) + (draw.a & 0x1ffu) * uint(SCALE);
+        const uint tvm = (draw.a >> 18) & 7u;
         if (y / uint(SCALE) <= ((draw.a >> 9) & 0x1ffu))
-            eraseRow(y, draw.b & 0x3ffu, (draw.b >> 10) & 0x3ffu, (draw.a & 0x40000u) != 0u, draw.fill);
+            eraseRow(y, draw.b & 0x3ffu, (draw.b >> 10) & 0x3ffu, tvm, draw.fill);
         return;
     }
     tile = 0;

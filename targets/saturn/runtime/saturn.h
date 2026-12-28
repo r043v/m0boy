@@ -480,6 +480,7 @@ typedef struct {
     uint8_t system_reset_pending;   /* SYSRES reached its completion time; reset at the end of the current device tick */
     SaturnSmpcPort smpc_port[2], smpc_port_latch[2];   /* host attachments and their INTBACK sample (ST-169 3.3) */
     /* SCU timers and SCSP request edge (ST-097 2.2, ST-210 30/31): outside the frozen state layout. */
+    uint8_t vdp1_erase_tvm;   /* TVMR TVM latched for the automatic erase (0..4; boolean vdp1_erase_rot8 kept in state) */
     uint16_t scu_timer0_count, scu_timer1_value;
     uint32_t scu_timer1_cycles;
     uint8_t scu_timer0_line, sound_req;
