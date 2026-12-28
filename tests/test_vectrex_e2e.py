@@ -73,6 +73,14 @@ P = [
     [0x10, 0xCE, 0xCB, 0xEA],             # LDS #$CBEA
     [0xCE, 0xCB, 0x80],                   # LDU #$CB80
     [0x86, 0xD0, 0x1F, 0x8B],             # LDA #$D0  TFR A,DP
+    # AY-3-8912: port B bits 3-4 drive BC1/BDIR, channel A on the mixer,
+    # tone period $0140 and full volume (a non-silent WAV fingerprint)
+    [0x86, 0x1F, 0x97, 0x02],             # DDRB = $1F
+    [0x86, 0x18, 0x97, 0x00, 0x86, 0x00, 0x97, 0x01, 0x86, 0x10, 0x97, 0x00, 0x86, 0x40, 0x97, 0x01],
+    [0x86, 0x18, 0x97, 0x00, 0x86, 0x01, 0x97, 0x01, 0x86, 0x10, 0x97, 0x00, 0x86, 0x01, 0x97, 0x01],
+    [0x86, 0x18, 0x97, 0x00, 0x86, 0x07, 0x97, 0x01, 0x86, 0x10, 0x97, 0x00, 0x86, 0x3E, 0x97, 0x01],
+    [0x86, 0x18, 0x97, 0x00, 0x86, 0x08, 0x97, 0x01, 0x86, 0x10, 0x97, 0x00, 0x86, 0x0F, 0x97, 0x01],
+    [0x86, 0x04, 0x97, 0x00],             # ORB bits 3-4 low: leave the AY bus idle
     [0x86, 0x98, 0x97, 0x0B],             # ACR: T1 one shot on PB7, shift out under phi2
     [0x86, 0xCE, 0x97, 0x0C],             # PCR: not zeroing, blank under the shift register
     [0xCC, 0x00, 0x00, 0xFD, 0xC8, 0x82], # LDD #0 STD $C882
@@ -291,12 +299,22 @@ def build_pc(cart, bios, out, *extra):
     return out / "build" / "vectrex_pc"
 
 
+def line_from(out):
+    text = "\n".join(l for l in out.splitlines() if not l.startswith("native "))
+    return re.sub(r" cc=[0-9a-f]+", "", text)
+
+
 def line(host, bios, frames, *extra):
     """the host's last two lines, the flags left out (the recompiled code
     computes only those a later reader sees)"""
-    out = run(host, "--bios", bios, "--frames", frames, *extra)
-    text = "\n".join(l for l in out.splitlines() if not l.startswith("native "))
-    return re.sub(r" cc=[0-9a-f]+", "", text)
+    return line_from(run(host, "--bios", bios, "--frames", frames, *extra))
+
+
+def capture(host, bios, frames, work, tag, *extra):
+    ppm = work / (tag + ".ppm")
+    wav = work / (tag + ".wav")
+    out = run(host, "--bios", bios, "--frames", frames, "--ppm", ppm, "--wav", wav, *extra)
+    return line_from(out), ppm.read_bytes(), wav.read_bytes()
 
 
 def main():
@@ -317,18 +335,25 @@ def main():
         cart = root / "draw.vec"
         cart.write_bytes(header() + code)
         interp = build_pc(cart, bios, root / "draw_interp", "--interp")
-        ref = line(interp, bios, 120)
+        ref, ref_ppm, ref_wav = capture(interp, bios, 120, root, "draw_ref")
         assert "illegal=0" in ref and "segments=0 " not in ref, ref
+        assert ref_ppm.startswith(b"P6\n512 512\n255\n") and len(set(ref_ppm[15:])) > 1, "blank picture"
+        assert any(ref_wav[44:]), "silent sound"
         cov = root / "draw.cov"
         run(interp, "--bios", bios, "--frames", 120, "--coverage", cov)
         static = build_pc(cart, bios, root / "draw_static", "--meta-precise")
-        assert line(static, bios, 120) == ref, (line(static, bios, 120), ref)
+        static_line, static_ppm, static_wav = capture(static, bios, 120, root, "draw_static")
+        assert static_line == ref, (static_line, ref)
+        assert static_ppm == ref_ppm, "static picture differs from the interpreter"
+        assert static_wav == ref_wav, "static sound differs from the interpreter"
         state = root / "vectrex.state"
         line(static, bios, 60, "--save-state", state)
         assert line(static, bios, 60, "--load-state", state) == ref
         assert line(static, bios, 120, "--interp") == ref
         played = build_pc(cart, bios, root / "draw_played", "--meta-precise", "--coverage", cov)
-        assert line(played, bios, 120) == ref
+        played_line, played_ppm, played_wav = capture(played, bios, 120, root, "draw_played")
+        assert played_line == ref
+        assert played_ppm == ref_ppm and played_wav == ref_wav, "profiled picture or sound differs"
         stats = run(played, "--bios", bios, "--frames", 120)
         calls, steps = map(int, re.search(r"native calls=(\d+) interpreted=(\d+)", stats).groups())
         assert calls >= 120 and steps < 50, stats
@@ -348,8 +373,10 @@ def main():
             record = build_pc(cart, bios, root / f"random{seed}_rec", "--meta-precise")
             run(record, "--bios", bios, "--frames", 30, "--coverage", cov)
             host = build_pc(cart, bios, root / f"random{seed}", "--meta-precise", "--coverage", cov)
-            a, b = line(host, bios, 30), line(host, bios, 30, "--interp")
+            a, a_ppm, a_wav = capture(host, bios, 30, root, f"random{seed}_native")
+            b, b_ppm, b_wav = capture(host, bios, 30, root, f"random{seed}_interp", "--interp")
             assert a == b, (seed, a, b)
+            assert a_ppm == b_ppm and a_wav == b_wav, (seed, "picture or sound differs")
             stats = run(host, "--bios", bios, "--frames", 30)
             calls, steps = map(int, re.search(r"native calls=(\d+) interpreted=(\d+)", stats).groups())
             native += calls > 0
