@@ -139,6 +139,7 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     const uint8_t *disc = s->disc; const size_t disc_size = s->disc_size;
     const unsigned disc_sector = s->disc_sector, disc_header = s->disc_header;
     const SaturnToc *disc_toc = s->disc_toc;
+    const uint8_t *cart_rom = s->cart_rom; const size_t cart_rom_size = s->cart_rom_size;
     const uint8_t cart_ram_enabled = s->cart_ram_enabled;
     if (cart_ram_enabled) memset(s, 0, sizeof *s);
     else {
@@ -149,6 +150,7 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     s->bios = bios; s->bios_size = bios_size;
     s->disc_toc = disc_toc;
     s->disc = disc; s->disc_size = disc_size; s->disc_sector = disc_sector; s->disc_header = disc_header;
+    s->cart_rom = cart_rom; s->cart_rom_size = cart_rom_size;
     saturn_select(s, 0);   // the master executes: the reset below sets its registers and its on-chip block
     if (bios && bios_size >= 8) {   // power-on reset: PC and SP come from the BIOS vector table
         pc = ((uint32_t)bios[0] << 24) | (uint32_t)bios[1] << 16 | (uint32_t)bios[2] << 8 | bios[3];
@@ -236,6 +238,14 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
     if (s->bios) {
         const uint32_t a = saturn_physical(addr);
         if (a < s->bios_size) return s->bios[a];
+    }
+    {   // A-bus CS0 data cartridge ROM (ST-TECH-46 1, ST-097 1.2): the RAM cartridge overlays its window when enabled.
+        const uint32_t a = saturn_physical(addr);
+        if (s->cart_rom && !(s->cart_ram_enabled && a - SATURN_CART_RAM_BASE < SATURN_CART_RAM_SIZE) &&
+            a - SATURN_CART_ROM_BASE < SATURN_CART_ROM_SIZE) {
+            const uint32_t offset = a - SATURN_CART_ROM_BASE;
+            return offset < s->cart_rom_size ? s->cart_rom[offset] : 0xff;
+        }
     }
     {   // Both halves of the CPU window address the current draw buffer.
         const uint32_t a = saturn_physical(addr);

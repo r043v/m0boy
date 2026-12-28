@@ -424,7 +424,36 @@ void saturn_image_close(SaturnImage *image)
     }
     free(image->bytes);
     free(image->data_path);
+    free(image->cart_rom);
     memset(image, 0, sizeof *image);
+}
+
+int saturn_image_set_cart_rom(SaturnImage *image, const char *path, char *error, size_t error_size)
+{
+    if (!image || !path) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        if (error_size) snprintf(error, error_size, "%s: cannot read data cartridge ROM", path);
+        return 0;
+    }
+    const long length = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (length <= 0 || (unsigned long)length > SATURN_CART_ROM_SIZE || fseek(f, 0, SEEK_SET) != 0) {
+        if (error_size) snprintf(error, error_size, "%s: data cartridge ROM must be 1 to %u bytes", path, SATURN_CART_ROM_SIZE);
+        fclose(f);
+        return 0;
+    }
+    uint8_t *bytes = malloc((size_t)length);
+    const int ok = bytes && fread(bytes, 1, (size_t)length, f) == (size_t)length;
+    fclose(f);
+    if (!ok) {
+        free(bytes);
+        if (error_size) snprintf(error, error_size, "%s: cannot read data cartridge ROM", path);
+        return 0;
+    }
+    free(image->cart_rom);
+    image->cart_rom = bytes;
+    image->cart_rom_size = (size_t)length;
+    return 1;
 }
 
 int saturn_boot(Saturn *s, const SaturnImage *image)
@@ -432,6 +461,7 @@ int saturn_boot(Saturn *s, const SaturnImage *image)
     s->disc_toc = image->toc.count ? &image->toc : NULL;
     s->disc = image->disc; s->disc_size = image->disc_size;
     s->disc_sector = image->sector_size; s->disc_header = image->sector_header;
+    s->cart_rom = image->cart_rom; s->cart_rom_size = image->cart_rom_size;
     s->cart_ram_enabled = image->cart_ram_enabled;
     saturn_reset(s, image->entry, image->stack);
     if (s->bios && s->bios_size >= 8) return 1;   // a real BIOS boots from its own reset vector and loads the disc itself

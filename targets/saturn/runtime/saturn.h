@@ -10,8 +10,12 @@
 #define SATURN_WRAM_L 0x00200000u
 #define SATURN_WRAM_H 0x06000000u
 #define SATURN_WRAM_SIZE 0x100000u
+#define SATURN_CART_ROM_BASE 0x02000000u
+#define SATURN_CART_ROM_SIZE 0x02000000u
 #define SATURN_CART_RAM_BASE 0x02400000u
 #define SATURN_CART_RAM_SIZE 0x400000u
+#define SATURN_CART_DUMMY_BASE 0x05000000u
+#define SATURN_CART_DUMMY_SIZE 0x00800000u
 #define SATURN_VDP1 0x05c00000u
 #define SATURN_VDP1_FB 0x05c80000u
 #define SATURN_VDP1_REGS 0x05d00000u
@@ -461,6 +465,8 @@ typedef struct {
     size_t bios_size;
     const uint8_t *disc;   /* optional mapped disc image (read-only, shared) */
     size_t disc_size;
+    const uint8_t *cart_rom;   /* optional data cartridge ROM on A-bus CS0 (read-only, shared) */
+    size_t cart_rom_size;
     const SaturnToc *disc_toc;
     unsigned disc_sector, disc_header;
     uint8_t cart_ram_enabled;

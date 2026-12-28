@@ -23,12 +23,15 @@ typedef struct {
     char *data_path;         // first track path if opened through a CUE
     SaturnToc toc;
     uint8_t cart_ram_enabled;
+    uint8_t *cart_rom;       /* optional A-bus CS0 data cartridge image, owned and freed by close */
+    size_t cart_rom_size;
 } SaturnImage;
 
 // Flat binaries use explicit load and entry addresses. ISO images use their boot header.
 int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
                       uint32_t entry, char *error, size_t error_size);
 void saturn_image_close(SaturnImage *image);
+int saturn_image_set_cart_rom(SaturnImage *image, const char *path, char *error, size_t error_size);
 int saturn_boot(Saturn *s, const SaturnImage *image);
 
 #ifdef __cplusplus

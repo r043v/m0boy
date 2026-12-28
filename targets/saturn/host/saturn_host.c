@@ -196,7 +196,7 @@ static int wav_header(FILE *f, uint32_t bytes)
 int main(int argc, char **argv)
 {
     uint32_t addr = 0, entry = 0, steps = 100000;
-    const char *ppm = NULL, *dump = NULL, *bios_path = NULL, *nvram = NULL, *pads_path = NULL, *wav_path = NULL;
+    const char *ppm = NULL, *dump = NULL, *bios_path = NULL, *nvram = NULL, *pads_path = NULL, *wav_path = NULL, *cart_rom_path = NULL;
     int window = 0, interp_only = 0, sound = 1, headless = 0, cart_ram = 0, hle_auto = 0;
     SaturnBiosProfile profile = SATURN_BIOS_DEFAULT;
     static char own_base[4096];
@@ -234,6 +234,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (!strcmp(argv[i], "--bios")) { bios_path = argv[i + 1]; continue; }
+        if (!strcmp(argv[i], "--cart-rom")) { cart_rom_path = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--wav")) { wav_path = argv[i + 1]; headless = 1; continue; }
         if (!strcmp(argv[i], "--ppm")) { ppm = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--pads")) { pads_path = argv[i + 1]; headless = 1; continue; }   // --pads FILE: replay a recorded pad timeline, frame by frame
@@ -251,6 +252,11 @@ int main(int argc, char **argv)
         return 2;
     }
     image.cart_ram_enabled = cart_ram;
+    if (cart_rom_path && !saturn_image_set_cart_rom(&image, cart_rom_path, error, sizeof error)) {
+        fprintf(stderr, "saturn_host: %s\n", error);
+        saturn_image_close(&image);
+        return 2;
+    }
     Saturn *s = malloc(sizeof *s);
     if (s) memset(s, 0, sizeof *s);
     if (s && bios_path) {   // optional real BIOS: boots through it, the disc image is the CD block's data
@@ -607,6 +613,6 @@ int main(int argc, char **argv)
     free(s);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: saturn_host [IMAGE] [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F] [--wav F]\n");
+    fprintf(stderr, "usage: saturn_host [IMAGE] [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--cart-rom F] [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F] [--wav F]\n");
     return 2;
 }
