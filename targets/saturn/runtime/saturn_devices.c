@@ -1326,7 +1326,9 @@ static unsigned smpc_cycles(const Saturn *s, unsigned clocks)
 
 // Saturnus smpc.cpp, 4 MHz. Digital pads need four TH/TR samples
 // and eight output nibbles. Assume TL is ready at each serial sample.
-static void intback_schedule(Saturn *s, int status, int command)
+// first_scan: this is the command's first peripheral acquisition, asked by the command itself or by the CONTINUE
+// that follows a status report (the one the time optimisation delays).
+static void intback_schedule(Saturn *s, int status, int first_scan)
 {
     unsigned clocks = 952u, wait = 0;
     if (!status) {
@@ -1354,7 +1356,7 @@ static void intback_schedule(Saturn *s, int status, int command)
     // Saturnus smpc.cpp: the time-optimised read waits for the end of the frame before scanning, so the report,
     // its interrupt and the SF release all come at that point, with that frame's input.  A status request
     // releases SF when the command completes.
-    if (command && intback_time_optimised(s)) {
+    if (first_scan && intback_time_optimised(s)) {
         const unsigned phase = s->state.video_phase;
         const unsigned vb_in = vblank_line(s) * saturn_line_cycles(s);
         // Saturnus ends the scan 5000 SMPC clocks (4 MHz) before the next VBlank-in; the master clock is the frame
@@ -1498,7 +1500,8 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
         else if (width == 1 && addr == SATURN_SMPC + SMPC_SF) s->state.smpc[SMPC_SF] = 1;   // the SF port asserts busy (Saturnus sets SF on any write)
         else if (width == 1 && addr == SATURN_SMPC + 0x01 && (value & 0x80u) && s->state.intback_next) {   // CONTINUE: the peripheral data
             s->state.smpc_sf_until = 0;
-            intback_schedule(s, 0, 0);
+            // Saturnus smpc.cpp: the optimisation wait follows the wait for CONTINUE; later CONTINUEs scan on.
+            intback_schedule(s, 0, s->state.intback_status);
         }
         else if (width == 1 && addr == SATURN_SMPC + 0x01 && (value & 0x40u) && s->state.intback_next) {   // BREAK
             s->state.intback_next = 0;

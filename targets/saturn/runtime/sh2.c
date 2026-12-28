@@ -1275,6 +1275,10 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         s->sh->onchip[0x80] = wdt_csr; s->sh->onchip[0x81] = wdt_cnt;
         saturn_wdt_write(s, value);
     }
+    // CCR is an 8-bit register that answers on $FE92-$FE9E and takes the low byte of a wider write (Saturnus
+    // OnChipRegWrite -> SetCCR(V), Ymir OnChipRegWriteWord): the byte split above would store the high byte,
+    // and a word $0011 (purge and enable) would switch the cache off.  The manual only describes byte accesses.
+    if (physical - 0xfffffe92u < 0x0du) s->sh->onchip[0x92] = (uint8_t)value;
     if (physical - 0x05b00000u < 0x400u && !(physical & 0x1fu) && (value >> (8 * (width - 1)) & 0x10u))
         saturn_scsp_key_execute(s, physical & 0x3ffu);   // KYONEX from the main CPU
     if (physical <= 0x05b00416u && physical + width > 0x05b00416u) saturn_scsp_dma(s);
