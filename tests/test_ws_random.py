@@ -6,7 +6,8 @@ shifts and rotates whose count may be zero, decimal adjusts, conditional skips,
 LAHF/PUSHF stores, near calls, return addresses changed on the stack), with the
 VBlank interrupt on.  The interpreter records the coverage; the recompiled
 project, built from the whole coverage and from a thinned one (entries missing,
-holes in the regions), must end on the same state and RAM.  No ROM data."""
+holes in the regions) and in port mode, must end on the same state and RAM.
+No ROM data."""
 import os
 import random
 import re
@@ -208,8 +209,8 @@ def one(cli, root, seed, frames):
     want = summary(run(oracle, '--frames', frames, '--ram-dump', root / 'want.ram'))
     thin = root / f's{seed}.thin.cov'
     thinned(cov, thin, seed)
-    for tag, profile in (('full', cov), ('thin', thin)):
-        host = build_host(cli, root, rom, f's{seed}_{tag}', ('--coverage', profile))
+    for tag, profile, extra in (('full', cov, ()), ('thin', thin, ()), ('port', cov, ('--ws-port',))):
+        host = build_host(cli, root, rom, f's{seed}_{tag}', ('--coverage', profile, *extra))
         got = summary(run(host, '--frames', frames, '--ram-dump', root / 'got.ram'))
         assert got == want, f'seed {seed} {tag}: native {got}, interpreter {want}'
         assert (root / 'got.ram').read_bytes() == (root / 'want.ram').read_bytes(), f'seed {seed} {tag}: RAM'
@@ -222,7 +223,7 @@ def main():
     seeds = int(sys.argv[3]) if len(sys.argv) > 3 else 6
     for seed in range(seeds):
         one(cli, root, seed, 12)
-    print(f'ws random ok: {seeds} cartridges, native = interpreter')
+    print(f'ws random ok: {seeds} cartridges, native and port = interpreter')
 
 
 if __name__ == '__main__':

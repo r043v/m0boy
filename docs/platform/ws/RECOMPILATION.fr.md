@@ -53,8 +53,11 @@ garde l'interpréteur complet comme repli et comme oracle (`--interp`).
   plus court que le pire cas du bloc, la région sort et l'interpréteur
   exécute les quelques instructions qui traversent l'évènement, à l'instant
   exact où il l'aurait fait. Aucune instruction d'un bloc ne franchit un
-  évènement ; le temps est cumulé dans `cyc_` et reversé par
-  `ws_video_clock` à la sortie ou avant tout accès aux ports.
+  évènement ; la région ne compte que `budget_`, et les cycles pas encore
+  donnés à la machine valent `mark_ - budget_`. Ils sont versés par
+  `ws_video_clock` à la sortie, avant tout accès aux ports et avant toute
+  écriture dans une zone de RAM que le son lit (table d'onde, source du DMA
+  sonore).
 - **Attentes sautées** : les boucles reconnues (lecture d'un port ou d'une
   case mémoire fixe, test/comparaison, branchement arrière, sans écriture)
   avancent par `ws_gen_wait_skip` de tous les tours complets avant le
@@ -74,52 +77,42 @@ garde l'interpréteur complet comme repli et comme oracle (`--interp`).
   (`M0_COVERAGE=1`) signale les instructions interprétées dans le format
   `bank offset flags hits run` + `# rom OFFSET`.
 
-## Modèle fidèle et début du portage natif
+## Mode `--ws-port`
 
-Le défaut reste le **modèle fidèle** décrit ci-dessus : il conserve l'horloge,
-les évènements ligne par ligne et les interruptions de l'interpréteur au bit
-près. L'option `--ws-port` produit un projet en mode portage :
-les régions traduites ne comptent plus les cycles (`budget_`/`cyc_` muets),
-les boucles d'attente reconnues deviennent un appel explicite
-`ws_gen_port_wait` qui avance jusqu'au prochain évènement et rend la main à
-l'aiguilleur pour prendre les interruptions, et les accès aux ports constants
-restent dans la région au lieu d'en sortir à chaque fois. Le relevé
-`ws_waits.txt` liste les attentes reconnues (2 sur la fixture : une boucle
-d'attente et un `JMP` sur lui-même). L'image de la fixture aux mêmes trames
-reste identique ; l'état interne (horloge, pile morte) n'est plus garanti
-identique, comme le prévoit le portage.
+Le défaut reste le **modèle fidèle** décrit ci-dessus. L'option `--ws-port`
+garde **le même modèle de temps** (cycles, évènements, interruptions, attentes
+sautées, mêmes régions) et change seulement les accès aux ports constants
+(`E4-E7`) : le code généré appelle `ws_gen_port_in_const` /
+`ws_gen_port_out_const` (en ligne), qui vont directement au registre ou à la
+fonction du périphérique, et la région **continue** après un port qui ne peut
+pas changer ce que l'aiguilleur vérifie entre deux régions (affichage, son,
+réglage des DMA et des timers, plus en lecture IRQ, clavier et bancs). Les
+autres ports (IRQ, bancs en écriture, départ de DMA, UART, RTC, EEPROM) et les
+ports `DX` sortent comme en fidèle. Une boucle d'attente peut donc aussi
+scruter un port dont la valeur ne change qu'aux évènements (compteur de ligne,
+timers).
 
-**Suite du portage (27 décembre 2026, toujours sous `--ws-port`)** :
+**Pourquoi.** Le portage du 27 décembre ne comptait aucun cycle : le temps
+n'avançait qu'aux attentes. Une écriture sonore y prenait effet à un autre
+instant que sur la machine, et les appels C directs entre fonctions rendaient
+chaque `RET` à l'aiguilleur. L'instant d'une écriture dépend de toutes les
+instructions précédentes, interruptions comprises : un comptage limité aux
+écritures sonores n'est pas possible. La traduction « une fonction C par
+fonction du jeu » et le temps avançant aux seules attentes sont donc retirés.
 
-- **Étape 3 — registres à adresse connue en appels natifs, DMA compris** :
-  pour un port constant (`E4-E7`), le code généré appelle
-  `ws_gen_port_in_const`/`ws_gen_port_out_const` (en ligne, `always_inline`) ;
-  les accès connus vont directement aux champs ou aux fonctions du
-  périphérique : affichage `0x00-0x3F`, audio `0x80-0x9E` et couleur
-  `0x4A-0x52`/`0x64-0x6B`, EEPROM interne/cartouche `0xBA-0xBE`/`0xC4-0xC8`,
-  timers/recharges `0xA4-0xAB`, contrôle système/IRQ/clavier/NMI
-  `0xA0/0xA2/0xB0-0xB7`, mapper/bancs `0xC0-0xC3/0xD1/0xD3/0xD5` via
-  `ws_map_linear`/`ws_map_bank`, RTC/UART, et DMA couleur `0x40-0x48` via
-  `ws_dma_read`/`ws_dma_write` (drain immédiat sous bizhawk_timing). Les ports
-  dynamiques `DX` (`EC-EF`) gardent `ws_gen_in`/`ws_gen_out` ; les
-  observateurs forcent toujours l'interpréteur. `ws.c` expose désormais
-  `ws_map_linear`, `ws_map_bank`, `ws_dma_read`, `ws_dma_write`.
-- **Étape 4 — fonctions, registres en locales, appels directs** : chaque
-  cible statique d'un `CALL` (`E8`) traduit commence une région propre
-  (fonction C) et le `CALL` devient un appel C direct
-  (`r_<région>(ws, budget_, entrée, sink, context)`) après avoir poussé
-  l'adresse de retour et recopié les locales dans `Ws` ; la cible s'exécute
-  avec ses propres locales et rend la main aux locales de l'appelant par
-  `Ws`. Les appels/transferts indirects (`FF /2,/3,/4,/5`, lointains, `RET`)
-  restent seuls dans l'aiguilleur. Les sauts directs hors région gardent
-  l'indication d'entrée de l'aiguilleur (le `goto` C dans la même région).
-  Le relevé de port compte 48 régions/fonctions et 70 entrées sur la fixture
-  après cette séparation ; l'image PPM aux 10 trames reste identique.
-- **Étape 5 — processeur secondaire sur son fil** : **sans objet** sur
-  WonderSwan, qui n'a qu'un seul V30MZ (le son et l'affichage sont des
-  périphériques, pas des processeurs programmables) ; rien à synchroniser
-  par drapeaux. Cette limite est une propriété matérielle, pas un manque
-  d'implémentation.
+| `bench_platforms.py`, instructions hôte par instruction invitée | avant | après |
+|---|---:|---:|
+| `ws` (fidèle) | 44,50 | 47,32 |
+| `ws_port` | 75,78 | 47,32 |
+
+Le banc n'a presque pas d'entrées-sorties, d'où l'égalité. Les 6 % du fidèle
+sont le prix du test sur chaque écriture en RAM.
+
+**Écritures en RAM lues par le son.** Une région versait ses cycles à sa
+sortie : une table d'onde ou un tampon de DMA sonore réécrit par le programme
+agissait sur des échantillons antérieurs à l'écriture. La fixture sonore le
+montre (`deepeel desync`, bloc son, trame 5, natif fidèle contre
+interpréteur).
 
 Le décodeur x86 séparé et les formules sans dépendance à la WonderSwan
 gardent aussi cette porte ouverte pour la cible DOS.
@@ -135,8 +128,11 @@ gardent aussi cette porte ouverte pour la cible DOS.
   `state_hash`, la même image PPM et le même vidage RAM ; le même binaire
   natif avec `--interp` aussi. La boucle d'attente doit réduire fortement le
   nombre d'étapes du harnais. La variante couleur est vérifiée de la même
-  façon, le mode `--ws-port` compare aussi son image, et la fenêtre SDL2 est
-  lancée si SDL2 est présent.
+  façon, le mode `--ws-port` doit donner les mêmes empreintes, la même image
+  et la même RAM, et la fenêtre SDL2 est lancée si SDL2 est présent.
+- La variante sonore de la fixture (`fixture(av=True)`) joue une voix
+  logicielle au timer HBlank, réécrit des tables d'onde en cours de lecture
+  et, en couleur, utilise le DMA sonore et l'Hyper Voice.
 - Les tests C existants (`wonderswan_cpu`, `_color`, `_mapper`, `_uart`,
   `_rtc`) passent inchangés.
 - Mesure hôte sur fixture synthétique dédiée avec le code courant (`memscan/tests/bench_platforms.py`,

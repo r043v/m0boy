@@ -53,9 +53,11 @@ class Asm:
 
 
 def fixture(color=False, av=False):
-    """av: a PSG channel whose pitch the VBlank handler changes and, in
-    color, a general DMA per VBlank, so that sound and color paths are
-    compared too."""
+    """av: sound and color paths are compared too.  A PSG channel whose pitch
+    the VBlank handler changes and, in color, a general DMA per VBlank; a
+    software voice written by an HBlank-timer handler; a wave table and a
+    stream buffer the program rewrites while the hardware plays them (sound
+    DMA and Hyper Voice in color); a wait on the line counter port."""
     a = Asm()
     STORE = 0x3000
     # ---------------- boot / init ----------------
@@ -102,6 +104,21 @@ def fixture(color=False, av=False):
             a.e(0xB0, 0x80, 0xE6, 0x60)          # color, the fixture's 2bpp tiles
             for i, rgb in enumerate((0x0FFF, 0x0F00, 0x00F0, 0x000F)):
                 a.e(0xC7, 0x06, a.w(0xFE00 + 2 * i), a.w(rgb))
+        # channel 2 as a software voice; HBlank timer (every 2 lines) with its IRQ
+        a.imm_label16(0xC7, 0x06, 0xFF * 4, 'pcm_ip')
+        a.e(0xC7, 0x06, a.w(0xFF * 4 + 2), a.w(0xF000))
+        a.e(0xC6, 0x06, a.w(0x3A00), 0x00)
+        a.e(0xC6, 0x06, a.w(0x3A02), 0x00)
+        for port, value in ((0x89, 0x80), (0x94, 0x0F), (0x90, 0x23), (0xA4, 0x02), (0xA5, 0x00),
+                            (0xA2, 0x03), (0xB2, 0xC0)):
+            a.e(0xB0, value, 0xE6, port)
+        if color:
+            for i in range(64):
+                a.e(0xC6, 0x06, a.w(0x3900 + i), (i * 37) & 0xFF)
+            # sound DMA: 64 bytes of work RAM, repeated, one byte per 128 clocks, to the voice
+            for port, value in ((0x4A, 0x00), (0x4B, 0x39), (0x4C, 0x00), (0x4E, 0x40), (0x4F, 0x00),
+                                (0x50, 0x00), (0x6A, 0x80), (0x6B, 0x00), (0x52, 0x8B)):
+                a.e(0xB0, value, 0xE6, port)
     # clear counters
     for addr in (0x3600, 0x3602, 0x3604, 0x3606):
         a.e(0xC7, 0x06, a.w(addr), a.w(0))
@@ -458,8 +475,34 @@ def fixture(color=False, av=False):
     a.e(0xA0, a.w(0x3600))          # mov al,[4000]
     a.e(0x3C, 0x03)                 # cmp al,3
     a.rel8(0x72, 'wait_loop')       # jb wait_loop
-    a.label('idle')
-    a.rel8(0xEB, 'idle')            # jmp $ spin
+    if av:
+        # once per frame: rewrite the playing buffers, then wait for a line
+        a.label('outer')
+        a.e(0x8A, 0x1E, a.w(0x3600))    # mov bl,[3600]
+        a.label('frame_wait')
+        a.e(0xA0, a.w(0x3600))          # mov al,[3600]
+        a.e(0x38, 0xD8)                 # cmp al,bl
+        a.rel8(0x74, 'frame_wait')      # je frame_wait
+        a.e(0xB9, a.w(0x0140))          # mov cx,320
+        a.label('burst')
+        a.e(0xFE, 0x06, a.w(0x3A02))    # inc byte [3A02]
+        a.e(0xA0, a.w(0x3A02))          # mov al,[3A02]
+        a.e(0x89, 0xCE)                 # mov si,cx
+        a.e(0x83, 0xE6, 0x3F)           # and si,3F
+        a.e(0x88, 0x84, a.w(0x3800))    # mov [si+3800],al: wave table
+        a.e(0x88, 0x84, a.w(0x3900))    # mov [si+3900],al: stream buffer
+        a.rel8(0xE2, 'burst')           # loop burst
+        a.e(0xE6, 0x88)                 # out 0x88,al: channel 1 volume
+        a.label('line_wait')
+        a.e(0xE4, 0x02)                 # in al,2: line counter
+        a.e(0x3C, 0x60)                 # cmp al,0x60
+        a.rel8(0x75, 'line_wait')       # jne line_wait
+        a.e(0xE4, 0xA8)                 # in al,0xA8: HBlank timer count
+        a.e(0xA2, a.w(0x3A04))          # mov [3A04],al
+        a.rel8(0xEB, 'outer')
+    else:
+        a.label('idle')
+        a.rel8(0xEB, 'idle')            # jmp $ spin
 
     # ---------------- subroutines ----------------
     a.pad_to(0x0200)
@@ -515,6 +558,19 @@ def fixture(color=False, av=False):
     a.pad_to(0x2400)
     a.label('into_ip')
     a.e(0xFF, 0x06, a.w(0x3608), 0xCF)
+    if av:
+        a.pad_to(0x2500)
+        a.label('pcm_ip')
+        a.e(0x50)                   # push ax
+        a.e(0xA0, a.w(0x3A00))      # mov al,[3A00]
+        a.e(0x04, 0x1D)             # add al,0x1D
+        a.e(0xA2, a.w(0x3A00))      # mov [3A00],al
+        a.e(0xE6, 0x89)             # out 0x89,al: the next sample of the voice
+        if color:
+            a.e(0xE6, 0x69)         # out 0x69,al: Hyper Voice sample
+        a.e(0xB0, 0x80, 0xE6, 0xB6) # acknowledge the HBlank timer IRQ (bit 7)
+        a.e(0x58)                   # pop ax
+        a.e(0xCF)                   # iret
 
     a.resolve()
     # fix the indirect jmp word to after_ind_jmp: need patch C7 operand. We wrote mov after jmp, so instead

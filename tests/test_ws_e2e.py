@@ -127,23 +127,29 @@ def main():
         cart = root / (tag + ('.wsc' if is_color else '.ws'))
         cart.write_bytes(rom_av)
         one(cli, root, cart, av_starts, tag, color=is_color)
-    # the optional true-port mode: recognised waits advance time explicitly,
-    # translated code carries no cycle accounting; the picture still matches
-    # the port build uses the interpreter coverage recorded by one(mono)
-    port_cov = root / 'mono.cov'
-    port_project = root / 'port_native'
-    out_report = run(cli, '--system', 'ws', mono, '--target', 'desktop', '--coverage', port_cov,
-                     '--ws-port', '--output-prefix', 'port', '-o', port_project)
-    assert 'port regions' in out_report and 'waits skipped' in out_report, out_report
-    assert (port_project / 'ws_waits.txt').exists()
-    port_gen = (port_project / 'src' / 'ws_gen.c').read_text()
-    assert 'ws_gen_port_out_const' in port_gen and 'ws_gen_port_in_const' in port_gen, \
-        'constant ports not resolved to native calls'
-    assert 'direct call to translated function' in port_gen, 'translated call not direct'
-    phost = build_host(port_project, root / 'port_native_build')
-    out_port = run(phost, '--frames', 10, '--ppm', root / 'port.ppm')
-    assert summary(out_port)[1] == run_mono, (out_port, run_mono)
-    assert (root / 'port.ppm').read_bytes() == (root / 'mono_n.ppm').read_bytes(), 'port picture differs' 
+    # the optional port mode: constant ports are direct register accesses and the
+    # region goes on after a quiet one; the time model is the faithful one, so
+    # picture, state, sound and work RAM match.  It uses the interpreter
+    # coverage recorded by one()
+    for tag, is_color, digest in (('mono', False, (run_mono, hash_mono)), ('avmono', False, None),
+                                  ('avcolor', True, None)):
+        cart = root / (('fixture' if tag == 'mono' else tag) + ('.wsc' if is_color else '.ws'))
+        port_project = root / f'{tag}_port'
+        out_report = run(cli, '--system', 'ws', cart, '--target', 'desktop', '--coverage', root / f'{tag}.cov',
+                         '--ws-port', '--output-prefix', 'port', '-o', port_project)
+        assert 'port regions' in out_report and 'waits skipped' in out_report, out_report
+        assert (port_project / 'ws_waits.txt').exists()
+        port_gen = (port_project / 'src' / 'ws_gen.c').read_text()
+        assert 'ws_gen_port_out_const' in port_gen and 'ws_gen_port_in_const' in port_gen, \
+            'constant ports not resolved to native calls'
+        phost = build_host(port_project, root / f'{tag}_port_build')
+        out_port = run(phost, '--frames', 10, '--ppm', root / f'{tag}_port.ppm', '--ram-dump', root / f'{tag}_port.ram')
+        out_ref = run(phost, '--frames', 10, '--interp')
+        assert summary(out_port)[1:3] == summary(out_ref)[1:3], (out_port, out_ref)
+        if digest:
+            assert summary(out_port)[1:3] == digest, (out_port, digest)
+        assert (root / f'{tag}_port.ppm').read_bytes() == (root / f'{tag}_n.ppm').read_bytes(), 'port picture differs'
+        assert (root / f'{tag}_port.ram').read_bytes() == (root / f'{tag}_n.ram').read_bytes(), 'port RAM differs'
     # optional SDL2 PC window, head first
     have_sdl2 = shutil.which('pkg-config') is None or \
         subprocess.run(['pkg-config', '--exists', 'sdl2']).returncode == 0

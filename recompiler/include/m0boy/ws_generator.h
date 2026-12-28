@@ -21,7 +21,7 @@ struct GenerateOptions {
     std::filesystem::path output;         /* project directory */
     std::filesystem::path meta_templates; /* targets/meta (siblings: consoles/, common/) */
     bool interpret = false;
-    bool port = false;                    /* --ws-port: true-port mode, time advances at waits */
+    bool port = false;                    /* --ws-port: constant ports accessed directly, without leaving the region */
     std::vector<std::filesystem::path> coverage; /* deepeel's "bank offset flags hits" lines */
 };
 

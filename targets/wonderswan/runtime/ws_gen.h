@@ -62,20 +62,68 @@ static inline uint16_t ws_gen_rd16(Ws *ws, uint32_t address)
     return (uint16_t)(lo | (hi << 8));
 }
 
-static inline void ws_gen_wr8(Ws *ws, uint32_t address, uint8_t value)
+/* The sound hardware reads work RAM as its clock runs: the wave tables and
+ * the sound DMA source.  The generated code holds the clocks of its region, so
+ * a write there first spends them, as the interpreter would have. */
+static inline int ws_gen_sound_reads(const Ws *ws, uint32_t address, unsigned bytes)
+{
+    if (address - ((uint32_t)ws->audio.io[0x0f] << 6) + (bytes - 1u) < 63u + bytes)
+        return 1;
+#if WS_ENABLE_COLOR
+    /* at most a few bytes are fetched before the next event */
+    if ((ws->audio.dma_control & 0x80) &&
+        (((address - ws->audio.dma_source + 8u) & 0xfffffu) < 16u ||
+         ((address - ws->audio.dma_source_reload + 8u) & 0xfffffu) < 16u))
+        return 1;
+#endif
+    return 0;
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline, cold, unused))
+#endif
+static void ws_gen_sound_flush(Ws *ws, uint32_t clocks, WsLineSink sink, void *context)
+{
+    if (clocks)
+        ws_video_clock(ws, clocks, sink, context);
+}
+
+/* where the region keeps its clocks, for the helpers that write memory */
+/* A region counts budget_ down only: the clocks it has not given to the
+ * machine yet are mark_ - budget_. */
+#define WS_GEN_CLOCK int32_t *mark, int32_t budget, WsLineSink sink, void *context
+#define WS_GEN_PASS mark, budget, sink, context
+
+static inline void ws_gen_wr8_at(Ws *ws, uint32_t address, uint8_t value, WS_GEN_CLOCK)
 {
     address &= 0xfffffu;
     if (address < ws_gen_ram_size(ws)) {
+        if (ws_gen_sound_reads(ws, address, 1)) {
+            ws_gen_sound_flush(ws, (uint32_t)(*mark - budget), sink, context);
+            *mark = budget;
+        }
         ws->ram[address] = value;
         WS_VIDEO_MARK(address);
     } else
         ws_write(ws, address, value);
 }
 
-static inline void ws_gen_wr16(Ws *ws, uint32_t address, uint16_t value)
+static inline void ws_gen_wr16_at(Ws *ws, uint32_t address, uint16_t value, WS_GEN_CLOCK)
 {
-    ws_gen_wr8(ws, address, (uint8_t)value);
-    ws_gen_wr8(ws, (address + 1u) & 0xfffffu, (uint8_t)(value >> 8));
+    address &= 0xfffffu;
+    if (address + 1u < ws_gen_ram_size(ws)) {
+        if (ws_gen_sound_reads(ws, address, 2)) {
+            ws_gen_sound_flush(ws, (uint32_t)(*mark - budget), sink, context);
+            *mark = budget;
+        }
+        ws->ram[address] = (uint8_t)value;
+        ws->ram[address + 1u] = (uint8_t)(value >> 8);
+        WS_VIDEO_MARK(address);
+        WS_VIDEO_MARK(address + 1u);
+    } else {
+        ws_gen_wr8_at(ws, address, (uint8_t)value, WS_GEN_PASS);
+        ws_gen_wr8_at(ws, (address + 1u) & 0xfffffu, (uint8_t)(value >> 8), WS_GEN_PASS);
+    }
 }
 
 static inline uint32_t ws_gen_in(Ws *ws, uint16_t port, bool word)
@@ -236,10 +284,10 @@ static inline int32_t ws_gen_signed_value(uint32_t value, unsigned bits)
            - ((value & sign) != 0);
 }
 
-static inline void ws_gen_push16(Ws *ws, uint16_t *sp, uint16_t ss, uint16_t value)
+static inline void ws_gen_push16_at(Ws *ws, uint16_t *sp, uint16_t ss, uint16_t value, WS_GEN_CLOCK)
 {
     *sp = (uint16_t)(*sp - 2u);
-    ws_gen_wr16(ws, ws_gen_addr(ss, *sp), value);
+    ws_gen_wr16_at(ws, ws_gen_addr(ss, *sp), value, WS_GEN_PASS);
 }
 
 static inline uint16_t ws_gen_pop16(Ws *ws, uint16_t *sp, uint16_t ss)
@@ -249,30 +297,30 @@ static inline uint16_t ws_gen_pop16(Ws *ws, uint16_t *sp, uint16_t ss)
     return value;
 }
 
-static inline void ws_gen_interrupt(Ws *ws, uint16_t *sp, uint16_t ss, uint16_t *cs,
-                                    uint16_t *ip, uint16_t *fl, unsigned vector)
+static inline void ws_gen_interrupt_at(Ws *ws, uint16_t *sp, uint16_t ss, uint16_t *cs,
+                                    uint16_t *ip, uint16_t *fl, unsigned vector, WS_GEN_CLOCK)
 {
     WS_TRACE(WS_TRACE_IRQ, vector, 0);
-    ws_gen_push16(ws, sp, ss, (uint16_t)(*fl | WS_FLAGS_FIXED));
-    ws_gen_push16(ws, sp, ss, *cs);
-    ws_gen_push16(ws, sp, ss, *ip);
+    ws_gen_push16_at(ws, sp, ss, (uint16_t)(*fl | WS_FLAGS_FIXED), WS_GEN_PASS);
+    ws_gen_push16_at(ws, sp, ss, *cs, WS_GEN_PASS);
+    ws_gen_push16_at(ws, sp, ss, *ip, WS_GEN_PASS);
     *fl &= (uint16_t)~(WS_IF | WS_TF);
     *ip = ws_gen_rd16(ws, (uint32_t)vector * 4u);
     *cs = ws_gen_rd16(ws, (uint32_t)vector * 4u + 2u);
 }
 
-static inline void ws_gen_enter_frame(Ws *ws, uint16_t *sp, uint16_t *bp, uint16_t ss,
-                                unsigned size, unsigned level)
+static inline void ws_gen_enter_frame_at(Ws *ws, uint16_t *sp, uint16_t *bp, uint16_t ss,
+                                unsigned size, unsigned level, WS_GEN_CLOCK)
 {
     uint16_t old_bp = *bp;
-    ws_gen_push16(ws, sp, ss, old_bp);
+    ws_gen_push16_at(ws, sp, ss, old_bp, WS_GEN_PASS);
     uint16_t frame = *sp;
     for (unsigned i = 1; i < level; ++i) {
         old_bp = (uint16_t)(old_bp - 2u);
-        ws_gen_push16(ws, sp, ss, ws_gen_rd16(ws, ws_gen_addr(ss, old_bp)));
+        ws_gen_push16_at(ws, sp, ss, ws_gen_rd16(ws, ws_gen_addr(ss, old_bp)), WS_GEN_PASS);
     }
     if (level)
-        ws_gen_push16(ws, sp, ss, frame);
+        ws_gen_push16_at(ws, sp, ss, frame, WS_GEN_PASS);
     *bp = frame;
     *sp = (uint16_t)(*sp - size);
 }
@@ -316,9 +364,10 @@ static inline void ws_gen_decimal(uint16_t *fl, uint16_t *ax, bool subtract, boo
     *ax = (uint16_t)((*ax & 0xff00u) | (result & 255u));
 }
 
-static inline void ws_gen_div(Ws *ws, uint16_t *ax, uint16_t *dx, uint16_t *sp,
+static inline void ws_gen_div_at(Ws *ws, uint16_t *ax, uint16_t *dx, uint16_t *sp,
                               uint16_t ss, uint16_t *cs, uint16_t *ip, uint16_t *fl,
-                              uint32_t value, bool word, bool is_signed, uint16_t start_ip)
+                              uint32_t value, bool word, bool is_signed, uint16_t start_ip,
+                              WS_GEN_CLOCK)
 {
     uint32_t dividend = *ax;
     if (word)
@@ -360,13 +409,13 @@ static inline void ws_gen_div(Ws *ws, uint16_t *ax, uint16_t *dx, uint16_t *sp,
     }
     if (fault) {
         *ip = start_ip;
-        ws_gen_interrupt(ws, sp, ss, cs, ip, fl, 0);
+        ws_gen_interrupt_at(ws, sp, ss, cs, ip, fl, 0, WS_GEN_PASS);
     }
 }
 
 /* the wait loops' skip: full laps of `period` clocks at once (the last lap
  * crosses the event and is spent by the interpreter/next region) */
-static inline void ws_gen_wait_skip(int32_t *budget, uint32_t *cyc, uint32_t period)
+static inline void ws_gen_wait_skip(int32_t *budget, uint32_t period)
 {
     if (!period || *budget <= (int32_t)period) return;
     uint32_t laps = (uint32_t)(*budget - 1) / period;
@@ -374,19 +423,17 @@ static inline void ws_gen_wait_skip(int32_t *budget, uint32_t *cyc, uint32_t per
     uint32_t spent = laps * period;
     WS_STAT(ws_stats.waits++);
     *budget -= (int32_t)spent;
-    *cyc += spent;
 }
 
 /* an idle JMP-to-self: spend whole jumps to the next event, keeping the
  * exact overshoot the interpreter's clocking would leave */
-static inline void ws_gen_spin(int32_t *budget, uint32_t *cyc, uint32_t period)
+static inline void ws_gen_spin(int32_t *budget, uint32_t period)
 {
     if (*budget <= 0) return;
     uint32_t laps = ((uint32_t)*budget + period - 1u) / period;
     uint32_t spent = laps * period;
     WS_STAT(ws_stats.waits++);
     *budget -= (int32_t)spent;
-    *cyc += spent;
 }
 
 
@@ -582,25 +629,21 @@ static WS_GEN_PORT_INLINE void ws_gen_port_out_const(Ws *ws, unsigned port, bool
     if (word)
         ws_gen_port_out8(ws, (port + 1u) & 0xffffu, (uint8_t)(value >> 8));
 }
+#endif
 
-/* true-port sync: time advances only at waits and device accesses; a
- * recognised wait spends the whole next hardware event at once. */
-static inline void ws_gen_port_wait(Ws *ws, WsLineSink sink, void *context)
-{
-    unsigned limit = 256;
-#if WS_ENABLE_BIZHAWK_TIMING
-    if (ws->bizhawk_timing && ws->line_clock < 224)
-        limit = 224;
-#endif
-    unsigned until = limit > ws->line_clock ? limit - ws->line_clock : 1;
-    if (ws->uart_tx_clocks && ws->uart_tx_clocks < until)
-        until = ws->uart_tx_clocks;
-    if (ws->rtc.delay && ws->rtc.delay < until)
-        until = ws->rtc.delay;
-    WS_STAT(ws_stats.waits++);
-    ws_video_clock(ws, until ? until : 1, sink, context);
-}
-#endif
+/* the generated regions' own clocks */
+#define WS_GEN_SPEND() \
+    do { if (mark_ != budget_) { ws_video_clock(ws, (uint32_t)(mark_ - budget_), sink, context); mark_ = budget_; } } while (0)
+#define ws_gen_wr8(ws, a, v) ws_gen_wr8_at((ws), (a), (v), &mark_, budget_, sink, context)
+#define ws_gen_wr16(ws, a, v) ws_gen_wr16_at((ws), (a), (v), &mark_, budget_, sink, context)
+#define ws_gen_push16(ws, sp, ss, v) ws_gen_push16_at((ws), (sp), (ss), (v), &mark_, budget_, sink, context)
+#define ws_gen_interrupt(ws, sp, ss, cs, ip, fl, vec) \
+    ws_gen_interrupt_at((ws), (sp), (ss), (cs), (ip), (fl), (vec), &mark_, budget_, sink, context)
+#define ws_gen_enter_frame(ws, sp, bp, ss, size, level) \
+    ws_gen_enter_frame_at((ws), (sp), (bp), (ss), (size), (level), &mark_, budget_, sink, context)
+#define ws_gen_div(ws, ax, dx, sp, ss, cs, ip, fl, value, word, sgn, start) \
+    ws_gen_div_at((ws), (ax), (dx), (sp), (ss), (cs), (ip), (fl), (value), (word), (sgn), (start), \
+                  &mark_, budget_, sink, context)
 
 #else
 /* no generated code in this build */
