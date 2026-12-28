@@ -161,3 +161,39 @@ Rockman & Forte, 1800 trames, total 9,9 contre 12,2 milliards d'instructions hô
 1,24), et part processeur estimée par `perf record` environ 0,8 contre 2,5 (rapport environ 3).
 Sur ce jeu, l'affichage fait environ 90 % du coût natif (`palette_pixel`, `tile_pixel`,
 `capture_line`) : c'est le levier suivant.
+
+## Correctif et mesures du 28 décembre 2026
+
+**Correctif.** Le code traduit évaluait `JBE`/`JA` comme « CF et ZF » au lieu de « CF ou ZF » : les deux jeux
+essayés (Rockman & Forte, Ganso Jajamaru-kun, 1800 trames) donnaient d'autres `run_hash` et `state_hash` que
+`--interp`. Ils sont identiques depuis le correctif. `tests/test_ws_random.py` (ctest `wonderswan_random`) compare
+natif et interpréteur sur des cartouches aléatoires, avec une couverture complète puis trouée.
+
+**Blocs et retours.** La couverture deepeel nomme chaque instruction exécutée comme entrée : chacune portait un test
+de budget et gardait tous les drapeaux vivants. Les blocs commencent désormais aux cibles de saut de la région et
+après les transferts ; les autres entrées passent par un talon qui vérifie le reste du bloc. Un `RET` proche vers un
+site d'appel de la région reste en C. Un décalage de compte nul conserve les drapeaux.
+
+| Mesure | Avant | Après |
+| --- | ---: | ---: |
+| `bench_ws`, instructions hôte par instruction invitée | 100,65 (interpréteur 287) | 44,44 (interpréteur 271) |
+| Rockman & Forte, 1800 trames, à correctif égal | 6,10 G | 6,18 G |
+| Ganso Jajamaru-kun, 1800 trames, à correctif égal | 4,35 G | 4,35 G |
+
+Le gain est celui du code de calcul : sur ces deux jeux l'affichage fait plus de 80 % du coût et le total ne bouge
+pas (+1 % sur le premier).
+
+**Rendu logiciel.** Les octets de plan sont étalés par une multiplication (hôtes 64 bits) et, avec SSSE3, une rangée
+de tuile d'un plan ou d'un sprite non rogné est composée d'un coup. Mêmes points (`wonderswan_vulkan`, 15 006 trames
+aléatoires, empreintes des deux jeux).
+
+| Mesure | Avant | Après |
+| --- | ---: | ---: |
+| `ws_video_bench soft`, couleur 4 bpp, instructions par trame (lignes jetées déduites) | 1 453 000 | 1 108 000 (-24 %) |
+| `ws_video_bench soft`, mono | 3 079 000 | 1 361 000 (-56 %) |
+| Rockman & Forte, 1800 trames : instructions / cycles | 6,18 G / 1,52 G | 3,85 G / 0,98 G |
+| Ganso Jajamaru-kun, 1800 trames : instructions / cycles | 4,35 G / 1,07 G | 2,39 G / 0,56 G |
+
+La décision sur Vulkan ([VULKAN.fr.md](VULKAN.fr.md)) ne change pas : le logiciel reste le défaut, et l'écart qui le
+séparait de la capture seule se réduit encore. Observations de l'outil sur un x86-64-v3 (projets générés, options par
+défaut ; bancs compilés par clang sans LTO), pas des mesures de matériel.

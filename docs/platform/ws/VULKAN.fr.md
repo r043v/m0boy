@@ -100,3 +100,8 @@ total du processus), mêmes sommes de contrôle.
 
 Identité à l'échelle 1 : le test compare désormais beaucoup plus de trames aléatoires, et le nombre de tours
 est son argument ; passage long du 27/12/2026 : 3001 trames, toutes identiques (lavapipe).
+
+## Rendu logiciel du 28 décembre 2026
+
+Rangées de huit points (voir [RECOMPILATION.fr.md](RECOMPILATION.fr.md)) : 1 108 000 instructions par trame en
+couleur, 1 361 000 en mono sur la scène de `ws_video_bench`. Le logiciel reste le défaut.

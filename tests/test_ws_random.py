@@ -176,7 +176,9 @@ def summary(out):
 def build_host(cli, root, rom, name, extra):
     project, build = root / name, root / (name + '_build')
     run(cli, '--system', 'ws', rom, '--target', 'desktop', '--output-prefix', 'rnd', '-o', project, *extra)
-    run('cmake', '-G', 'Ninja', '-S', project / 'host', '-B', build)
+    # a correctness test: no LTO and one shared decoder, which change nothing but the build time
+    run('cmake', '-G', 'Ninja', '-S', project / 'host', '-B', build, '-DM0BOY_LTO=OFF',
+        '-DCMAKE_C_FLAGS=-DWS_WIDE_DECODE=0')
     run('cmake', '--build', build)
     exes = [p for p in build.iterdir() if p.is_file() and os.access(p, os.X_OK)]
     assert len(exes) == 1, exes
