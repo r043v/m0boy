@@ -1865,6 +1865,9 @@ static int sh2_fault(Saturn *s, uint8_t latch, uint32_t saved_pc)
     if (latch != 1 && !told++) fprintf(stderr, "saturn: illegal instruction exception %u at %08x\n", latch, (unsigned)c->pc);
     c->addr_err_pending = latch;
     c->addr_err_pc = saved_pc;
+    // The faulting fetch already happened: charge its bus wait here, not to whichever CPU steps next.
+    s->dly_adjust = 0;
+    if (s->extra_cycles) { saturn_devices_tick(s, s->extra_cycles); s->extra_cycles = 0; }
     return 1;
 }
 
