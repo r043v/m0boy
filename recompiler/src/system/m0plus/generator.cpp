@@ -449,10 +449,11 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
     fs::create_directories(output, ec);
     if (ec) { error = "Cannot create output directory: " + ec.message(); return false; }
     const fs::path destination = output / "firmware.bin";
-    if (!fs::equivalent(firmware, destination, ec)) {
-        ec.clear();
-        fs::copy_file(firmware, destination, fs::copy_options::overwrite_existing, ec);
-        if (ec) { error = "Cannot copy firmware: " + ec.message(); return false; }
+    {   /* the project keeps the flash image alone: a loader .pop loses its records here */
+        const std::vector<uint8_t> image = read_firmware(firmware);
+        std::ofstream copy(destination, std::ios::binary | std::ios::trunc);
+        copy.write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
+        if (!copy.flush()) { error = "Cannot copy firmware to " + destination.string(); return false; }
     }
     const char* board = system == SystemId::meta ? "meta" : "pokitto";
     if (!runtime_dir.empty()) {
@@ -1040,8 +1041,8 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                       "loader services:\n\n"
                       "```sh\npython3 run.py [card.img or card/] [gm0 options]\n```\n\n"
                       "Pass `--target " << board << "` when running it directly. The raw `.bin` has "
-                      "no card contents; for Pokitto loader `.pop` files, extract the firmware "
-                      "`.bin` first. `M0_INTERP=1` makes it interpret everything.\n";
+                      "no card contents; a Pokitto loader `.pop` was converted to its "
+                      "firmware image. `M0_INTERP=1` makes it interpret everything.\n";
         if (!readme) { error = "Cannot write PC README"; return false; }
     }
     error.clear();

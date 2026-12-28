@@ -141,6 +141,8 @@ std::optional<CartridgeInfo> inspect(const std::filesystem::path&, std::string&)
 namespace m0plus {
 std::optional<CartridgeInfo> inspect_meta(const std::filesystem::path&, std::string&);
 std::optional<CartridgeInfo> inspect_pokitto(const std::filesystem::path&, std::string&);
+/* The flash image of a firmware file: the records of a Pokitto loader .pop removed. */
+std::vector<uint8_t> read_firmware(const std::filesystem::path&);
 }
 
 } // namespace m0boy

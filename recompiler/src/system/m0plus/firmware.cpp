@@ -1,22 +1,27 @@
 #include "m0boy/system.h"
+#include "../../../../targets/m0plus/runtime/m0_pop.h"
 
-#include <array>
 #include <fstream>
+#include <iterator>
+#include <vector>
 
 namespace m0boy::m0plus {
-namespace {
-uint32_t word(const std::array<uint8_t, 8>& v, size_t at) {
-    return uint32_t(v[at]) | (uint32_t(v[at + 1]) << 8) |
-           (uint32_t(v[at + 2]) << 16) | (uint32_t(v[at + 3]) << 24);
+std::vector<uint8_t> read_firmware(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    if (!bytes.empty())
+        bytes.erase(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(m0_pop_offset(bytes.data(), bytes.size())));
+    return bytes;
 }
 
+namespace {
 std::optional<CartridgeInfo> inspect(const std::filesystem::path& path,
                                      SystemId system, uint32_t flash_base,
                                      uint32_t flash_end, uint32_t ram_base,
                                      std::string& error) {
-    std::error_code ec;
-    const auto size = std::filesystem::file_size(path, ec);
-    if (ec) {
+    const std::vector<uint8_t> image = read_firmware(path);
+    const size_t size = image.size();
+    if (!size) {
         error = "Cannot read M0+ firmware: " + path.string();
         return std::nullopt;
     }
@@ -24,14 +29,8 @@ std::optional<CartridgeInfo> inspect(const std::filesystem::path& path,
         error = "M0+ firmware must contain a vector table and fit below the loader";
         return std::nullopt;
     }
-    std::ifstream file(path, std::ios::binary);
-    std::array<uint8_t, 8> vectors{};
-    if (!file.read(reinterpret_cast<char*>(vectors.data()), vectors.size())) {
-        error = "Cannot read M0+ vector table: " + path.string();
-        return std::nullopt;
-    }
-    const uint32_t sp = word(vectors, 0);
-    const uint32_t reset = word(vectors, 4);
+    const uint32_t sp = m0_pop_word(image.data());
+    const uint32_t reset = m0_pop_word(image.data() + 4);
     if ((sp & 3u) || sp <= ram_base || sp > ram_base + 32768u) {
         error = "M0+ firmware has an invalid initial stack pointer";
         return std::nullopt;

@@ -91,6 +91,14 @@ def pokitto_board(recompiler: pathlib.Path, root: pathlib.Path) -> None:
             assert "gm0" not in path.read_text(errors="replace").lower(), path
     run("cmake", "-G", "Ninja", "-S", project, "-B", project / "build")
     run("ninja", "-C", project / "build")
+    # a loader .pop: tagged records before the image, stripped at conversion
+    pop = root / "board.pop"
+    pop.write_bytes(b"".join(tag.to_bytes(4, "little") + len(body).to_bytes(4, "little") + body
+                             for tag, body in ((1, b"picture" * 40), (2, b"name\0"))) + image)
+    packed = root / "board_pop"
+    run(recompiler, pop, "--system", "pokitto", "--target", "pc", "--meta-dir", bare / "meta",
+        "--coverage", coverage, "-o", packed)
+    assert (packed / "firmware.bin").read_bytes() == image
     pad = root / "pad.txt"
     pad.write_text("0 0\n2 10\n4 0\n")           # A from frame 2 to 4
     exe = project / "build" / "m0_native_pc"
