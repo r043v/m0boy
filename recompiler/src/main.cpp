@@ -1157,8 +1157,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     if (source.id == m0boy::SystemId::megadrive) {
         if (!source.supports(*m0boy::parse_target(target)))
             return refuse_target(source, *m0boy::parse_target(target), target);
-        if (disasm_only || (target != "pc" && target != "aka" && !coverage_paths.empty()) ||
-            meta_thumb || g_meta_pack || g_meta_stream != -1 ||
+        if (disasm_only || meta_thumb || g_meta_pack || g_meta_stream != -1 ||
             !g_rom_profiles.empty() || g_meta_resident || specific_bank > 0) {
             std::cerr << "Error: unsupported Mega Drive profile option; use --target, --coverage (PC) and --meta-compiler\n";
             return 1;

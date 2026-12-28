@@ -1,5 +1,20 @@
 #include "md.h"
 #include <string.h>
+#if !defined(MD_TRACE) && __has_include("m0_partial_cov.h")
+#include "m0_partial_cov.h"
+#endif
+
+/* An instruction the compact interpreter had to run because the build held
+ * no native code for it, in deepeel's coverage v1. */
+static inline void md_seen(const Md *m, uint32_t pc) {
+#ifdef M0_COV_AVAILABLE
+    (void)m;
+    if (pc < md_rom_size && !(pc & 1u) &&
+        m0_cov_on("# deepeel md coverage v1: bank offset flags hits @address ~context\n") &&
+        m0_cov_fresh(pc))
+        m0_cov_add_v1(pc, 1u | 32u, 1, pc, 6, 0, 1);
+#endif
+}
 
 static uint32_t read_rom32(uint32_t at) {
     if (at + 3 >= md_rom_size) return 0;
@@ -166,10 +181,11 @@ uint32_t md_hash(const Md *m) {
 }
 
 /* Reference path for the supported opcodes.  It reads the ROM at run time;
- * md_code.c is generated from a static walk and does not decode at run time. */
+ * md_code.c is generated from the coverage heads and does not decode at run time. */
 void md_run_interp(Md *m, uint32_t steps) {
     while (steps-- && !m->fault) {
         const uint32_t pc = m->pc;
+        md_seen(m, pc);
         const uint16_t op = md_read16(m, pc);
         uint32_t next = pc + 2;
         if (op == 0x4e71) {}

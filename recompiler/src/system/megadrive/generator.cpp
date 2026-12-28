@@ -409,6 +409,7 @@ bool generate(const fs::path &rom_path, const GenerateOptions &o, std::string &e
         if (native_supported) {
         copy_template(tpl / "runtime/md.h", src / "md.h");
         copy_template(tpl / "runtime/md.c", src / "md.c");
+        copy_template(o.targets_dir / "common/runtime/m0_partial_cov.h", src / "m0_partial_cov.h");
         std::ostringstream gen;
         gen << "/* Recompiled 68000 ROM instructions from deepeel's coverage; heads not translated run in the interpreter. */\n#include \"md.h\"\n"
                "void md_run_native(Md *m, uint32_t steps) {\n"
@@ -473,6 +474,11 @@ bool generate(const fs::path &rom_path, const GenerateOptions &o, std::string &e
                                           "Build: `cmake -G Ninja -S . -B build && ninja -C build`.\n") +
               (native_supported && o.target != TargetId::meta ? "Native reference: `build/md_host --frames 60`; add `--interp` to compare.\n" : "") +
               (!native_supported ? "\nNative translation stopped at: " + native_error + "\n" : ""));
+        {
+            std::ostringstream summary;
+            summary << "megadrive: " << code.size() << " instructions\n";
+            std::printf("%s", summary.str().c_str());
+        }
         write(marker, target + "\n");
         write(o.output / "native-status.txt", native_supported ? "native\n" : "unsupported\n");
         return true;
