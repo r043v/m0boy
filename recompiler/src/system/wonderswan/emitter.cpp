@@ -49,7 +49,7 @@ std::string cond_expr(unsigned cc) {
     case 0: e = "(fl_ & WS_OF) != 0"; break;
     case 1: e = "(fl_ & WS_CF) != 0"; break;
     case 2: e = "(fl_ & WS_ZF) != 0"; break;
-    case 3: e = "(fl_ & (WS_CF | WS_ZF)) == (WS_CF | WS_ZF)"; break;
+    case 3: e = "(fl_ & (WS_CF | WS_ZF)) != 0"; break;
     case 4: e = "(fl_ & WS_SF) != 0"; break;
     case 5: e = "(fl_ & WS_PF) != 0"; break;
     case 6: e = "((fl_ & WS_SF) != 0) != ((fl_ & WS_OF) != 0)"; break;

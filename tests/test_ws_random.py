@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""WonderSwan recompiler against its interpreter on random V30MZ code.
+
+Each cartridge is a loop of random flag producers and consumers (ALU, INC/DEC,
+shifts and rotates whose count may be zero, decimal adjusts, conditional skips,
+LAHF/PUSHF stores, near calls, return addresses changed on the stack), with the
+VBlank interrupt on.  The interpreter records the coverage; the recompiled
+project, built from the whole coverage and from a thinned one (entries missing,
+holes in the regions), must end on the same state and RAM.  No ROM data."""
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ws_fixture import Asm  # noqa: E402
+
+
+def run(*args, **kw):
+    result = subprocess.run([str(a) for a in args], text=True, capture_output=True, **kw)
+    if result.returncode:
+        raise RuntimeError(' '.join(map(str, args)) + '\n' + result.stdout + result.stderr)
+    return result.stdout
+
+
+ALL_PRODUCERS, ALL_CONSUMERS = tuple(range(9)), tuple(range(5))
+ALL_FLOW = ('consume', 'call', 'ret')
+
+
+def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_FLOW):
+    """The restrictions reduce a failing cartridge to the guilty instruction group."""
+    rnd = random.Random(seed)
+    a = Asm()
+    labels = [0]
+
+    def fresh():
+        labels[0] += 1
+        return f'l{labels[0]}'
+
+    def word(v):
+        return a.w(v & 0xffff)
+
+    def reg():                      # AX, BX or DX: CX counts the loop, SP/BP/SI/DI stay put
+        return rnd.choice((0, 2, 3))
+
+    def modrm(to, frm):
+        return 0xC0 | frm << 3 | to
+
+    def producer():
+        kind = rnd.choice(producers)
+        if kind == 0:               # ADD OR ADC SBB AND SUB XOR CMP r/m, r (8 and 16 bit)
+            a.e(rnd.randrange(8) << 3 | rnd.randrange(2), modrm(reg(), reg()))
+        elif kind == 1:             # the same with an immediate
+            a.e(0x81, 0xC0 | rnd.randrange(8) << 3 | reg(), word(rnd.getrandbits(16)))
+        elif kind == 2:             # INC/DEC keep CF
+            a.e(rnd.choice((0x40, 0x42, 0x43, 0x48, 0x4A, 0x4B)))
+        elif kind == 3:             # shifts and rotates by CL, which may be zero
+            a.e(0x51)               # push cx
+            a.e(0xB1, rnd.choice((0, 0, 1, 2, 7, 8, 16, 32)))
+            a.e(rnd.choice((0xD2, 0xD3)), 0xC0 | rnd.choice((0, 1, 2, 3, 4, 5, 7)) << 3 | rnd.choice((0, 2)))
+            a.e(0x59)               # pop cx
+        elif kind == 4:             # by one, and by an immediate that may be zero
+            if rnd.randrange(2):
+                a.e(rnd.choice((0xD0, 0xD1)), 0xC0 | rnd.choice((0, 1, 2, 3, 4, 5, 7)) << 3 | reg())
+            else:
+                a.e(rnd.choice((0xC0, 0xC1)), 0xC0 | rnd.choice((0, 1, 2, 3, 4, 5, 7)) << 3 | reg(),
+                    rnd.choice((0, 0, 1, 3, 32)))
+        elif kind == 5:             # memory operand
+            a.e(rnd.choice((0x01, 0x09, 0x11, 0x19, 0x29, 0x31)), 0x06 | reg() << 3,
+                word(0x3100 + 2 * rnd.randrange(16)))
+        elif kind == 6:             # DAA DAS AAA AAS, CMC CLC STC
+            a.e(rnd.choice((0x27, 0x2F, 0x37, 0x3F, 0xF5, 0xF8, 0xF9)))
+        elif kind == 7:             # NEG, MUL, TEST
+            a.e(0xF7, 0xC0 | rnd.choice((3, 4, 5)) << 3 | 3)
+        else:
+            a.e(rnd.choice((0xA9, 0x3D, 0x05, 0x2D)), word(rnd.getrandbits(16)))
+
+    def consumer():
+        kind = rnd.choice(consumers)
+        if kind == 0:               # store the flags
+            a.e(0x9C)
+            a.e(0x8F, 0x06, word(0x3200 + 2 * rnd.randrange(32)))
+        elif kind == 1:             # LAHF, then fold AH into BX
+            a.e(0x9F)
+            a.e(0x31, 0xC3)
+        elif kind == 2:             # conditional skip over a producer
+            skip = fresh()
+            a.rel8(0x70 + rnd.randrange(16), skip)
+            producer()
+            a.label(skip)
+        elif kind == 3:             # SALC
+            a.e(0xD6)
+        else:                       # ADC/SBB read the carry
+            a.e(rnd.choice((0x11, 0x19)), modrm(reg(), reg()))
+
+    a.e(0xFA)
+    a.e(0x31, 0xC0)
+    a.e(0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0)
+    a.e(0xBC, word(0x1F00))
+    a.e(0xFC)
+    a.imm_label16(0xC7, 0x06, 0xFE * 4, 'irq')
+    a.e(0xC7, 0x06, word(0xFE * 4 + 2), word(0xF000))
+    a.e(0xB0, 0xF8, 0xE6, 0xB0)
+    a.e(0xB0, 0x40, 0xE6, 0xB2)
+    a.e(0xFB)
+    subs = [f'sub{i}' for i in range(4)]
+    a.label('main')
+    a.e(0xB9, word(rnd.randrange(3, 40)))       # mov cx, n
+    a.label('loop')
+    for _ in range(rnd.randrange(8, 30)):
+        roll = rnd.random()
+        if roll < 0.55:
+            producer()
+        elif roll < 0.82:
+            consumer() if 'consume' in flow else producer()
+        elif roll < 0.94 and 'call' in flow:
+            a.rel16(0xE8, rnd.choice(subs))
+        elif 'ret' in flow:                     # a RET that is not a return: PUSH target, RET [n]
+            target = fresh()
+            drop = rnd.choice((0, 0, 2))
+            if drop:
+                a.e(0x50)                       # push ax, dropped by RET 2
+            a.starts.append(len(a.b))
+            a.b += b'\x68'
+            a.fix.append((len(a.b) , 'w', target, None))
+            a.b += b'\x00\x00'
+            if drop:
+                a.e(0xC2, word(drop))
+            else:
+                a.e(0xC3)
+            a.label(target)
+    a.e(0x49)                                   # dec cx
+    done = fresh()
+    a.rel8(0x74, done)
+    a.rel16(0xE9, 'loop')
+    a.label(done)
+    a.rel16(0xE9, 'main')
+    for name in subs:
+        a.label(name)
+        for _ in range(rnd.randrange(1, 6)):
+            producer() if rnd.random() < 0.6 else consumer()
+        if rnd.random() < 0.3:
+            a.rel16(0xE8, 'leaf')
+        a.e(0xC3)
+    a.label('leaf')
+    producer()
+    a.e(0xC3)
+    a.label('irq')
+    a.e(0x50)
+    a.e(0xFF, 0x06, word(0x3600))
+    a.e(0xB0, 0x40, 0xE6, 0xB6)
+    a.e(0x58)
+    a.e(0xCF)
+    a.resolve()
+    rom = bytearray(b'\xFF' * 0x10000)
+    assert len(a.b) < 0xFFF0
+    rom[:len(a.b)] = a.b
+    tail = bytearray(b'\xFF' * 16)
+    tail[0] = 0xEA
+    tail[1:5] = b'\x00\x00\x00\xF0'
+    tail[7] = 0
+    tail[13] = 0
+    rom[0xFFF0:] = tail
+    return bytes(rom)
+
+
+def summary(out):
+    m = re.search(r'run_hash=([0-9a-f]+) state_hash=([0-9a-f]+) steps=(\d+)', out)
+    assert m, out
+    return m.group(1), m.group(2)
+
+
+def build_host(cli, root, rom, name, extra):
+    project, build = root / name, root / (name + '_build')
+    run(cli, '--system', 'ws', rom, '--target', 'desktop', '--output-prefix', 'rnd', '-o', project, *extra)
+    run('cmake', '-G', 'Ninja', '-S', project / 'host', '-B', build)
+    run('cmake', '--build', build)
+    exes = [p for p in build.iterdir() if p.is_file() and os.access(p, os.X_OK)]
+    assert len(exes) == 1, exes
+    return exes[0]
+
+
+def thinned(cov, out, seed):
+    """Drop a third of the coverage heads (each with its '# rom' line)."""
+    rnd = random.Random(seed)
+    lines = cov.read_text().splitlines()
+    kept, keep = [lines[0]], True
+    for line in lines[1:]:
+        if not line.startswith('#'):
+            keep = rnd.random() > 0.33
+        if keep:
+            kept.append(line)
+    out.write_text('\n'.join(kept) + '\n')
+
+
+def one(cli, root, seed, frames):
+    rom = root / f's{seed}.ws'
+    rom.write_bytes(cartridge(seed))
+    oracle = build_host(cli, root, rom, f's{seed}_interp', ('--interp',))
+    cov = root / f's{seed}.cov'
+    cov.unlink(missing_ok=True)
+    run(oracle, '--frames', frames, env=dict(os.environ, M0_COVERAGE=str(cov)))
+    want = summary(run(oracle, '--frames', frames, '--ram-dump', root / 'want.ram'))
+    thin = root / f's{seed}.thin.cov'
+    thinned(cov, thin, seed)
+    for tag, profile in (('full', cov), ('thin', thin)):
+        host = build_host(cli, root, rom, f's{seed}_{tag}', ('--coverage', profile))
+        got = summary(run(host, '--frames', frames, '--ram-dump', root / 'got.ram'))
+        assert got == want, f'seed {seed} {tag}: native {got}, interpreter {want}'
+        assert (root / 'got.ram').read_bytes() == (root / 'want.ram').read_bytes(), f'seed {seed} {tag}: RAM'
+
+
+def main():
+    cli = sys.argv[1]
+    root = Path(sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='ws_random_'))
+    root.mkdir(parents=True, exist_ok=True)
+    seeds = int(sys.argv[3]) if len(sys.argv) > 3 else 6
+    for seed in range(seeds):
+        one(cli, root, seed, 12)
+    print(f'ws random ok: {seeds} cartridges, native = interpreter')
+
+
+if __name__ == '__main__':
+    main()
