@@ -417,12 +417,15 @@ int p8_gfx_print(const char *s, unsigned len, int x, int y, int col, int margin,
         const uint8_t ch = (uint8_t)s[i];
         if (ch == '\n') { x = margin; y += 6; right = x > right ? x : right; continue; }
         if (ch == 0) break;
-        const int sx = (ch % 16) * 8, sy = (ch / 16) * 8;
-        for (int gy = 0; gy < 8; gy++)
-            for (int gx = 0; gx < 8; gx++) {
-                const int fx = sx + gx, fy = sy + gy;
-                const uint8_t b = p8_rom_u8(&font_map[fy * 64 + (fx >> 1)]);
-                if (((fx & 1) ? b >> 4 : b & 15) == 7) pset_world(x + gx, y + gy, c);
+        const uint8_t *row = &font_map[(ch / 16) * 8 * 64 + (ch % 16) * 4];
+        if (y - p8g.cam_y < p8g.clip_y1 && y - p8g.cam_y + 8 > p8g.clip_y0)
+            for (int gy = 0; gy < 8; gy++, row += 64) {
+                /* a row is eight nibbles: keep one bit for each that holds colour 7 */
+                const uint32_t w = (uint32_t)p8_rom_u8(row) | (uint32_t)p8_rom_u8(row + 1) << 8 |
+                                   (uint32_t)p8_rom_u8(row + 2) << 16 | (uint32_t)p8_rom_u8(row + 3) << 24;
+                const uint32_t other = w ^ 0x77777777u;
+                uint32_t ink = ~(other | other >> 1 | other >> 2 | other >> 3) & 0x11111111u;
+                for (; ink; ink &= ink - 1) pset_world(x + __builtin_ctz(ink) / 4, y + gy, c);
             }
         x += ch >= 0x80 ? 8 : 4;
         if (x > right) right = x;

@@ -66,6 +66,7 @@ static uint32_t buf_hi, imm_lo; /* buffers: [0, buf_hi); the rest: [imm_lo, HEAP
 /* the free blocks of the second region, highest first (the first word of each
  * holds the unit of the next; 0 ends the list) */
 static uint32_t imm_free;
+static uint32_t imm_hole_max; /* no free block is larger: skips a vain walk of the list */
 
 static inline Hdr *hdr_at(uint32_t unit) { return (Hdr *)&heap[unit]; }
 static inline Hdr *hdr_of(const void *payload) { return (Hdr *)payload - 1; }
@@ -78,6 +79,7 @@ void p8_heap_init(void) {
     buf_hi = 0;
     imm_lo = HEAP_UNITS;
     imm_free = 0;
+    imm_hole_max = 0;
     p8_top = p8_stack;
     p8_open_upvals = 0;
     p8_gc_count = 0;
@@ -175,7 +177,7 @@ static void *alloc_buf(const void *owner, size_t bytes, int kind) {
  * the high end of it, the rest stays on the list */
 static void *alloc_imm_try(uint32_t need) {
     uint32_t prev = 0;
-    for (uint32_t i = imm_free; i; i = FREE_NEXT(hdr_at(i))) {
+    for (uint32_t i = need <= imm_hole_max ? imm_free : 0; i; i = FREE_NEXT(hdr_at(i))) {
         Hdr *h = hdr_at(i);
         const uint32_t units = H_UNITS(h);
         if (units >= need) {
@@ -439,8 +441,13 @@ void p8_gc(void) {
     while (imm_lo < HEAP_UNITS && H_KIND(hdr_at(imm_lo)) == K_FREE) imm_lo += H_UNITS(hdr_at(imm_lo));
     buf_hi = dest;
     imm_free = 0; /* lowest first, so that the highest ends up at the head */
+    imm_hole_max = 0;
     for (uint32_t i = imm_lo; i < HEAP_UNITS; i += H_UNITS(hdr_at(i)))
-        if (H_KIND(hdr_at(i)) == K_FREE) { FREE_NEXT(hdr_at(i)) = imm_free; imm_free = i; }
+        if (H_KIND(hdr_at(i)) == K_FREE) {
+            FREE_NEXT(hdr_at(i)) = imm_free;
+            imm_free = i;
+            if (H_UNITS(hdr_at(i)) > imm_hole_max) imm_hole_max = H_UNITS(hdr_at(i));
+        }
 }
 
 /* Allocation can collect: the object being built is made reachable first. */
@@ -1142,6 +1149,7 @@ void p8_rt_state_io(p8_state_fn io, void *ctx) {
     io(&buf_hi, sizeof buf_hi, ctx);
     io(&imm_lo, sizeof imm_lo, ctx);
     io(&imm_free, sizeof imm_free, ctx);
+    io(&imm_hole_max, sizeof imm_hole_max, ctx);
     io(&p8_gc_count, sizeof p8_gc_count, ctx);
     io(&p8_open_upvals, sizeof p8_open_upvals, ctx);
 }
