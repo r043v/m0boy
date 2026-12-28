@@ -690,7 +690,7 @@ inline unsigned cost(unsigned op) {
 }
 
 struct Waits { size_t blocks = 0, loops = 0, delays = 0, unknown = 0; };
-struct Emitted { std::string text; std::vector<uint32_t> entries; std::vector<std::pair<uint32_t, uint32_t>> ranges; };
+struct Emitted { std::string text; std::vector<uint32_t> entries; std::vector<std::pair<uint32_t, uint32_t>> ranges; size_t direct_calls = 0; };
 
 // A block that branches to itself, stores nothing and computes the same thing at every lap but for registers that
 // only count: only an event outside it can end it.  `counters`: register, step.
@@ -1074,7 +1074,8 @@ inline std::string edited(const std::map<uint32_t, Edit>& edits, std::set<uint32
 }
 
 inline Emitted emit_region(size_t id, const Region& region, const Image& image, const Patches& patches, const std::map<uint32_t, Block>& all,
-                           const std::map<uint32_t, Edit>& edits, std::set<uint32_t>& done, const Loops& loops) {
+                           const std::map<uint32_t, Edit>& edits, std::set<uint32_t>& done, const Loops& loops,
+                           const std::map<uint32_t, std::pair<size_t, size_t>>& fn_targets) {
     std::map<uint32_t, uint32_t> device;
     for (uint32_t bpc : region.blocks) {
         const Block& b = all.at(bpc);
@@ -1118,20 +1119,24 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
         if (i.kind == SATURN_INDIRECT || (i.kind == SATURN_CALL && (insn.op >> 12) != 11)) reads |= 1u << i.reg;
     }
     const uint32_t used = reads | writes;
-    // The guest registers stay in the context: held in locals, every entry and exit of a region (most runs of one are a
-    // few instructions long) moved all those it names.  T, Q and M, bits of SR, are C locals.
+    // The guest GPRs live in C locals inside one region and are materialized in the context at every boundary
+    // (entry, call, return).  T, Q and M, bits of SR, are locals too; MACH/MACL/PR/GBR stay in the context.
+    std::vector<std::pair<unsigned, std::string>> gprs;
+    for (unsigned r = 0; r < 16; r++) if (used >> r & 1) gprs.push_back({r, "r" + std::to_string(r)});
     std::vector<std::string> aliases;
-    for (unsigned r = 0; r < 16; r++) if (used >> r & 1) aliases.push_back("r" + std::to_string(r) + " c->r[" + std::to_string(r) + "]");
     const std::pair<uint32_t, const char*> named[] = {{MACH, "mach"}, {MACL, "macl"}, {PR, "pr"}, {GBR, "gbr"}};
     for (const auto& [bit, name] : named) if (used & bit) aliases.push_back(std::string(name) + " c->" + name);
     // the merged SR takes T with Q and M: all three are loaded then
     const uint32_t loaded = used | (used & QM ? T : 0), dirty = writes | (writes & QM ? T : 0);
     std::string load, save;
+    for (const auto& [r, name] : gprs) load += name + " = c->r[" + std::to_string(r) + "]; ";
     if (loaded & T) load += "t = c->sr & 1; ";
     if (loaded & QM) load += "q = c->sr >> 8 & 1; mm = c->sr >> 9 & 1; ";
-    if (dirty & QM) save = "c->sr = (c->sr & ~0x301u) | t | q << 8 | mm << 9; ";
-    else if (dirty & T) save = "c->sr = (c->sr & ~1u) | t; ";
-    out << "static void f" << id << "(Saturn *s, SaturnCpu *c, unsigned entry)\n{\n    uint32_t out;\n";
+    for (const auto& [r, name] : gprs) save += "c->r[" + std::to_string(r) + "] = " + name + "; ";
+    if (dirty & QM) save += "c->sr = (c->sr & ~0x301u) | t | q << 8 | mm << 9; ";
+    else if (dirty & T) save += "c->sr = (c->sr & ~1u) | t; ";
+    out << "void f" << id << "(Saturn *s, SaturnCpu *c, unsigned entry)\n{\n    uint32_t out;\n";
+    for (const auto& [r, name] : gprs) (void)r, out << "    uint32_t " << name << ";\n";
     if (loaded & T) out << "    uint32_t t;\n";
     if (loaded & QM) out << "    uint32_t q, mm;\n";
     for (const auto& a : aliases) out << "#define " << a << "\n";
@@ -1229,13 +1234,24 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
             }
             out << fall(target) << "\n";
             break;
-        case SATURN_CALL:
+        case SATURN_CALL: {
             out << "    { ";
             if ((op >> 12) == 11) out << "const uint32_t to = " << hex(target) << "; ";
             else out << "const uint32_t to = r" << (unsigned)i.reg << (i.relative ? " + " + hex(b.branch + 4) : "") << "; ";
-            out << "pr = " << hex(b.end) << "; " << after << "SAVE c->pc = to; port_call(s, c, " << hex(b.end) << "); if (c->pc != " << hex(b.end) << " || P_LEFT < 0) return; LOAD }\n    "
-                << fall(b.end) << "\n";
+            out << "pr = " << hex(b.end) << "; " << after;
+            const auto ft = (op >> 12) == 11 ? fn_targets.find(target) : fn_targets.end();
+            if (ft != fn_targets.end()) {
+                const size_t tid = ft->second.first, tentry = ft->second.second;
+                out << "if (P_LIKELY(port_region_ready(s, to, " << tid << "u, " << tentry << "u))) { port_direct_calls++; SAVE c->pc = to; f"
+                    << tid << "(s, c, " << tentry << "u); if (c->pc != " << hex(b.end) << " || P_LEFT < 0) return; LOAD } else { SAVE c->pc = to; port_call(s, c, "
+                    << hex(b.end) << "); if (c->pc != " << hex(b.end) << " || P_LEFT < 0) return; LOAD } }\n    " << fall(b.end) << "\n";
+                e.direct_calls++;
+            } else {
+                out << "SAVE c->pc = to; port_call(s, c, " << hex(b.end) << "); if (c->pc != " << hex(b.end) << " || P_LEFT < 0) return; LOAD }\n    "
+                    << fall(b.end) << "\n";
+            }
             break;
+        }
         case SATURN_INDIRECT:
             out << "    out = r" << (unsigned)i.reg << (i.relative ? " + " + hex(b.branch + 4) : "") << "; " << after << "goto leave;\n";
             break;
@@ -1262,7 +1278,7 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
 
 }  // namespace detail
 
-struct Stats { size_t images = 0, regions = 0, instructions = 0, entries = 0, parts = 0, patches = 0, explored = 0, edits = 0; detail::Waits waits; };
+struct Stats { size_t images = 0, regions = 0, instructions = 0, entries = 0, parts = 0, patches = 0, explored = 0, edits = 0, direct = 0; detail::Waits waits; };
 
 // Writes the port code: `open(name)` gives the stream of each file; port_code_<n>.c hold the regions and
 // port_table.c the tables saturn_port_core.h dispatches through.  Returns what was written.
@@ -1288,6 +1304,26 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
         for (auto& r : regions(i, all_patches.back(), all_blocks.back(), profile.entries)) all.push_back(std::move(r));
     }
     std::stable_sort(all.begin(), all.end(), [](const Region& a, const Region& b) { return a.hits * b.size > b.hits * a.size; });
+    std::map<uint32_t, std::vector<std::pair<size_t, size_t>>> candidates;
+    for (size_t id = 0; id < all.size(); id++)
+        for (size_t k = 0; k < all[id].blocks.size(); k++) candidates[all[id].blocks[k]].push_back({id, k});
+    std::map<uint32_t, std::pair<size_t, size_t>> fn_targets;
+    for (const auto& [pc, v] : candidates) if (v.size() == 1) fn_targets.emplace(pc, v.front());
+    std::set<size_t> target_ids;   // functions actually reached by a resolved direct call
+    for (size_t id = 0; id < all.size(); id++) {
+        const Region& r = all[id];
+        for (uint32_t bpc : r.blocks) {
+            const Block& b = all_blocks[r.image].at(bpc);
+            if (!b.branch) continue;
+            const unsigned op = all_images[r.image].at(b.branch).op;
+            const SaturnInsn si = saturn_decode(op);
+            if (si.kind != SATURN_CALL || (op >> 12) != 11) continue;
+            const auto ft = fn_targets.find(b.branch + 4 + (uint32_t)si.displacement);
+            if (ft != fn_targets.end()) target_ids.insert(ft->second.first);
+        }
+    }
+    std::ostringstream protos;
+    for (size_t id : target_ids) protos << "void f" << id << "(Saturn *s, SaturnCpu *c, unsigned entry);\n";
     std::ostringstream table, declared, entry_rows, bytes, range_rows;
     size_t part = 0, filled = part_size, byte_count = 0, range_count = 0, part_first = 0;
     std::ostream* code = nullptr;
@@ -1303,11 +1339,12 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
             filled = 0;
             part_first = id;
             code = &open("port_code_" + std::to_string(part) + ".c");
-            *code << "/* Written by m0recomp from a deepeel Saturn coverage v1 profile. */\n#include \"saturn_port.h\"\n";
+            *code << "/* Written by m0recomp from a deepeel Saturn coverage v1 profile. */\n#include \"saturn_port.h\"\n" << protos.str();
         }
         const auto found = wait_loops(r, all_images[r.image], all_patches[r.image], all_blocks[r.image], waits, stats.waits);
-        const Emitted e = emit_region(id, r, all_images[r.image], all_patches[r.image], all_blocks[r.image], profile.edits, edited, found);
+        const Emitted e = emit_region(id, r, all_images[r.image], all_patches[r.image], all_blocks[r.image], profile.edits, edited, found, fn_targets);
         *code << e.text;
+        stats.direct += e.direct_calls;
         table << " f" << id << ",";
         filled += r.size;
         stats.instructions += r.size;

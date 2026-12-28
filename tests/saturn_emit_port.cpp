@@ -33,6 +33,7 @@ int main(int argc, char **argv) {
     for (auto& file : files) { file->close(); if (!*file) { std::cerr << "cannot write in " << argv[1] << "\n"; return 1; } }
     if (!profile.edits.empty()) std::cerr << "edits " << stats.edits << " of " << profile.edits.size() << "\n";
     std::cerr << "images " << stats.images << ", regions " << stats.regions << ", instructions " << stats.instructions
-              << ", entries " << stats.entries << ", parts " << stats.parts << ", patched " << stats.patches << ", only explored " << stats.explored << "\n";
+              << ", entries " << stats.entries << ", parts " << stats.parts << ", patched " << stats.patches << ", only explored " << stats.explored
+              << ", direct calls " << stats.direct << "\n";
     return 0;
 }

@@ -563,12 +563,28 @@ static inline int port_enter(Saturn *s, SaturnCpu *c)
     return 1;
 }
 
+uint64_t port_direct_calls, port_dispatcher_calls;
+
+/* A resolved call in generated code goes straight to the callee C function when the same region and entry are the
+ * ones in memory.  The check also activates a region that is present but not entered yet. */
+int port_region_ready(Saturn *s, uint32_t pc, uint32_t region, uint32_t entry)
+{
+    const uint32_t at = port_slot_index(pc);
+    if (at == UINT32_MAX) return 0;
+    uint32_t slot = port_t.slot[at];
+    if (!slot) slot = port_find(s, pc);
+    if (!slot || slot == PORT_NONE) return 0;
+    slot--;
+    return (slot >> PORT_ENTRY_BITS) == region && (slot & ((1u << PORT_ENTRY_BITS) - 1u)) == entry;
+}
+
 /* A call from generated code: the callee runs here when it is translated and comes back with the return address in
  * PC.  A callee left by a jump goes on here too, as long as the dispatcher would do nothing but enter the next region;
  * anything else (interpreted code, end of the slice, a pending request) unwinds to the dispatcher, which goes on from
  * the context: the C stack never holds state. */
 void port_call(Saturn *s, SaturnCpu *c, uint32_t ret)
 {
+    port_dispatcher_calls++;
     if (P_LEFT < 0 || s->interp_only) return;
     while (port_enter(s, c)
            && P_UNLIKELY(c->pc != ret) && P_LEFT >= 0 && !s->port.unknown && !P_IRQ && c->stop == SATURN_RUNNING

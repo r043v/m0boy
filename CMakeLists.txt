@@ -436,6 +436,21 @@ if(BUILD_TESTS)
         add_test(NAME saturn_dev COMMAND saturn_dev_test
             ${CMAKE_CURRENT_BINARY_DIR}/dev/port_code_1.c ${CMAKE_CURRENT_BINARY_DIR}/dev/port_waits.txt
             ${CMAKE_CURRENT_BINARY_DIR}/dev/pilot.bin)
+        # R5: nested direct C call chain, local registers and return after HBlank IRQ
+        add_custom_command(OUTPUT fn/rows.txt fn/pilot.bin
+            COMMAND ${CMAKE_COMMAND} -E make_directory fn
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_fn_rows.py fn/rows.txt fn/pilot.bin
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_fn_rows.py)
+        add_custom_command(OUTPUT fn/port_table.c fn/port_code_1.c fn/port_waits.txt
+            COMMAND saturn_emit_port fn fn/rows.txt
+            DEPENDS saturn_emit_port fn/rows.txt)
+        add_executable(saturn_fn_test tests/saturn_fn_test.c fn/port_table.c fn/port_code_1.c ${saturn_port_runtime})
+        target_compile_definitions(saturn_fn_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1 SATURN_NATIVE_SYNC=1)
+        target_link_options(saturn_fn_test PRIVATE "-Wl,--allow-multiple-definition")
+        target_link_libraries(saturn_fn_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_fn COMMAND saturn_fn_test
+            ${CMAKE_CURRENT_BINARY_DIR}/fn/port_code_1.c ${CMAKE_CURRENT_BINARY_DIR}/fn/port_waits.txt
+            ${CMAKE_CURRENT_BINARY_DIR}/fn/pilot.bin)
         # the bus fast paths against the byte path: as the port and as the interpreter
         add_executable(saturn_bus_port_test tests/saturn_bus_test.c port/port_table.c port/port_code_1.c ${saturn_port_runtime})
         target_compile_definitions(saturn_bus_port_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1)
