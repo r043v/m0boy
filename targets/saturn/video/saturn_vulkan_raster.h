@@ -20,6 +20,7 @@ enum {   /* what a batch adds, in place of the lists of vdp1_shapes.comp for the
     RASTER_BYTES = RASTER_RESULT_AT + RASTER_STOPS * 16 * 4,
     RASTER_FOLDED = 1, RASTER_LINE = 2, RASTER_HIGH_SPEED = 4,               /* word 14 of a shape there */
     RASTER_MESH = 8 * 8 * 6,
+    RASTER_OUTLINE = 10 * 3,   // the fan of a quad's outline (vdp1_raster.vert)
 };
 typedef struct {
     int on, veils;
@@ -398,7 +399,7 @@ static void raster_draw(SaturnVulkan *v, Batch *b, int between)
                 for (next = i + 1; next < shapes && raster_blend(w[next], r->veils) == blend && (w[next][14] & RASTER_FOLDED) == folded;) next++;
                 if (blend != bound) vkCmdBindPipeline(b->command, VK_PIPELINE_BIND_POINT_GRAPHICS, r->shapes[blend]);
                 bound = blend;
-                vkCmdDraw(b->command, folded ? RASTER_MESH : 6, next - i, 0, i);
+                vkCmdDraw(b->command, folded ? RASTER_MESH : RASTER_OUTLINE, next - i, 0, i);
             }
         }
         if (begun) vkCmdEndRenderPass(b->command);

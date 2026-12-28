@@ -21,18 +21,14 @@ const uint CELLS = 8u;
 ivec2 pair(uint word) { return ivec2(bitfieldExtract(int(word), 0, 16), int(word) >> 16); }
 float cross2(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
 
-// The VDP1 draws the last row and column of a quad too: it grows from its first dot to the end of its last one.
+// The corner of a dot's square the furthest away along `way`: what the outline of a quad reaches out there.
+vec2 support(vec2 way) { return vec2(greaterThan(way, vec2(1e-3))); }
+
+// The VDP1 draws the last row and column of a quad too: it grows from its first dot to the end of its last one.  The
+// texture runs over these four corners; what is covered is the outline below.
 vec2 grown(vec2 v, vec2 low, vec2 high, vec2 side)
 {
     return v + mix(side, (v - low) / max(high - low, vec2(1)), greaterThan(high, low));
-}
-
-// Away from the quad, across the edge from a to b; 0 when it has no length.
-vec2 outward(vec2 a, vec2 b)
-{
-    vec2 way = b - a;
-    float size = length(way);
-    return size > 0.0 ? vec2(way.y, -way.x) * oSide / size : vec2(0);
 }
 
 void main()
@@ -67,7 +63,9 @@ void main()
         p[1] = last;
         p[2] = last + thick;
         p[3] = p[0] + thick;
-    } else {
+    }
+    vec2 q[4] = vec2[4](p[0], p[1], p[2], p[3]);   // the corners' dots
+    if ((oShade.w & LINE) == 0u) {
         vec2 low = min(min(p[0], p[1]), min(p[2], p[3])), high = max(max(p[0], p[1]), max(p[2], p[3]));
         p[0] = grown(p[0], low, high, vec2(0, 0));
         p[1] = grown(p[1], low, high, vec2(1, 0));
@@ -96,15 +94,23 @@ void main()
     }
     oPlace = place;
     vec2 dot_ = p[0] + e * place.x + f * place.y + g * place.x * place.y;
-    // Two quads side by side grow their own way: a little less than half a dot more closes what is left between them, and
-    // an upright rectangle keeps its dots.
-    if (!mesh && (oShade.w & LINE) == 0u) {
-        const uint order[6] = uint[6](0u, 1u, 2u, 0u, 2u, 3u);
-        uint k = order[gl_VertexIndex % 6];
-        vec2 before = outward(p[(k + 3u) & 3u], p[k]), after = outward(p[k], p[(k + 1u) & 3u]);
-        if (before == vec2(0)) before = after;
-        if (after == vec2(0)) after = before;
-        dot_ += (before + after) * 0.45 / (float(scale) * max(1.0 + dot(before, after), 0.4));
-    }
+    // A quad covers the whole square of every dot of its outline, so two quads side by side both cover the edge they
+    // share, however each one leans: growing each corner by its place in the quad left slits between slanted quads.  A
+    // convex outline swept by a dot's square: three points a corner (the middle one where it turns past a corner of the
+    // square), twelve in all, drawn as a fan.  Folded quads come as meshes, and quads without any area keep their own way.
+    float area = cross2(q[2] - q[0], q[3] - q[1]);
+    if (!mesh && (oShade.w & LINE) == 0u && area != 0.0) {
+        uint triangle = uint(gl_VertexIndex) / 3u, corner = uint(gl_VertexIndex) % 3u;
+        uint point = corner == 0u ? 0u : triangle + corner;
+        uint k = point / 3u;
+        float side = area < 0.0 ? -1.0 : 1.0;
+        vec2 before = q[k] - q[(k + 3u) & 3u], after = q[(k + 1u) & 3u] - q[k];
+        if (before == vec2(0)) before = q[k] - q[(k + 2u) & 3u];   // two corners on one dot: a triangle
+        if (after == vec2(0)) after = q[(k + 2u) & 3u] - q[k];
+        before = normalize(vec2(before.y, -before.x) * side);
+        after = normalize(vec2(after.y, -after.x) * side);
+        uint which = point % 3u;
+        dot_ = q[k] + support(which == 0u ? before : which == 2u ? after : before + after);
+    } else if (!mesh && gl_VertexIndex >= 6) dot_ = p[0];   // lines and flat quads are two triangles: the rest is empty
     gl_Position = vec4(dot_ / vec2(256, 128) - 1.0, 0, 1);
 }
