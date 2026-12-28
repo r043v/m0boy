@@ -17,6 +17,16 @@
 #define MD_Z80_COV 1
 #endif
 
+/* Z80 accesses to the 68000 bus (banked $8000-$FFFF) and to the fixed VDP
+ * window ($7F00-$7FFF) go through the bus arbiter (/ZWAIT until /BG, gen-hw
+ * 2.3 and Sega Genesis Technical Overview 4); hardware captures report 2-5
+ * Z80 wait states, about 3 on average (Kabuto hardware notes).  Keep the
+ * deterministic average: each such access costs three extra Z80 T-states.
+ * The 68000-side stall is not modelled here (the two clocks meet only at
+ * catch-up boundaries; see docs/platform/REC... journal). */
+#ifndef MD_Z80_BUS_WAIT
+#define MD_Z80_BUS_WAIT 3u
+#endif
 /* One clock for every sound part: the master clock (NTSC or PAL). The 68000 and the
  * YM2612 run at master/7, the Z80 and the PSG at master/15. The YM2612 makes
  * one sample every 144 of its clocks, the PSG ticks every 16 of its own. */
@@ -323,7 +333,9 @@ static void z80_run(MdFull *m, uint64_t until) {
             z80_cov_report(m);
 #endif
             const uint16_t from = z->pc;
-            at += z80_step_fast(z) * 15u;
+            const uint64_t zc0 = z->cycles;
+            (void)z80_step_fast(z);
+            at += (uint32_t)((z->cycles - zc0) * 15u);
             if (at >= fm) at -= fm;
             if (z->pc > from || z->cycles >= target) continue;
             /* a waiting loop: nothing can change before the 68000 gets the
@@ -348,7 +360,9 @@ static void z80_run(MdFull *m, uint64_t until) {
 #ifdef MD_Z80_COV
         z80_cov_report(m);
 #endif
-        md_trace_z80_begin(m, z); { const unsigned spent = z80_step(z); md_trace_z80_end(m); at += spent * 15u; }
+        md_trace_z80_begin(m, z);
+        { const uint64_t zc0 = z->cycles; (void)z80_step(z); md_trace_z80_end(m);
+          at += (uint32_t)((z->cycles - zc0) * 15u); }
         if (taken) m->z80_int_latch = 0;
         if (gens) { const int32_t t = (int32_t)at + gens_post(z, &gs); at = (uint32_t)(t < 0 ? t + (int32_t)fm : t); }
         MD_PERF_ADD(m, p_z80);
@@ -391,6 +405,7 @@ static uint8_t sound_load(MdFull *m, uint16_t addr, uint64_t at) {
 
 static uint8_t zread(void *user, uint16_t addr) {
     MdFull *m = (MdFull *)user;
+    if (addr >= 0x8000u || (addr >= 0x7f00u && addr < 0x8000u)) m->sound_cpu.cycles += MD_Z80_BUS_WAIT;
     if (addr >= 0x8000u) {
         const uint32_t a = (m->z80_bank | (addr & 0x7fffu)) & 0xffffffu;
         const uint32_t at = md_rom_at(m, a);
@@ -402,6 +417,7 @@ static uint8_t zread(void *user, uint16_t addr) {
 }
 static void zwrite(void *user, uint16_t addr, uint8_t value) {
     MdFull *m = (MdFull *)user;
+    if (addr >= 0x8000u || (addr >= 0x7f00u && addr < 0x8000u)) m->sound_cpu.cycles += MD_Z80_BUS_WAIT;
     if (addr >= 0x8000u) {
         const uint32_t a = (m->z80_bank | (addr & 0x7fffu)) & 0xffffffu;
         if (a >= 0xff0000u) m->ram[a & 0xffffu] = value;

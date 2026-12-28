@@ -326,6 +326,54 @@ static void test_unused_space(void) {
     md_rom = rom;
 }
 
+/* Z80 accesses to the 68000 bank window and the fixed VDP window pay the
+ * documented bus-arbiter wait states (three Z80 T-states each here, from
+ * gen-hw 2.3 and the measured 2-5 range; see md_full_audio.c).  The Z80
+ * runs a two-instruction probe: LD A,(8000h/7F00h) then LD (1F00h),A.
+ * The first instruction is 13 T-states, so with +3 wait it ends at 16; at
+ * target cycle 16 the marker must stay untouched, while target 15 would let
+ * a no-wait implementation execute the store.  Target 17 proves the wait
+ * is not larger than 3 (the store completes at 29 > 17). */
+static void z80_probe(MdFull *m, uint16_t addr) {
+    boot();
+    static uint8_t bus_rom[4] = { 0x5a, 0, 0, 0 };
+    md_rom = bus_rom; md_rom_size = sizeof bus_rom;
+    memset(m->zram, 0, sizeof m->zram);
+    m->zram[0] = 0x3a; m->zram[1] = (uint8_t)addr; m->zram[2] = (uint8_t)(addr >> 8); /* LD A,(addr) */
+    m->zram[3] = 0x32; m->zram[4] = 0x00; m->zram[5] = 0x1f;                            /* LD ($1F00),A */
+    m->zram[6] = 0x18; m->zram[7] = 0xfe;                                                /* JR $ */
+    m->zram[0x1f00] = 0;
+    m->frames = 0;
+    m->z80_reset = 1; m->z80_bus = 0;
+    m->sound_cpu.cycles = 0;
+    m->sound_cpu.pc = 0;
+    m->z80_bank = 0;
+    m->frame_cycles = 0;
+}
+static void test_z80_bus_wait(void) {
+    /* target 16: LD A,(8000h) with +3 wait reaches 16 and stops before the store */
+    MdFull *m = &md;
+    z80_probe(m, 0x8000);
+    m->frame_cycles = 35; /* floor(35 * 7 / 15) = 16 Z80 cycles */
+    (void)md_full_sound_read(m, 0x1f00);
+    CHECK("banked read wait: store not reached at 16", m->zram[0x1f00], 0);
+    /* target 17: the same first instruction is complete, the store runs (13+3+13=29) */
+    z80_probe(m, 0x8000);
+    m->frame_cycles = 37; /* floor(37 * 7 / 15) = 17 */
+    (void)md_full_sound_read(m, 0x1f00);
+    CHECK("banked read wait: store reached at 17", m->zram[0x1f00], 0x5a);
+    /* fixed VDP bank $7F00 pays the same wait */
+    z80_probe(m, 0x7f00);
+    m->frame_cycles = 35;
+    (void)md_full_sound_read(m, 0x1f00);
+    CHECK("VDP read wait: store not reached at 16", m->zram[0x1f00], 0);
+    z80_probe(m, 0x7f00);
+    m->frame_cycles = 37;
+    (void)md_full_sound_read(m, 0x1f00);
+    CHECK("VDP read wait: store reached at 17", m->zram[0x1f00], 0xff);
+    md_rom = rom; md_rom_size = sizeof rom;
+}
+
 int main(void) {
     test_dma_fill();
     test_dma_copy();
@@ -338,6 +386,7 @@ int main(void) {
     test_hv_counter();
     test_pal();
     test_unused_space();
+    test_z80_bus_wait();
     printf("megadrive_full_bus: %d failure(s)\n", failures);
     return failures != 0;
 }
