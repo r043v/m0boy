@@ -127,10 +127,11 @@ la fixture synthétique a été générée, compilée et lancée sans fenêtre d
 - `cartdata`, `dget`, `dset` : 64 nombres. `cartdata` renvoie `true` si des
   données existaient (manuel PICO-8). Seul l'hôte de test les écrit sur disque
   (`--cartdata DIR`) ; les consoles les gardent en RAM.
+- `mset`, `sset`, `fset` : les données de la cartouche passent alors en RAM
+  (environ 17 Kio), ce qui ne tient pas sur les plus petites consoles.
 - **Non pris en charge** (la cartouche est compilée, l'appel arrête le jeu) :
-  `peek`/`poke`/`memcpy`/`memset`/`reload`/`cstore`, `mset`/`sset`/`fset` (les
-  données de la cartouche sont en flash), `fillp`, `tline`, `rrect`,
-  `cartdata`/`dget`/`dset`, `split`, `load`/`run`, `_G`
+  `peek`/`poke`/`memcpy`/`memset`/`reload`/`cstore`, `fillp`, `tline`, `rrect`,
+  `split`, `load`/`run`, `_G`
   et accès dynamique aux globales. Le compilateur signale les globales lues
   sans être définies.
 - Texte : `print` dessine les caractères de base (4 ou 8 pixels de large) et

@@ -348,6 +348,30 @@ int p8_gfx_mget(int celx, int cely) {
     return a ? p8_rom_u8(&p8_cart[a]) : 0;
 }
 
+#ifdef P8_CART_WRITABLE
+void p8_gfx_sset(int x, int y, int colour) {
+    if (x < 0 || y < 0 || x >= 128 || y >= 128) return;
+    uint8_t *const byte = &p8_cart[y * 64 + x / 2];
+    *byte = (x & 1) ? (uint8_t)((*byte & 0x0f) | (colour & 15) << 4) : (uint8_t)((*byte & 0xf0) | (colour & 15));
+}
+
+void p8_gfx_mset(int celx, int cely, int tile) {
+    const int a = map_addr(celx, cely);
+    if (a) p8_cart[a] = (uint8_t)tile;
+}
+
+void p8_gfx_fset(int n, int bit, int value) {
+    uint8_t *const flags = &p8_cart[0x3000 + (n & 255)];
+    if (bit < 0) *flags = (uint8_t)value;
+    else *flags = value ? (uint8_t)(*flags | 1 << (bit & 7)) : (uint8_t)(*flags & ~(1 << (bit & 7)));
+}
+#else
+/* unreachable: p8c makes the cartridge writable when it calls these */
+void p8_gfx_sset(int x, int y, int colour) { (void)x; (void)y; (void)colour; }
+void p8_gfx_mset(int celx, int cely, int tile) { (void)celx; (void)cely; (void)tile; }
+void p8_gfx_fset(int n, int bit, int value) { (void)n; (void)bit; (void)value; }
+#endif
+
 static int floor_div(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 
 void p8_gfx_map(int celx, int cely, int sx, int sy, int celw, int celh, int layer) {
@@ -433,6 +457,9 @@ void p8_input_update(uint16_t mask) {
 void p8_gfx_state_io(p8_state_fn io, void *ctx) {
     io(&p8g, sizeof p8g, ctx);
     io(p8_screen, sizeof p8_screen, ctx);
+#ifdef P8_CART_WRITABLE
+    io(p8_cart, sizeof p8_cart, ctx);
+#endif
     io(&p8_buttons, sizeof p8_buttons, ctx);
     io(&p8_btnp, sizeof p8_btnp, ctx);
     io(&p8_frames, sizeof p8_frames, ctx);

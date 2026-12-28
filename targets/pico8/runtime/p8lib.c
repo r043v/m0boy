@@ -427,6 +427,18 @@ int n_map(Val *base, int nargs, Clo *cl) {
     return 0;
 }
 
+int n_mset(Val *base, int nargs, Clo *cl) { (void)cl; p8_gfx_mset(INT(0, 0), INT(1, 0), INT(2, 0)); return 0; }
+
+int n_sset(Val *base, int nargs, Clo *cl) { (void)cl; p8_gfx_sset(INT(0, 0), INT(1, 0), nargs > 2 ? INT(2, 0) : p8g.pen); return 0; }
+
+/* fset(n, value) or fset(n, bit, on) */
+int n_fset(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs > 2) p8_gfx_fset(INT(0, 0), INT(1, 0) & 7, P8_TRUTHY(base[2]));
+    else p8_gfx_fset(INT(0, 0), -1, INT(1, 0));
+    return 0;
+}
+
 int n_mget(Val *base, int nargs, Clo *cl) { (void)cl; RET_INT(p8_gfx_mget(INT(0, 0), INT(1, 0))); }
 
 int n_pal(Val *base, int nargs, Clo *cl) {

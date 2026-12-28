@@ -28,8 +28,18 @@ extern P8Gfx p8g;
 extern uint8_t p8_screen[(P8_W * P8_H) / 2];
 /* sprites (0x0000), map (0x2000, rows 32-63 in 0x1000), flags (0x3000),
  * music (0x3100) and sound effects (0x3200) as the cartridge holds them;
- * generated, in flash */
+ * generated, in flash -- in RAM when the cartridge writes it (mset, sset, fset) */
+#if __has_include("p8_gen_config.h")
+#include "p8_gen_config.h"
+#endif
+#ifdef P8_CART_WRITABLE
+extern uint8_t p8_cart[P8_CART_BYTES];
+#else
 extern const uint8_t p8_cart[P8_CART_BYTES];
+#endif
+void p8_gfx_sset(int x, int y, int colour);
+void p8_gfx_mset(int celx, int cely, int tile);
+void p8_gfx_fset(int n, int bit, int value); /* bit < 0: the whole byte */
 extern const uint8_t p8_font_data[];
 
 void p8_gfx_reset(void);
