@@ -220,7 +220,12 @@ extern "C" uint16_t *m0_menu_scratch(unsigned *rows) {
     } while (0)
 /* the menu's 160-pixel rows go out as they are: no column window here */
 #else
-#define SG_MENU_RESUME() do { deadline = m0_micros(); } while (0)
+/* a state transfer borrows the line buffers, which also hold the margins beside
+ * the picture: black again */
+#define SG_MENU_RESUME() do { \
+        memset(line_buffers, 0, sizeof line_buffers); \
+        deadline = m0_micros(); \
+    } while (0)
 #if M0_TARGET_PC
 #define SG_MENU_SCREEN_ENTER() do { } while (0)
 #define SG_MENU_SCREEN_LEAVE() do { } while (0)
