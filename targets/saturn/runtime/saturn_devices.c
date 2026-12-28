@@ -768,7 +768,7 @@ void saturn_smpc_service(Saturn *s)
         s->state.smpc_reset_disabled = command == 0x1au;
     if (command == 0x06u || command == 0x07u) saturn_snd_command(s, command == 0x06u);   // SNDON / SNDOFF: Saturnus applies them after the 92-clock dispatch
     if (command == 0x18u) s->state.master_nmi_pending = 1;   // NMIREQ (ST-169 2.3)
-    if (command == 0x0du) { s->system_reset_pending = 1; return; }   // SYSRES (ST-169 2.3)
+    if (command == 0x0du) { s->state.system_reset_pending = 1; return; }   // SYSRES (ST-169 2.3)
     if (command == SMPC_INTBACK) {
         if (s->state.intback_status) {
             smpc_status(s, s->state.intback_ports & 8u);
@@ -838,17 +838,17 @@ static uint32_t scu_t1md(const Saturn *s)
 // Timer 1 counts down at about 7 MHz (one count every four master clocks; ST-097 2.2, ST-210 No. 31).
 static void scu_timer1_advance(Saturn *s, unsigned cycles)
 {
-    if (!(scu_t1md(s) & 1u)) { s->scu_timer1_value = 0; s->scu_timer1_cycles = 0; return; }
-    if (!s->scu_timer1_value) { s->scu_timer1_cycles = 0; return; }
-    s->scu_timer1_cycles += cycles;
-    while (s->scu_timer1_value && s->scu_timer1_cycles >= 4u) {
-        s->scu_timer1_cycles -= 4u;
-        if (--s->scu_timer1_value == 0) {
+    if (!(scu_t1md(s) & 1u)) { s->state.scu_timer1_value = 0; s->state.scu_timer1_cycles = 0; return; }
+    if (!s->state.scu_timer1_value) { s->state.scu_timer1_cycles = 0; return; }
+    s->state.scu_timer1_cycles += cycles;
+    while (s->state.scu_timer1_value && s->state.scu_timer1_cycles >= 4u) {
+        s->state.scu_timer1_cycles -= 4u;
+        if (--s->state.scu_timer1_value == 0) {
             const uint32_t md = scu_t1md(s);
-            if (!(md & 0x100u) || s->scu_timer0_line) { raise_irq(s, 4); trigger(s, 4); }
+            if (!(md & 0x100u) || s->state.scu_timer0_line) { raise_irq(s, 4); trigger(s, 4); }
         }
     }
-    if (!s->scu_timer1_value) s->scu_timer1_cycles = 0;
+    if (!s->state.scu_timer1_value) s->state.scu_timer1_cycles = 0;
 }
 
 // One H-Blank-IN edge at a line boundary: Timer 0 is cleared by V-Blank-OUT and incremented by H-Blank-IN (ST-097
@@ -861,20 +861,20 @@ static void scu_timer_line(Saturn *s, uint32_t line, uint32_t frame_lines, uint3
     const uint32_t k = line % frame_lines;
     int t0 = 0;
     if (k == out_lines) {
-        s->scu_timer0_count = 0;
+        s->state.scu_timer0_count = 0;
         if (t0c == 0) { t0 = 1; raise_irq(s, 3); trigger(s, 3); }
     }
-    s->scu_timer0_count = (uint16_t)((s->scu_timer0_count + 1u) & 0x3ffu);
-    if (t0c && s->scu_timer0_count == t0c) { t0 = 1; raise_irq(s, 3); trigger(s, 3); }
-    s->scu_timer0_line = (uint8_t)t0;
+    s->state.scu_timer0_count = (uint16_t)((s->state.scu_timer0_count + 1u) & 0x3ffu);
+    if (t0c && s->state.scu_timer0_count == t0c) { t0 = 1; raise_irq(s, 3); trigger(s, 3); }
+    s->state.scu_timer0_line = (uint8_t)t0;
     if (scu_t1md(s) & 1u) {
-        if (!s->scu_timer1_value) {
+        if (!s->state.scu_timer1_value) {
             uint32_t load = ((uint32_t)(scu[0x96] & 1u) << 8) | scu[0x97];
             if (!load) load = 512;
-            s->scu_timer1_value = (uint16_t)load;
-            s->scu_timer1_cycles = 0;
+            s->state.scu_timer1_value = (uint16_t)load;
+            s->state.scu_timer1_cycles = 0;
         }
-    } else { s->scu_timer1_value = 0; s->scu_timer1_cycles = 0; }
+    } else { s->state.scu_timer1_value = 0; s->state.scu_timer1_cycles = 0; }
 }
 
 void saturn_devices_tick(Saturn *s, unsigned cycles)
@@ -917,13 +917,13 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     // +$700 is acknowledged here (HLE of the BIOS driver).
     if (s->state.snd.on) {
         const int req = saturn_snd_tick(s, cycles);
-        if (req && !s->sound_req) trigger(s, 5);   // SCU DMA start factor 5: rising edge of Sound Request
-        s->sound_req = (uint8_t)(req != 0);
+        if (req && !s->state.sound_req) trigger(s, 5);   // SCU DMA start factor 5: rising edge of Sound Request
+        s->state.sound_req = (uint8_t)(req != 0);
         if (req) raise_irq(s, 6);
         if (s->hle && saturn_hle_active(s)) saturn_hle_sound_mix(s);
     }
     else {
-        s->sound_req = 0;
+        s->state.sound_req = 0;
         if (!(s->hle && saturn_hle_active(s))) {
             if (s->state.sound[0x700] == 0x08) saturn_sound_load_directory(s, s->state.sound[0x702]);
             if (s->state.sound[0x700]) s->state.sound[0x700] = 0;
@@ -1028,7 +1028,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
 #ifdef SATURN_PORT
     s->port.beam_stale = 1;
 #endif
-    if (s->system_reset_pending) { s->system_reset_pending = 0; saturn_system_reset(s); }
+    if (s->state.system_reset_pending) { s->state.system_reset_pending = 0; saturn_system_reset(s); }
 }
 
 // The work of a frame boundary, out of the per-instruction tick.
@@ -1067,7 +1067,7 @@ static void vdp1_exchange(Saturn *s)
         s->state.vdp1_draw_fb ^= 1u;
         s->vdp1_changes++;
         s->state.vdp1_erase_rot8 = (s->state.vdp1_regs[1] & 7u) == 3u;
-        s->vdp1_erase_tvm = s->state.vdp1_regs[1] & 7u;   // latched TVMR TVM
+        s->state.vdp1_erase_tvm = s->state.vdp1_regs[1] & 7u;   // latched TVMR TVM
         s->state.vdp1_erase_ewlr = (uint16_t)((s->state.vdp1_regs[8] << 8) | s->state.vdp1_regs[9]);
         s->state.vdp1_erase_ewrr = (uint16_t)((s->state.vdp1_regs[10] << 8) | s->state.vdp1_regs[11]);
         if (s->state.vdp1_regs[5] & 2u) saturn_vdp1_start(s);

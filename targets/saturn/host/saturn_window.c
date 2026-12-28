@@ -160,7 +160,7 @@ static void access_vdp1(void *user, unsigned buffer, SaturnVdp1Access access)
     if (p->video && access == SATURN_VDP1_ERASE) {
         // The runtime is about to run the automatic erase on this buffer (saturn_devices.c): replay the same
         // window on the GPU slot.  Same latched parameters, same EWDR fill word, same do-while row quirk.
-        const unsigned tvm = p->saturn->vdp1_erase_tvm ? p->saturn->vdp1_erase_tvm : (p->saturn->state.vdp1_erase_rot8 ? 3u : 0u);
+        const unsigned tvm = p->saturn->state.vdp1_erase_tvm ? p->saturn->state.vdp1_erase_tvm : (p->saturn->state.vdp1_erase_rot8 ? 3u : 0u);
         const unsigned unit = tvm == 1u || tvm == 3u ? 16u : 8u;
         const unsigned ewlr = p->saturn->state.vdp1_erase_ewlr, ewrr = p->saturn->state.vdp1_erase_ewrr;
         const unsigned fw = tvm == 1u ? 1024u : 512u, fh = tvm == 3u ? 512u : 256u;

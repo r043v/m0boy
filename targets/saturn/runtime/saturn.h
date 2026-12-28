@@ -202,6 +202,7 @@ typedef struct {
     uint8_t slave_wait;        /* HLE BIOS: no guest entry installed when SSHON released reset */
     uint8_t in_slave;          /* the slave is the SH-2 that executes (`Saturn.sh` is &sh2[1]) */
     uint8_t master_ici;        /* the slave wrote $01800000: delivered to the master after the slave's step */
+    uint32_t scu_timer1_cycles;  /* SCU Timer 1 sub-count (four master clocks per count); placed in the layout's padding hole */
     uint64_t cycles, slave_cycles;   /* master bus clock and the clock the slave has caught up to */
     uint64_t bus_until;              /* shared SH-2 bus: master cycle at which the last access ends */
     uint64_t memory_hash, frame;
@@ -209,6 +210,7 @@ typedef struct {
     uint32_t ev[64][4];
     uint32_t video_phase;
     uint8_t scu_isource;    /* Saturnus-compat SCU interrupt latch: 1 + the source presented to the master, 0 when none */
+    uint8_t sound_req;      /* SCSP Sound Request level, for the SCU DMA start factor 5 edge; in a padding hole */
     uint32_t dma_unsupported;
     SaturnCd cdb;
     uint8_t wram[2 * SATURN_WRAM_SIZE];
@@ -221,10 +223,12 @@ typedef struct {
     uint8_t smem[4];          /* SMPC battery-backed settings (SETSMEM): the BIOS keeps its language there */
     uint8_t smpc_rtc[7];      /* SETTIME/INTBACK fields, year through seconds */
     uint8_t smpc_time_set;    /* INTBACK OREG0 bit 7 (STE) */
+    uint16_t scu_timer0_count, scu_timer1_value;   /* SCU Timer 0 line count and Timer 1 countdown; in a padding hole */
     uint64_t smpc_rtc_next;   /* master cycle of the next virtual second */
     uint8_t vdp1_manual_pending;
     uint8_t vdp1_erase_pending;      /* an automatic erase of the displayed framebuffer is due at the next exchange */
     uint8_t vdp1_erase_rot8;         /* erase window latched at the last framebuffer exchange (Saturnus EraseParams): TVMR 8bpp+rotate, */
+    uint8_t vdp1_erase_tvm;          /* TVMR TVM latched for the automatic erase (0..4); in a padding hole */
     uint16_t vdp1_erase_ewlr, vdp1_erase_ewrr;   /* EWLR/EWRR; the fill word is read from EWDR when the erase runs */
     uint8_t vdp_vblank_seen;         /* a VBlank-in edge happened since the last framebuffer exchange */
     /* VDP1 command-list walk (Saturnus DrawingActive/CycleCounter/CurCommandAddr).  Each command costs
@@ -232,6 +236,7 @@ typedef struct {
      * raises the Draw End interrupt when it reaches an END command. */
     uint8_t vdp1_drawing;      /* the command list is being walked */
     uint8_t vdp1_gpu;          /* the video device rasterised the list itself: walk for timing only */
+    uint8_t scu_timer0_line;   /* Timer 0 matched on this line (T1MD sync mode); in a padding hole */
     int32_t vdp1_credit;       /* master cycles the walk may still spend (Saturnus CycleCounter) */
     uint32_t vdp1_since, vdp1_wait;   /* VDP1 event: cycles since the last walk, cycles from it to the next one */
     uint32_t vdp1_cur;         /* current command address, in bytes */
@@ -259,6 +264,7 @@ typedef struct {
     uint8_t intback_latch3d, intback_latch_axes[4];
     uint8_t backup[0x10000];
     uint8_t bios_default_vectors[SATURN_BIOS_VECTOR_BYTES];
+    uint8_t system_reset_pending;   /* SYSRES reached its completion time; in a padding hole */
     struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) on the shared 68000 runtime; see saturn_m68k.c */
         uint32_t d[8], a[8], pc, usp;
         uint16_t sr;
@@ -301,6 +307,7 @@ typedef struct {
     uint8_t slave_wait;        /* HLE BIOS: no guest entry installed when SSHON released reset */
     uint8_t in_slave;          /* the slave's context is currently swapped in */
     uint8_t master_ici;        /* the slave wrote $01800000: delivered to the master after the slave's step */
+    uint32_t scu_timer1_cycles;  /* SCU Timer 1 sub-count; in the exchange layout's padding hole */
     uint64_t cycles, slave_cycles;   /* master bus clock and the clock the slave has caught up to */
     uint64_t bus_until;              /* shared SH-2 bus: master cycle at which the last access ends */
     uint64_t ma_until[2];            /* per CPU: outstanding data-read completion seen by the next instruction fetch */
@@ -315,6 +322,7 @@ typedef struct {
     uint8_t scu_isource;    /* Saturnus-compat SCU interrupt latch: 1 + the source presented to the master, 0 when none */
     uint8_t irq_hold;
     uint8_t irq_pipe;       /* an interrupt was captured by the previous instruction's pipeline for this one */
+    uint8_t sound_req;      /* SCSP Sound Request level for the SCU DMA start factor 5 edge; in a padding hole */
     uint32_t dma_unsupported;
     uint32_t wdt_acc;   /* cycles toward the next watchdog count */
     uint32_t frt_acc;   /* cycles toward the next free-running-timer tick (clock/8) */
@@ -329,10 +337,12 @@ typedef struct {
     uint8_t smem[4];          /* SMPC battery-backed settings (SETSMEM): the BIOS keeps its language there */
     uint8_t smpc_rtc[7];      /* SETTIME/INTBACK fields, year through seconds */
     uint8_t smpc_time_set;    /* INTBACK OREG0 bit 7 (STE) */
+    uint16_t scu_timer0_count, scu_timer1_value;   /* SCU Timer 0 line count and Timer 1 countdown; in a padding hole */
     uint64_t smpc_rtc_next;   /* master cycle of the next virtual second */
     uint8_t vdp1_manual_pending;
     uint8_t vdp1_erase_pending;      /* an automatic erase of the displayed framebuffer is due at the next exchange */
     uint8_t vdp1_erase_rot8;         /* erase window latched at the last framebuffer exchange (Saturnus EraseParams): TVMR 8bpp+rotate, */
+    uint8_t vdp1_erase_tvm;          /* TVMR TVM latched for the automatic erase (0..4); in a padding hole */
     uint16_t vdp1_erase_ewlr, vdp1_erase_ewrr;   /* EWLR/EWRR; the fill word is read from EWDR when the erase runs */
     uint8_t vdp_vblank_seen;         /* a VBlank-in edge happened since the last framebuffer exchange */
     /* VDP1 command-list walk (Saturnus DrawingActive/CycleCounter/CurCommandAddr).  Each command costs
@@ -340,6 +350,7 @@ typedef struct {
      * raises the Draw End interrupt when it reaches an END command. */
     uint8_t vdp1_drawing;      /* the command list is being walked */
     uint8_t vdp1_gpu;          /* the video device rasterised the list itself: walk for timing only */
+    uint8_t scu_timer0_line;   /* Timer 0 matched on this line (T1MD sync mode); in a padding hole */
     int32_t vdp1_credit;       /* master cycles the walk may still spend (Saturnus CycleCounter) */
     uint32_t vdp1_since, vdp1_wait;   /* VDP1 event: cycles since the last walk, cycles from it to the next one */
     uint32_t vdp1_cur;         /* current command address, in bytes */
@@ -367,6 +378,7 @@ typedef struct {
     uint8_t intback_latch3d, intback_latch_axes[4];
     uint8_t backup[0x10000], onchip[0x200];
     uint8_t bios_default_vectors[SATURN_BIOS_VECTOR_BYTES];
+    uint8_t system_reset_pending;   /* SYSRES reached its completion time; in a padding hole */
     struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) on the shared 68000 runtime; see saturn_m68k.c */
         uint32_t d[8], a[8], pc, usp;
         uint16_t sr;
@@ -477,13 +489,7 @@ typedef struct {
     SaturnHle *hle;
     SaturnSh2 *sh;   /* the SH-2 that executes: &state.sh2[0] (master) or &state.sh2[1] (slave); state.in_slave says which.
                       Not part of a copy of the machine: saturn_select() again after one, as after a state load. */
-    uint8_t system_reset_pending;   /* SYSRES reached its completion time; reset at the end of the current device tick */
     SaturnSmpcPort smpc_port[2], smpc_port_latch[2];   /* host attachments and their INTBACK sample (ST-169 3.3) */
-    /* SCU timers and SCSP request edge (ST-097 2.2, ST-210 30/31): outside the frozen state layout. */
-    uint8_t vdp1_erase_tvm;   /* TVMR TVM latched for the automatic erase (0..4; boolean vdp1_erase_rot8 kept in state) */
-    uint16_t scu_timer0_count, scu_timer1_value;
-    uint32_t scu_timer1_cycles;
-    uint8_t scu_timer0_line, sound_req;
 
     void (*observe)(void *user, SaturnAccess access, uint32_t addr, uint8_t value);
     // Optional whole-access probe (one call per CPU/DMA bus access, with the value read or written, the pc and the CPU): hardware tracing.

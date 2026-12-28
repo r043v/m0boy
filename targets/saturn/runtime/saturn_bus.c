@@ -151,12 +151,12 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     }
     s->cart_ram_enabled = cart_ram_enabled;
     s->hle = hle;
-    s->system_reset_pending = 0;
+    s->state.system_reset_pending = 0;
     s->smpc_port[0] = smpc_port0; s->smpc_port[1] = smpc_port1;
     memset(s->smpc_port_latch, 0, sizeof s->smpc_port_latch);
-    s->vdp1_erase_tvm = 0;
-    s->scu_timer0_count = 0; s->scu_timer1_value = 0; s->scu_timer1_cycles = 0;
-    s->scu_timer0_line = 0; s->sound_req = 0;
+    s->state.vdp1_erase_tvm = 0;
+    s->state.scu_timer0_count = 0; s->state.scu_timer1_value = 0; s->state.scu_timer1_cycles = 0;
+    s->state.scu_timer0_line = 0; s->state.sound_req = 0;
     s->bios = bios; s->bios_size = bios_size;
     s->disc_toc = disc_toc;
     s->disc = disc; s->disc_size = disc_size; s->disc_sector = disc_sector; s->disc_header = disc_header;
@@ -581,12 +581,14 @@ void saturn_state_dump(const Saturn *s, SaturnStateDump *out)
         memcpy(&out->cache[cpu], &sh->cache, sizeof out->cache[cpu]);
     }
     out->slave_on = st->slave_on; out->slave_wait = st->slave_wait; out->in_slave = st->in_slave; out->master_ici = st->master_ici;
+    out->scu_timer1_cycles = st->scu_timer1_cycles;
     out->cycles = st->cycles; out->slave_cycles = st->slave_cycles; out->bus_until = st->bus_until;
     out->memory_hash = st->memory_hash; out->frame = st->frame;
     out->ev_n = st->ev_n; out->ev_lost = st->ev_lost;
     memcpy(out->ev, st->ev, sizeof out->ev);
     out->video_phase = st->video_phase;
     out->scu_isource = st->scu_isource;
+    out->sound_req = st->sound_req;
     out->dma_unsupported = st->dma_unsupported;
     out->divide_until[0] = st->divide_until[0]; out->divide_until[1] = st->divide_until[1];
     memcpy(&out->scsp_dsp, &st->scsp_dsp, sizeof out->scsp_dsp);
@@ -635,9 +637,12 @@ void saturn_state_dump(const Saturn *s, SaturnStateDump *out)
     }
     memcpy(out->smem, st->smem, sizeof out->smem); memcpy(out->smpc_rtc, st->smpc_rtc, sizeof out->smpc_rtc);
     out->smpc_time_set = st->smpc_time_set; out->smpc_rtc_next = st->smpc_rtc_next;
+    out->scu_timer0_count = st->scu_timer0_count; out->scu_timer1_value = st->scu_timer1_value;
     out->vdp1_manual_pending = st->vdp1_manual_pending; out->vdp1_erase_pending = st->vdp1_erase_pending; out->vdp1_erase_rot8 = st->vdp1_erase_rot8;
+    out->vdp1_erase_tvm = st->vdp1_erase_tvm;
     out->vdp1_erase_ewlr = st->vdp1_erase_ewlr; out->vdp1_erase_ewrr = st->vdp1_erase_ewrr; out->vdp_vblank_seen = st->vdp_vblank_seen;
-    out->vdp1_drawing = st->vdp1_drawing; out->vdp1_gpu = st->vdp1_gpu; out->vdp1_credit = st->vdp1_credit;
+    out->vdp1_drawing = st->vdp1_drawing; out->vdp1_gpu = st->vdp1_gpu; out->scu_timer0_line = st->scu_timer0_line;
+    out->vdp1_credit = st->vdp1_credit;
     out->vdp1_since = st->vdp1_since; out->vdp1_wait = st->vdp1_wait; out->vdp1_cur = st->vdp1_cur; out->vdp1_ret = st->vdp1_ret;
     out->vdp1_sys_x = st->vdp1_sys_x; out->vdp1_sys_y = st->vdp1_sys_y;
     out->vdp1_usr_x0 = st->vdp1_usr_x0; out->vdp1_usr_y0 = st->vdp1_usr_y0; out->vdp1_usr_x1 = st->vdp1_usr_x1; out->vdp1_usr_y1 = st->vdp1_usr_y1;
@@ -657,6 +662,7 @@ void saturn_state_dump(const Saturn *s, SaturnStateDump *out)
     out->intback_latch3d = st->intback_latch3d; memcpy(out->intback_latch_axes, st->intback_latch_axes, sizeof out->intback_latch_axes);
     memcpy(out->backup, st->backup, sizeof out->backup);
     memcpy(out->bios_default_vectors, st->bios_default_vectors, sizeof out->bios_default_vectors);
+    out->system_reset_pending = st->system_reset_pending;
     memcpy(&out->snd.d, &st->snd.d, sizeof out->snd.d); memcpy(&out->snd.a, &st->snd.a, sizeof out->snd.a);
     out->snd.pc = st->snd.pc; out->snd.usp = st->snd.usp; out->snd.sr = st->snd.sr; out->snd.on = st->snd.on; out->snd.stopped = st->snd.stopped;
     out->snd.budget = st->snd.budget; out->snd.sample_acc = st->snd.sample_acc;

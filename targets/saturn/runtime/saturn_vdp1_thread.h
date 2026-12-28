@@ -224,7 +224,7 @@ void saturn_vdp1_erase(Saturn *s, unsigned buffer)
     const unsigned fill = (unsigned)st->vdp1_regs[6] << 8 | st->vdp1_regs[7];   /* EWDR */
     uint8_t *fb = s->state.framebuffer[buffer];
     // A buffer of double interlace drawing stays on the CPU's side (saturn_vdp1_walk()): no round trip for its erase.
-    const unsigned tvm = s->vdp1_erase_tvm ? s->vdp1_erase_tvm : (st->vdp1_erase_rot8 ? 3u : 0u);
+    const unsigned tvm = st->vdp1_erase_tvm ? st->vdp1_erase_tvm : (st->vdp1_erase_rot8 ? 3u : 0u);
     if (!v1w.on || s != v1w.owner || (v1w.device && s->vdp1_field[buffer] & 8u && v1w.stored[buffer])) { v1_erase(fb, tvm, st->vdp1_erase_ewlr, st->vdp1_erase_ewrr, fill); return; }
     v1w_target(s, buffer);
     V1Erase *item = (V1Erase *)v1w_item(V1W_ERASE, (sizeof *item + 15) & ~15u);

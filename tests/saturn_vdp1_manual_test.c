@@ -179,7 +179,7 @@ static void tvmr(void)
        coordinates use 16-dot units for 8bpp and 8-dot units for 16bpp, and an empty window fills 1 dot
        (8 in rotation or HDTV). */
     memset(machine.state.framebuffer, 0, sizeof machine.state.framebuffer);
-    machine.state.vdp1_erase_rot8 = 1; machine.vdp1_erase_tvm = 3;
+    machine.state.vdp1_erase_rot8 = 1; machine.state.vdp1_erase_tvm = 3;
     machine.state.vdp1_erase_ewlr = (0u << 9) | 300u;
     machine.state.vdp1_erase_ewrr = (32u << 9) | 500u;
     machine.state.vdp1_regs[6] = 0x12; machine.state.vdp1_regs[7] = 0xab;
@@ -190,7 +190,7 @@ static void tvmr(void)
         bad++;
     }
     memset(machine.state.framebuffer, 0, sizeof machine.state.framebuffer);
-    machine.state.vdp1_erase_rot8 = 0; machine.vdp1_erase_tvm = 4;   /* HDTV, 16bpp */
+    machine.state.vdp1_erase_rot8 = 0; machine.state.vdp1_erase_tvm = 4;   /* HDTV, 16bpp */
     machine.state.vdp1_erase_ewlr = (10u << 9) | 20u;    /* X1 = 80 */
     machine.state.vdp1_erase_ewrr = (5u << 9) | 20u;     /* X3 < X1: 8 dots in HDTV */
     machine.state.vdp1_regs[6] = 0x55; machine.state.vdp1_regs[7] = 0xaa;
