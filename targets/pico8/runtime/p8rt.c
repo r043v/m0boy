@@ -651,40 +651,51 @@ static Val raw_get_str(const Tab *t, const Str *k) {
     }
 }
 
-/* A function-valued __index: called above the running frame, where the
- * collector sees it and its arguments; one result is kept.  It must not yield. */
-static Val index_call(Val fn, Val table, Val k) {
+/* A function-valued metamethod: called above the running frame, where the
+ * collector sees it and its arguments; the first result is kept.  It must not
+ * yield. */
+static Val meta_call(Val fn, const Val *args, int nargs) {
     Val *const f = p8_top;
-    if (f + 3 > STACK_END) p8_error("stack overflow", "");
-    f[0] = fn; f[1] = table; f[2] = k;
-    p8_top = f + 3;
-    const Val result = p8_call(f, 2) ? f[0] : V_NIL;
+    if (f + 1 + nargs > STACK_END) p8_error("stack overflow", "");
+    f[0] = fn;
+    for (int i = 0; i < nargs; ++i) f[1 + i] = args[i];
+    p8_top = f + 1 + nargs;
+    const Val result = p8_call(f, nargs) ? f[0] : V_NIL;
     p8_top = f;
     return result;
 }
 
-/* Read __index directly from the metatable, never through its own fallback.
- * Match femto8's MAXTAGLOOP without consuming the C stack. */
-static const char *table_get(Val *out, Val tv, Val k) {
+static Val raw_get(const Tab *t, Val k) {
     int32_t i = 0;
-    const int integer = int_key(k, &i);
+    if (int_key(k, &i)) return p8_tab_geti(t, i);
+    if (k.t == P8_STR) return raw_get_str(t, k.u.s);
+    if (k.t == P8_NIL) return V_NIL;
+    const Node *n = hash_find(t, k);
+    return n ? node_val(n) : V_NIL;
+}
+
+/* Read a field of the metatable directly, never through its own fallback. */
+static Val meta_field(const Tab *meta, const char *name) {
+    const size_t len = strlen(name);
+    const Str key = {name, p8_str_hash(name, len), (uint32_t)len};
+    return raw_get_str(meta, &key);
+}
+
+/* Both walks match femto8's MAXTAGLOOP without consuming the C stack. */
+static const char *table_get(Val *out, Val tv, Val k) {
     for (int depth = 0; depth < 100; ++depth) {
         if (tv.t != P8_TAB) p8_error("attempt to index a", p8_typename(tv));
-        const Tab *t = tv.u.t;
-        Val value = V_NIL;
-        if (integer) value = p8_tab_geti(t, i);
-        else if (k.t == P8_STR) value = raw_get_str(t, k.u.s);
-        else if (k.t != P8_NIL) {
-            Node *n = hash_find(t, k);
-            if (n) value = node_val(n);
-        }
+        const Val value = raw_get(tv.u.t, k);
         if (value.t != P8_NIL) { *out = value; return NULL; }
-        const Tab *meta = p8_tab_meta(t);
+        const Tab *meta = p8_tab_meta(tv.u.t);
         if (!meta) { *out = V_NIL; return NULL; }
-        const Str index_key = {"__index", p8_str_hash("__index", 7), 7};
-        const Val next = raw_get_str(meta, &index_key);
+        const Val next = meta_field(meta, "__index");
         if (next.t == P8_NIL) { *out = V_NIL; return NULL; }
-        if (next.t == P8_FUN || next.t == P8_CFN) { *out = index_call(next, tv, k); return NULL; }
+        if (next.t == P8_FUN || next.t == P8_CFN) {
+            const Val args[] = {tv, k};
+            *out = meta_call(next, args, 2);
+            return NULL;
+        }
         tv = next;
     }
     return "loop in gettable";
@@ -698,13 +709,38 @@ Val p8_get(Val tv, Val k) {
 }
 Val p8_get_str(Val tv, const Str *k) { return p8_get(tv, V_STR(k)); }
 
-void p8_set(Val tv, Val k, Val v) {
-    if (tv.t != P8_TAB) p8_error("attempt to index a", p8_typename(tv));
+static void raw_set(Val tv, Val k, Val v) {
     Tab *t = tv.u.t;
     int32_t i;
     if (int_key(k, &i)) { set_int(t, tv, i, v); return; }
     if (k.t == P8_NIL) p8_error("table index is nil", "");
     hash_set(t, tv, k, v);
+}
+
+/* __newindex only sees keys the table does not hold.  A table without a
+ * metatable takes the raw path at the cost of one header read. */
+static const char *table_set(Val tv, Val k, Val v) {
+    for (int depth = 0; depth < 100; ++depth) {
+        if (tv.t != P8_TAB) p8_error("attempt to index a", p8_typename(tv));
+        const Tab *meta = p8_tab_meta(tv.u.t);
+        if (meta && raw_get(tv.u.t, k).t == P8_NIL) {
+            const Val next = meta_field(meta, "__newindex");
+            if (next.t == P8_FUN || next.t == P8_CFN) {
+                const Val args[] = {tv, k, v};
+                meta_call(next, args, 3);
+                return NULL;
+            }
+            if (next.t != P8_NIL) { tv = next; continue; }
+        }
+        raw_set(tv, k, v);
+        return NULL;
+    }
+    return "loop in settable";
+}
+
+void p8_set(Val tv, Val k, Val v) {
+    const char *error = table_set(tv, k, v);
+    if (error) p8_error(error, "");
 }
 
 int p8_tab_next(const Tab *t, Val k, Val *key, Val *val) {
@@ -949,6 +985,7 @@ const Val p8_k_false = { { .b = 0 }, P8_BOOL };
 const char *p8_get_p(Val *d, const Val *t, const Val *k) { return table_get(d, *t, *k); }
 const char *p8_gets_p(Val *d, const Val *t, const Str *k) { return table_get(d, *t, V_STR(k)); }
 void p8_set_p(const Val *t, const Val *k, const Val *v) { p8_set(*t, *k, *v); }
+const char *p8_tryset_p(const Val *t, const Val *k, const Val *v) { return table_set(*t, *k, *v); }
 void p8_arith_p(int op, Val *d, const Val *a, const Val *b) { *d = p8_arith(op, *a, *b); }
 void p8_unm_p(Val *d, const Val *v) { *d = p8_unm(*v); }
 void p8_len_p(Val *d, const Val *v) { *d = p8_len(*v); }

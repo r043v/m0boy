@@ -185,7 +185,7 @@ static void emit_sites(void) {
 
 static int resumable;
 
-/* A failed read unwinds like error(), with no resume point of its own. */
+/* A failed access unwinds like error(), with no resume point of its own. */
 static void emit_get(const Proto *p, int dst, int src, int key, int upvalue) {
     int literal = rk_is_str(p, key);
     E("{ const char *err_ = %s(&R[%d], ", literal ? "p8_gets_p" : "p8_get_p", dst);
@@ -193,7 +193,19 @@ static void emit_get(const Proto *p, int dst, int src, int key, int upvalue) {
     else E("&R[%d], ", src);
     if (literal) emit_str_key(p, key);
     else emit_rk(p, key);
-    E("); if (err_) { P8_LEAVE(); return p8_fail_read(err_); } }\n");
+    E("); if (err_) { P8_LEAVE(); return p8_fail_access(err_); } }\n");
+}
+
+/* Only a coroutine can survive a failed write: other cartridges keep the
+ * plain call. */
+static void emit_set(const Proto *p, int dst, int key, int val, int upvalue) {
+    if (resumable) E("{ const char *err_ = p8_tryset_p(");
+    else E("p8_set_p(");
+    if (upvalue) E("cl->up[%d]->v, ", up_index(p, dst));
+    else E("&R[%d], ", dst);
+    emit_rk(p, key); E(", "); emit_rk(p, val);
+    if (resumable) E("); if (err_) { P8_LEAVE(); return p8_fail_access(err_); } }\n");
+    else E(");\n");
 }
 
 static void emit_suspend(int pc) {
@@ -272,11 +284,11 @@ static void emit_proto(const Proto *p, int id, int first_site) {
         case OP_SETTABUP: {
             const int g = global_of(p, a, b, 1);
             if (g >= 0) { E("G%d = *", g); emit_rk(p, c); E(";\n"); }
-            else { E("p8_set_p(cl->up[%d]->v, ", up_index(p, a)); emit_rk(p, b); E(", "); emit_rk(p, c); E(");\n"); }
+            else emit_set(p, a, b, c, 1);
             break;
         }
         case OP_SETUPVAL: E("*cl->up[%d]->v = R[%d];\n", up_index(p, b), a); break;
-        case OP_SETTABLE: E("p8_set_p(&R[%d], ", a); emit_rk(p, b); E(", "); emit_rk(p, c); E(");\n"); break;
+        case OP_SETTABLE: emit_set(p, a, b, c, 0); break;
         case OP_NEWTABLE: E("p8_newtab_p(&R[%d], %d, %d);\n", a, luaO_fb2int(b), luaO_fb2int(c)); break;
         case OP_SELF:
             E("R[%d] = R[%d]; ", a + 1, b);

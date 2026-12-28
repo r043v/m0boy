@@ -116,8 +116,12 @@ la fixture synthétique a été générée, compilée et lancée sans fenêtre d
   de repli indiquées par `__index` (100 consultations au maximum). La valeur
   `false` reste prioritaire. Une fonction `__index`
   reçoit la table et la clé, et son premier résultat est retenu (elle ne doit pas
-  suspendre de coroutine). Les autres métaméthodes
-  et la protection par `__metatable` restent à traiter.
+  suspendre de coroutine). Une écriture sur une clé
+  absente suit `__newindex` : une fonction reçoit la table, la clé et la
+  valeur, une table reçoit l’écriture à la place (100 consultations au
+  maximum, puis `loop in settable`). Une clé présente est écrite directement.
+  Les autres métaméthodes et la protection par `__metatable` restent à
+  traiter.
 - **Non pris en charge** (la cartouche est compilée, l'appel arrête le jeu) :
   `peek`/`poke`/`memcpy`/`memset`/`reload`/`cstore`, `mset`/`sset`/`fset` (les
   données de la cartouche sont en flash), `fillp`, `tline`, `rrect`,
@@ -268,7 +272,7 @@ suspendu. À la reprise, le fil retrouve cette valeur. La fermeture conserve
 l’accès à la variable après la fin du fil.
 Dans une coroutine, `error(message, 0)` termine le fil
 et `coresume` renvoie `false` et le message sans préfixe de localisation.
-Après régénération, un cycle de lecture par `__index` dans une coroutine
-fait aussi échouer `coresume` avec `false` et `loop in gettable`, sans préfixe
-de localisation. Hors coroutine, cette erreur reste fatale. Les autres niveaux,
+Après régénération, un cycle par `__index` ou `__newindex` dans une
+coroutine fait aussi échouer `coresume` avec `false` et `loop in gettable` ou
+`loop in settable`, sans préfixe de localisation. Hors coroutine, cette erreur reste fatale. Les autres niveaux,
 le niveau implicite et les autres erreurs du moteur restent fatals.

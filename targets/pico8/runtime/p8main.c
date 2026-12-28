@@ -63,7 +63,7 @@ int n_yield(Val *base, int nargs, Clo *cl) {
     return 0;
 }
 
-int p8_fail_read(const char *message) {
+int p8_fail_access(const char *message) {
     if (!running) p8_error(message, "");
     running->failure = V_STR(p8_str_new(message, strlen(message)));
     running->failed = 1;

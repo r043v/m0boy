@@ -211,11 +211,13 @@ fix32_t p8_tonumber_slow(Val v, int *ok);
  * values passed or returned by value (the compiler gives each of those a stack
  * slot of its own in the large generated functions, and the stack is small). */
 extern const Val p8_k_nil, p8_k_true, p8_k_false;
-int p8_fail_read(const char *message);
-/* Generated reads return NULL on success or a static error message. */
+int p8_fail_access(const char *message);
+/* Generated reads, and the writes of a cartridge that resumes, return NULL on
+ * success or a static error message. */
 const char *p8_get_p(Val *d, const Val *t, const Val *k);
 const char *p8_gets_p(Val *d, const Val *t, const Str *k);
 void p8_set_p(const Val *t, const Val *k, const Val *v);
+const char *p8_tryset_p(const Val *t, const Val *k, const Val *v);
 void p8_arith_p(int op, Val *d, const Val *a, const Val *b);
 void p8_unm_p(Val *d, const Val *v);
 void p8_len_p(Val *d, const Val *v);
