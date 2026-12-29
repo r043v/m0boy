@@ -133,7 +133,7 @@ static void hle_menu_launch(NgMachine *m)
     ng_bios_hle_set_a5(m, 0x10f300);   /* the hand-off code addresses BIOS RAM through a5 */
     h->menu_active = 0;
     s->wram[0xFD81] = 2;
-    /* handoff_11286 clears $FDB6..$FDBD and publishes D0 at $C112B2. */
+    /* The hand-off clears $FDB6..$FDBD and publishes D0 at $C112B2. */
     s->wram[0xFDAF] = 1;
     s->wram[0xFDB0] = 0; s->wram[0xFDB1] = 0;
     s->wram[0xFDB2] = 0; s->wram[0xFDB3] = 0;
@@ -362,40 +362,6 @@ static const Hook *hook_at(uint32_t pc)
     return NULL;
 }
 
-/* $C11286..$C112D1: the real launch hand-off the BIOS runs after the
- * dispatch/menu code has chosen the game: it charges the IRQ ack, waits for
- * the next VBlank, publishes the soft-DIP/handshake bytes and selects the
- * cartridge vector table ($3A0013) before `jmp $122`.  Without it the
- * synthetic image falls through zero bytes into $C112D2 (the menu-return
- * routine), which clears the cartridge-vector bit and leaves the next VBlank
- * vectoring into the BIOS. */
-static const uint8_t handoff_11286[] = {
-    0x42, 0xad, 0x0a, 0xb6, 0x42, 0xad, 0x0a, 0xba, 0x33, 0xfc, 0x00, 0x07,
-    0x00, 0x3c, 0x00, 0x0c, 0x46, 0xfc, 0x20, 0x00, 0x13, 0xfc, 0x00, 0x03,
-    0x00, 0x32, 0x00, 0x00, 0x4e, 0xba, 0x74, 0x68, 0x46, 0xfc, 0x27, 0x00,
-    0x33, 0xfc, 0x40, 0x00, 0x00, 0x3c, 0x00, 0x06, 0x1b, 0x40, 0x0a, 0xae,
-    0x00, 0x01, 0x00, 0x80, 0x1b, 0x41, 0x0a, 0x80, 0x42, 0x2d, 0x0b, 0xbf,
-    0x13, 0xc0, 0x00, 0x3a, 0x00, 0x13, 0x13, 0xc0, 0x00, 0x3a, 0x00, 0x0d,
-    0x4e, 0xf8, 0x01, 0x22,
-};
-
-/* $C111EA..$C11285: menu-state handler jumped to by the third entry of the
- * sub-dispatch table; it builds the return message and relaunches the cart. */
-static const uint8_t menu_111ea[] = {
-    0x4a, 0x79, 0x00, 0xd0, 0x00, 0x60, 0x67, 0x00, 0x00, 0x6e, 0x13, 0xfc,
-    0x00, 0xff, 0x00, 0x10, 0xfe, 0xe1, 0x13, 0xc0, 0x00, 0x3a, 0x00, 0x03,
-    0x3b, 0x7c, 0x01, 0x2c, 0x09, 0xd8, 0x23, 0xfc, 0x0e, 0xee, 0x00, 0x00,
-    0x00, 0x40, 0x00, 0x02, 0x1b, 0x7c, 0x00, 0x01, 0x0a, 0xc2, 0x41, 0xed,
-    0x0c, 0x00, 0x20, 0xfc, 0x00, 0xc1, 0x11, 0xdc, 0x42, 0x98, 0x30, 0xfc,
-    0x00, 0x05, 0x30, 0xfc, 0x00, 0x9f, 0x30, 0xfc, 0x01, 0x08, 0x10, 0x39,
-    0x00, 0xd0, 0x01, 0x08, 0x06, 0x00, 0x00, 0x31, 0x10, 0xc0, 0x10, 0xfc,
-    0x00, 0xff, 0x42, 0x58, 0x2b, 0x48, 0x0a, 0xbe, 0x42, 0x2d, 0x0a, 0xc2,
-    0x46, 0xfc, 0x20, 0x00, 0x4e, 0xba, 0x74, 0xbc, 0x08, 0x2d, 0x00, 0x01,
-    0x0b, 0xdd, 0x66, 0x06, 0x53, 0x6d, 0x09, 0xd8, 0x66, 0xee, 0x1b, 0x7c,
-    0x00, 0x0a, 0x0b, 0xe1, 0x1b, 0x7c, 0x00, 0x01, 0x0a, 0xaf, 0x12, 0x3c,
-    0x00, 0x02, 0x10, 0x01, 0x4a, 0x39, 0x00, 0xd0, 0x00, 0x43, 0x66, 0x0c,
-    0x4a, 0x79, 0x00, 0xd0, 0x00, 0x34, 0x67, 0x04, 0x10, 0x3c, 0x00, 0x03,
-};
 /* Build two MESS_OUT lists for the synthetic BIOS. The logo uses three
  * rows of FIX tiles and two groups of 18 sprites driven by work RAM. */
 static void menu_word(uint8_t **out, unsigned word)
@@ -667,12 +633,6 @@ static void synth_rom(NgRom *rom)
         {0x00, 0xc0, 0x06, 0x00}, {0x00, 0xc0, 0x06, 0x00},
     };
     for (unsigned i = 0; i < 8; ++i) memcpy(bytes + 0x60 + i * 4, irqv[i], 4);
-    /* the reimplemented SYSTEM_RETURN and its VBlank wait, at the BIOS
-     * addresses the game/BIOS call */
-    memcpy(bytes + 0x11286, handoff_11286, sizeof handoff_11286);
-    /* system services of the launch, at their real addresses so every
-     * pc-relative branch/jump lands like the BIOS */
-    memcpy(bytes + 0x111ea, menu_111ea, sizeof menu_111ea);
     memcpy(bytes + 0x17e66, launch_jmp, sizeof launch_jmp);
     build_menu_messages(bytes);
     memcpy(bytes + 0x116ae, credit_apply, sizeof credit_apply);
@@ -4776,7 +4736,7 @@ static int bios_relaunch(NgMachine *m, uint32_t pc)
 static int bios_launch_return(NgMachine *m, uint32_t pc)
 {
     static const uint32_t handlers[] = {0xc11174, 0xc111a0, 0xc111ea};
-    if ((pc < 0xc11142 || pc >= 0xc111dc) && (pc < 0xc17e26 || pc >= 0xc17e66)) return 0;
+    if ((pc < 0xc11142 || pc >= 0xc112d2) && (pc < 0xc17e26 || pc >= 0xc17e66)) return 0;
     uint32_t d[8], a[8], next;
     unsigned cycles = 0, instructions = 0;
     uint16_t sr = ng_bios_hle_sr(m);
@@ -4866,6 +4826,203 @@ static int bios_launch_return(NgMachine *m, uint32_t pc)
         m68k_logic_sr(&sr, 2, 2);
         O(0x3B7C); next = 0xc111d8; break;
     case 0xc111d8: BR(10); next = 0xc11142; break;
+
+    /* Menu message, timed VBlank loop and cartridge hand-off. */
+    case 0xc111ea:
+        m68k_logic_sr(&sr, hle_bus_read(m, 0xd00060, 2), 2);
+        O(0x4A79); next = 0xc111f0; break;
+    case 0xc111f0:
+        if (m68k_cc_sr(sr, 7)) { BR(10); next = 0xc11260; }
+        else { BR(12); next = 0xc111f4; }
+        break;
+    case 0xc111f4:
+        hle_bus_write(m, 0x10fee1, 1, 0xff);
+        m68k_logic_sr(&sr, 0xff, 1);
+        O(0x13FC); next = 0xc111fc; break;
+    case 0xc111fc:
+        hle_bus_write(m, 0x3a0003, 1, d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x13C0); next = 0xc11202; break;
+    case 0xc11202:
+        hle_bus_write(m, a[5] + 0x9d8, 2, 0x12c);
+        m68k_logic_sr(&sr, 0x12c, 2);
+        O(0x3B7C); next = 0xc11208; break;
+    case 0xc11208:
+        hle_bus_write(m, 0x400002, 4, 0xeee0000);
+        m68k_logic_sr(&sr, 0xeee0000, 4);
+        O(0x23FC); next = 0xc11212; break;
+    case 0xc11212:
+        hle_bus_write(m, a[5] + 0xac2, 1, 0x1);
+        m68k_logic_sr(&sr, 0x1, 1);
+        O(0x1B7C); next = 0xc11218; break;
+    case 0xc11218:
+        a[0] = a[5] + 0xc00;
+        O(0x41ED); next = 0xc1121c; break;
+    case 0xc1121c:
+        hle_bus_write(m, a[0], 4, 0xc111dc);
+        a[0] += 4;
+        m68k_logic_sr(&sr, 0xc111dc, 4);
+        O(0x20FC); next = 0xc11222; break;
+    case 0xc11222:
+        hle_bus_write(m, a[0], 4, 0);
+        a[0] += 4;
+        m68k_logic_sr(&sr, 0, 4);
+        O(0x4298); next = 0xc11224; break;
+    case 0xc11224:
+        hle_bus_write(m, a[0], 2, 0x5);
+        a[0] += 2;
+        m68k_logic_sr(&sr, 0x5, 2);
+        O(0x30FC); next = 0xc11228; break;
+    case 0xc11228:
+        hle_bus_write(m, a[0], 2, 0x9f);
+        a[0] += 2;
+        m68k_logic_sr(&sr, 0x9f, 2);
+        O(0x30FC); next = 0xc1122c; break;
+    case 0xc1122c:
+        hle_bus_write(m, a[0], 2, 0x108);
+        a[0] += 2;
+        m68k_logic_sr(&sr, 0x108, 2);
+        O(0x30FC); next = 0xc11230; break;
+    case 0xc11230:
+        d[0] = (d[0] & 0xffffff00u) | hle_bus_read(m, 0xd00108, 1);
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x1039); next = 0xc11236; break;
+    case 0xc11236:
+        d[0] = (d[0] & 0xffffff00u) | m68k_add_sr(&sr, d[0], 0x31, 1);
+        O(0x0600); next = 0xc1123a; break;
+    case 0xc1123a:
+        hle_bus_write(m, a[0], 1, d[0]);
+        a[0] += 1;
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x10C0); next = 0xc1123c; break;
+    case 0xc1123c:
+        hle_bus_write(m, a[0], 1, 0xff);
+        a[0] += 1;
+        m68k_logic_sr(&sr, 0xff, 1);
+        O(0x10FC); next = 0xc11240; break;
+    case 0xc11240:
+        hle_bus_write(m, a[0], 2, 0);
+        a[0] += 2;
+        m68k_logic_sr(&sr, 0, 2);
+        O(0x4258); next = 0xc11242; break;
+    case 0xc11242:
+        hle_bus_write(m, a[5] + 0xabe, 4, a[0]);
+        m68k_logic_sr(&sr, a[0], 4);
+        O(0x2B48); next = 0xc11246; break;
+    case 0xc11246:
+        hle_bus_write(m, a[5] + 0xac2, 1, 0);
+        m68k_logic_sr(&sr, 0, 1);
+        O(0x422D); next = 0xc1124a; break;
+    case 0xc1124a:
+        sr = 0x2000;
+        O(0x46FC); next = 0xc1124e; break;
+    case 0xc1124e:
+        bios_jsr(ng_state(m), a, pc);
+        O(0x4EBA); next = 0xc1870c; break;
+    case 0xc11252:
+        sr = (sr & ~4u) | ((hle_bus_read(m, a[5] + 0xbdd, 1) & 2) ? 0 : 4);
+        O(0x082D); next = 0xc11258; break;
+    case 0xc11258:
+        if (m68k_cc_sr(sr, 6)) { BR(10); next = 0xc11260; }
+        else { BR(8); next = 0xc1125a; }
+        break;
+    case 0xc1125a:
+        hle_bus_write(m, a[5] + 0x9d8, 2,
+                      m68k_sub_sr(&sr, hle_bus_read(m, a[5] + 0x9d8, 2), 1, 2));
+        O(0x536D); next = 0xc1125e; break;
+    case 0xc1125e:
+        if (m68k_cc_sr(sr, 6)) { BR(10); next = 0xc1124e; }
+        else { BR(8); next = 0xc11260; }
+        break;
+    case 0xc11260:
+        hle_bus_write(m, a[5] + 0xbe1, 1, 0xa);
+        m68k_logic_sr(&sr, 0xa, 1);
+        O(0x1B7C); next = 0xc11266; break;
+    case 0xc11266:
+        hle_bus_write(m, a[5] + 0xaaf, 1, 0x1);
+        m68k_logic_sr(&sr, 0x1, 1);
+        O(0x1B7C); next = 0xc1126c; break;
+    case 0xc1126c:
+        d[1] = (d[1] & 0xffffff00u) | 0x2;
+        m68k_logic_sr(&sr, d[1], 1);
+        O(0x123C); next = 0xc11270; break;
+    case 0xc11270:
+        d[0] = (d[0] & 0xffffff00u) | (d[1] & 0xff);
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x1001); next = 0xc11272; break;
+    case 0xc11272:
+        m68k_logic_sr(&sr, hle_bus_read(m, 0xd00043, 1), 1);
+        O(0x4A39); next = 0xc11278; break;
+    case 0xc11278:
+        if (m68k_cc_sr(sr, 6)) { BR(10); next = 0xc11286; }
+        else { BR(8); next = 0xc1127a; }
+        break;
+    case 0xc1127a:
+        m68k_logic_sr(&sr, hle_bus_read(m, 0xd00034, 2), 2);
+        O(0x4A79); next = 0xc11280; break;
+    case 0xc11280:
+        if (m68k_cc_sr(sr, 7)) { BR(10); next = 0xc11286; }
+        else { BR(8); next = 0xc11282; }
+        break;
+    case 0xc11282:
+        d[0] = (d[0] & 0xffffff00u) | 0x3;
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x103C); next = 0xc11286; break;
+    case 0xc11286:
+        hle_bus_write(m, a[5] + 0xab6, 4, 0);
+        m68k_logic_sr(&sr, 0, 4);
+        O(0x42AD); next = 0xc1128a; break;
+    case 0xc1128a:
+        hle_bus_write(m, a[5] + 0xaba, 4, 0);
+        m68k_logic_sr(&sr, 0, 4);
+        O(0x42AD); next = 0xc1128e; break;
+    case 0xc1128e:
+        video_port_write(m, 0x3c000c, 0x7);
+        m68k_logic_sr(&sr, 0x7, 2);
+        O(0x33FC); next = 0xc11296; break;
+    case 0xc11296:
+        sr = 0x2000;
+        O(0x46FC); next = 0xc1129a; break;
+    case 0xc1129a:
+        hle_bus_write(m, 0x320000, 1, 0x3);
+        m68k_logic_sr(&sr, 0x3, 1);
+        O(0x13FC); next = 0xc112a2; break;
+    case 0xc112a2:
+        bios_jsr(ng_state(m), a, pc);
+        O(0x4EBA); next = 0xc1870c; break;
+    case 0xc112a6:
+        sr = 0x2700;
+        O(0x46FC); next = 0xc112aa; break;
+    case 0xc112aa:
+        video_port_write(m, 0x3c0006, 0x4000);
+        m68k_logic_sr(&sr, 0x4000, 2);
+        O(0x33FC); next = 0xc112b2; break;
+    case 0xc112b2:
+        hle_bus_write(m, a[5] + 0xaae, 1, d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x1B40); next = 0xc112b6; break;
+    case 0xc112b6:
+        d[1] |= 0x80;
+        m68k_logic_sr(&sr, d[1], 1);
+        O(0x0001); next = 0xc112ba; break;
+    case 0xc112ba:
+        hle_bus_write(m, a[5] + 0xa80, 1, d[1]);
+        m68k_logic_sr(&sr, d[1], 1);
+        O(0x1B41); next = 0xc112be; break;
+    case 0xc112be:
+        hle_bus_write(m, a[5] + 0xbbf, 1, 0);
+        m68k_logic_sr(&sr, 0, 1);
+        O(0x422D); next = 0xc112c2; break;
+    case 0xc112c2:
+        hle_bus_write(m, 0x3a0013, 1, d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x13C0); next = 0xc112c8; break;
+    case 0xc112c8:
+        hle_bus_write(m, 0x3a000d, 1, d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x13C0); next = 0xc112ce; break;
+    case 0xc112ce:
+        O(0x4EF8); next = 0x122; break;
 
     /* Sound command, VBlank wait, then append the menu transfer list. */
     case 0xc17e26:
