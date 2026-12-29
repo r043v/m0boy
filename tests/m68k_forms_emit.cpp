@@ -1,11 +1,23 @@
 // m68k_forms_emit IMAGE STARTS DIR: the C both ROM machines get for tests/m68k_forms.py's program
 // (DIR/md_forms.c, DIR/ng_forms.c), from the emitter the projects use.
 #include "cpu/m68k/emitter.h"
+#include "ng_wake_image.h"
 #include <cstdio>
 #include <fstream>
 #include <iterator>
 
 int main(int argc, char **argv) {
+    if (argc == 3 && std::string(argv[1]) == "--ng-wake") {
+        std::vector<uint8_t> image(512);
+        ng_wake_image(image.data());
+        m0boy::m68k::EmitStats stats;
+        std::vector<std::string> chunks;
+        const auto index = m0boy::m68k::emit_m68k_banked(image, {0x100, 0x110, 0x118}, 0x80, stats, chunks);
+        std::ofstream out(argv[2]);
+        for (const auto &chunk : chunks) out << chunk << "\n";
+        out << index;
+        return !out;
+    }
     if (argc == 2) {
         std::vector<uint8_t> image(512);
         image[0x100] = 0x60; image[0x101] = 0xfe;

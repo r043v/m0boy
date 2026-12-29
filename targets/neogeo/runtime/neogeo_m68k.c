@@ -1,4 +1,5 @@
 /* The Neo Geo's 68000: the shared interpreter on the board's bus, and the run loop. */
+#include <stdlib.h>
 #include "neogeo_native.h"
 #include "neogeo.h"
 #if __has_include("m68k_interp.h")
@@ -23,7 +24,23 @@ static int run_native(NgMain *n)
         if (!ng68k_native(m)) break;
         ran = 1;
         if (m->branch_at) {
-            if (m->wait_ram) m68k_wait_branch(m, m->branch_at);
+            /* A completed BRA.S -2 in fixed P ROM cannot change banks or
+             * issue sound commands. main_execute bounds this slice at the
+             * first event (including raster reload). Keep whole instructions
+             * and the start clock of the last one, just like M68K_FLUSH. */
+            if (m->branch_at == m->pc && m->pc >= 0x80 && m->pc < 0x100000 &&
+                m->last_opcode == 0x60fe && !m->fault && !m->stopped) {
+                static int counted = -1;
+                if (counted < 0) counted = getenv("NG_M68K_COUNTED") != NULL;
+                if (!counted && m->frame_cycles < m->slice_limit) {
+                    const unsigned period = m68k_cycles(0x60fe);
+                    const unsigned laps = 1u + (m->slice_limit - m->frame_cycles - 1u) / period;
+                    m68k_spend(m, laps * period);
+                    m->insn_cycles = m->cycles - period;
+                    m->instructions += laps;
+                    m->wait_skipped += laps;
+                }
+            } else if (m->wait_ram) m68k_wait_branch(m, m->branch_at);
             m->branch_at = 0;
             if (m->wait.length) break;
         }

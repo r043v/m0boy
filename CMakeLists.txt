@@ -1183,6 +1183,11 @@ if(BUILD_TESTS)
     target_link_libraries(m68k_forms_emit PRIVATE m0recomp_core)
     add_custom_command(OUTPUT md_wake.c DEPENDS m68k_forms_emit COMMAND m68k_forms_emit md_wake.c)
     target_sources(test_megadrive_full_bus PRIVATE md_wake.c)
+    add_custom_command(OUTPUT ng_wake.c DEPENDS m68k_forms_emit COMMAND m68k_forms_emit --ng-wake ng_wake.c)
+    add_executable(test_ng_wake tests/test_ng_wake.c ng_wake.c targets/neogeo/runtime/neogeo_m68k.c)
+    target_compile_definitions(test_ng_wake PRIVATE NG_NATIVE=1 ng68k_irq_taken=ng_test_irq)
+    target_link_libraries(test_ng_wake PRIVATE m0boy_neogeo_runtime)
+    add_test(NAME ng_wake COMMAND test_ng_wake)
     add_custom_command(OUTPUT forms/md_forms.c forms/ng_forms.c forms/rom.bin forms/starts.txt
         DEPENDS m68k_forms_emit tests/m68k_forms.py
         COMMAND ${CMAKE_COMMAND} -E make_directory forms
