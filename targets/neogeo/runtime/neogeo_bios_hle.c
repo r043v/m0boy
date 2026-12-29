@@ -2501,29 +2501,24 @@ static int service(NgMachine *m, const Hook *hk)
          * it busy-waits for the VBlank IRQ, so it crosses the frame boundary
          * exactly like the real routine.  Do not pop the stack here. */
         ng_bios_hle_work(m, m68k_cycles(0x4EF9), 1);
-        /* The synthetic image transcribes the handler for request 0 (the
-         * attract/launch path that ends at `jmp $122`) and request 2 (the
-         * menu selection).  Request 0 relaunches with d0=0: the cartridge
-         * runs its self-test/initialisation stub and returns to SYSTEM_RETURN
-         * forever, so a direct launch never reaches the game (all sprites
-         * stay black).  Request 2 is what the real BIOS runs once a game is
-         * chosen in the menu: with $D00060 clear it reaches $C11260 and
-         * launches with d0=2, the cartridge's real entry.  Skip the menu and
-         * take that selection path (the HLE delivery contract: no menu). */
         if (hle_of(m)->menu_wait && !hle_of(m)->menu_launched) {
-            /* A movie replay keeps the real BIOS's title/menu phase: the
-             * cartridge returns here after its initial entry, the BIOS then
-             * waits for the coin and start the movie inserts, and only then
-             * relaunches.  Parking here (not at boot) keeps the game's own
-             * title/attract state exactly where the reference has it. */
-            NgState *st = ng_state(m);
-            st->wram[0xFD80] = 0;
-            st->wram[0xFD81] = 0;
-            hle_of(m)->menu_active = 1;
-            hle_of(m)->menu_last_frame = st->frame;
-            hle_of(m)->menu_launch_frame = st->frame + NG_HLE_LOGO_FRAMES;
-            hle_save_game_backup(m);
-            st->watchdog_at = st->cycle + NG_WATCHDOG_CYCLES;
+            NgBiosHle *h = hle_of(m);
+            if (!h->menu_launch_frame) {
+                hle_save_game_backup(m);
+                h->menu_launch_frame = s->frame + NG_HLE_LOGO_FRAMES;
+                /* Dispatch initialization once. A cart returning request 0
+                 * again must not restart the logo deadline indefinitely. */
+                if (s->wram[0xFD81] == 0) {
+                    ng_set_pc(m, 0xc112d2);
+                    return 1;
+                }
+            }
+            s->wram[0xFD80] = 0;
+            /* Keep the logo request visible until launch selects request 2. */
+            if (s->wram[0xFD81] != 1) s->wram[0xFD81] = 0;
+            h->menu_active = 1;
+            h->menu_last_frame = s->frame;
+            s->watchdog_at = s->cycle + NG_WATCHDOG_CYCLES;
             ng_set_pc(m, NG_HLE_MENU_PC);
             return 1;
         }
