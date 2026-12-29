@@ -88,6 +88,13 @@ static inline void put(int x, int y, unsigned col) { /* screen coordinates, colo
     *b = (x & 1) ? (uint8_t)((col << 4) | (*b & 0x0f)) : (uint8_t)((*b & 0xf0) | col);
 }
 
+/* camera and clip, no fill pattern: sprites and text ignore it */
+static inline void pset_plain(int x, int y, unsigned col) {
+    x -= p8g.cam_x;
+    y -= p8g.cam_y;
+    if (x >= p8g.clip_x0 && x < p8g.clip_x1 && y >= p8g.clip_y0 && y < p8g.clip_y1) put(x, y, col & 15);
+}
+
 static inline void pset_world(int x, int y, unsigned col) { /* camera and clip */
     x -= p8g.cam_x;
     y -= p8g.cam_y;
@@ -344,17 +351,23 @@ void p8_gfx_sspr(int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh,
      * division per pixel; a negative source size walks the other way */
     const int width = sw < 0 ? -sw : sw, height = sh < 0 ? -sh : sh;
     const int step_x = (flip_x != 0) != (sw < 0) ? -1 : 1, step_y = (flip_y != 0) != (sh < 0) ? -1 : 1;
-    int src_y = flip_y ? sy + sh - 1 : sy, acc_y = 0;
-    for (int y = 0; y < dh; y++) {
-        int src_x = flip_x ? sx + sw - 1 : sx, acc_x = 0;
-        for (int x = 0; x < dw; x++) {
-            if (src_x >= 0 && src_y >= 0 && src_x <= 127 && src_y <= 127) {
-                const unsigned color = p8g.pal_draw[sheet_pixel(src_x, src_y)];
-                if (!(color & 0xf0)) pset_world(dx + x, dy + y, color & 15u);
+    /* the part of the destination inside the clip rectangle, once */
+    const int ox = dx - p8g.cam_x, oy = dy - p8g.cam_y;
+    const int x_from = p8g.clip_x0 > ox ? p8g.clip_x0 - ox : 0, x_to = dw < p8g.clip_x1 - ox ? dw : p8g.clip_x1 - ox;
+    const int y_from = p8g.clip_y0 > oy ? p8g.clip_y0 - oy : 0, y_to = dh < p8g.clip_y1 - oy ? dh : p8g.clip_y1 - oy;
+    if (x_from >= x_to || y_from >= y_to) return;
+    const int first_x = (flip_x ? sx + sw - 1 : sx) + step_x * (x_from * width / dw), first_acc = x_from * width % dw;
+    int src_y = (flip_y ? sy + sh - 1 : sy) + step_y * (y_from * height / dh), acc_y = y_from * height % dh;
+    for (int y = y_from; y < y_to; y++) {
+        if (src_y >= 0 && src_y <= 127)
+            for (int x = x_from, src_x = first_x, acc_x = first_acc; x < x_to; x++) {
+                if (src_x >= 0 && src_x <= 127) {
+                    const unsigned color = p8g.pal_draw[sheet_pixel(src_x, src_y)];
+                    if (!(color & 0xf0)) put(ox + x, oy + y, color & 15u);
+                }
+                acc_x += width;
+                while (acc_x >= dw) { acc_x -= dw; src_x += step_x; }
             }
-            acc_x += width;
-            while (acc_x >= dw) { acc_x -= dw; src_x += step_x; }
-        }
         acc_y += height;
         while (acc_y >= dh) { acc_y -= dh; src_y += step_y; }
     }
@@ -422,7 +435,7 @@ void p8_gfx_map(int celx, int cely, int sx, int sy, int celw, int celh, int laye
 #include "p8_font.h"
 
 int p8_gfx_print(const char *s, unsigned len, int x, int y, int col, int margin, int *out_x, int *out_y) {
-    const unsigned c = draw_color(col);
+    const unsigned c = p8g.pal_draw[col & 15] & 15u;
     int right = x;
     for (unsigned i = 0; i < len; i++) {
         const uint8_t ch = (uint8_t)s[i];
@@ -436,7 +449,7 @@ int p8_gfx_print(const char *s, unsigned len, int x, int y, int col, int margin,
                                    (uint32_t)p8_rom_u8(row + 2) << 16 | (uint32_t)p8_rom_u8(row + 3) << 24;
                 const uint32_t other = w ^ 0x77777777u;
                 uint32_t ink = ~(other | other >> 1 | other >> 2 | other >> 3) & 0x11111111u;
-                for (; ink; ink &= ink - 1) pset_world(x + __builtin_ctz(ink) / 4, y + gy, c);
+                for (; ink; ink &= ink - 1) pset_plain(x + __builtin_ctz(ink) / 4, y + gy, c);
             }
         x += ch >= 0x80 ? 8 : 4;
         if (x > right) right = x;
