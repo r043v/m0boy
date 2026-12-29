@@ -2248,6 +2248,13 @@ static int service(NgMachine *m, const Hook *hk)
         ng_bios_hle_work(m, m68k_cycles(0x4EF9), 1);
         if (hle_of(m)->menu_wait && !hle_of(m)->menu_launched) {
             NgBiosHle *h = hle_of(m);
+            /* The BIOS menu can hand off through $C112CE without using
+             * hle_menu_launch. A returning attract loop already has a
+             * live request 2 and must dispatch it, not park again. */
+            if (h->menu_launch_frame && s->wram[0xFD81] == 2) {
+                ng_set_pc(m, 0xc112d2);
+                return 1;
+            }
             if (!h->menu_launch_frame) {
                 hle_save_game_backup(m);
                 h->menu_launch_frame = s->frame + NG_HLE_LOGO_FRAMES;
@@ -3776,7 +3783,7 @@ static int bios_cart_header(NgMachine *m, uint32_t pc)
  *            are saved ($C122D8, $C12322, bios_cart_header), the counter is written back and published
  *            to $3A000D; below: the branch; then the path where the counter is 8: the bit 0 of the
  *            watchdog read, the backup RAM words $D00060/$D00058, the sound ($C11F94, bios_sound) and
- *            the sound command latch; or the request 2 with $C123C4 and $C1268A, not in the image */
+ *            the sound command latch; or the slot switch through $C123C4 and $C1268A */
 static const uint32_t launch_dispatch_table[7] = {
     0x00c11396, 0x00c11432, 0x00c1149a, 0x00c11452, 0x00c114c8, 0x00c114e2, 0x00c114fc,
 };
@@ -4108,7 +4115,7 @@ static int bios_handoff(NgMachine *m, uint32_t pc)
         break;
     }
     case 0xc11416: O(0x60BA); next = 0xc113d2; break;                      /* bra.b $C113D2 */
-    /* the request 2: $C123C4 and $C1268A are not in the image, only the jump is served */
+    /* Switch slots before issuing the sound port command. */
     case 0xc11418: {                            /* move.b #$2,$A81(a5) */
         uint16_t sr = ng_bios_hle_sr(m);
         hle_bus_write(m, a[5] + 0xa81, 1, 2);
@@ -4164,6 +4171,110 @@ static const uint32_t slot_table_1251e[8] = {
 static const uint32_t slot_table_12572[8] = {
     0x00d0a1a0, 0x00d0a200, 0x00d0a260, 0x00d0a2c0, 0x00d0a320, 0x00d0a380, 0x00d0a3e0, 0x00d0a440,
 };
+
+/* Request 2 saves the current record, cycles through populated slots and
+ * rejoins the common record loader. Keep even the empty-slot retry interruptible. */
+static int bios_next_slot(NgMachine *m, uint32_t pc)
+{
+    if ((pc < 0xc1149a || pc > 0xc114c6) && (pc < 0xc123c4 || pc >= 0xc1241e)) return 0;
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8], next;
+    unsigned cycles = 0, instructions = 0;
+    uint16_t sr = ng_bios_hle_sr(m);
+    ng_bios_hle_regs(m, d, a);
+    switch (pc) {
+    case 0xc1149a: case 0xc114a0: case 0xc114bc: {
+        const unsigned value = pc == 0xc1149a ? 2 : 1;
+        hle_bus_write(m, a[5] + (pc == 0xc114a0 ? 0xbbf : 0xa81), 1, value);
+        m68k_logic_sr(&sr, value, 1);
+        O(0x1B7C); next = pc + 6; break;
+    }
+    case 0xc114a6: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc12322; break;
+    case 0xc114aa: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc123c4; break;
+    case 0xc114ae:
+        d[0] = (d[0] & 0xffffff00u) | hle_bus_read(m, 0xd00058, 1);
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x1039); next = 0xc114b4; break;
+    case 0xc114b4:
+        m68k_cmp_sr(&sr, d[0], hle_bus_read(m, 0xd00108, 1), 1);
+        O(0xB039); next = 0xc114ba; break;
+    case 0xc114ba:
+        if (m68k_cc_sr(sr, 6)) { BR(10); next = 0xc114c2; }
+        else { BR(8); next = 0xc114bc; }
+        break;
+    case 0xc114c2:
+        hle_bus_write(m, a[5] + 0xbbf, 1, 0);
+        m68k_logic_sr(&sr, 0, 1);
+        O(0x422D); next = 0xc114c6; break;
+    case 0xc114c6:
+        O(0x4E75); ng_bios_hle_return(m);
+        ng_bios_hle_work(m, cycles, instructions);
+        return 1;
+
+    case 0xc123c4: a[4] = 0xd08000; O(0x49F9); next = 0xc123ca; break;
+    case 0xc123ca: case 0xc12406: case 0xc12416: {
+        const unsigned value = pc == 0xc123ca ? 0xff : pc == 0xc12406 ? 0xf7 : 3;
+        ng_poke(m, pc == 0xc12416 ? 0x320000 : 0x380031, value);
+        m68k_logic_sr(&sr, value, 1);
+        O(0x13FC); next = pc + 8; break;
+    }
+    case 0xc123d2: bios_jsr(s, a, pc); O(0x6100); next = 0xc184ec; break;
+    case 0xc123d6: a[2] = a[4] - 0x7edc; O(0x45EC); next = 0xc123da; break;
+    case 0xc123da:
+        d[5] = (d[5] & 0xffffff00u) | hle_bus_read(m, a[4] - 0x7ef8, 1);
+        m68k_logic_sr(&sr, d[5], 1);
+        O(0x1A2C); next = 0xc123de; break;
+    case 0xc123de:
+        d[5] = (d[5] & 0xffffff00u) | m68k_add_sr(&sr, d[5], 1, 1);
+        O(0x5205); next = 0xc123e0; break;
+    case 0xc123e0:
+        m68k_cmp_sr(&sr, d[5], hle_bus_read(m, a[4] - 0x7fb9, 1), 1);
+        O(0xBA2C); next = 0xc123e4; break;
+    case 0xc123e4:
+        if (m68k_cc_sr(sr, 5)) { BR(10); next = 0xc123e8; }
+        else { BR(8); next = 0xc123e6; }
+        break;
+    case 0xc123e6:
+        d[5] = 0; m68k_logic_sr(&sr, 0, 4);
+        O(0x7A00); next = 0xc123e8; break;
+    case 0xc123e8:
+        d[0] = 0; m68k_logic_sr(&sr, 0, 4);
+        O(0x7000); next = 0xc123ea; break;
+    case 0xc123ea: case 0xc123fc:
+        d[0] = (d[0] & 0xffffff00u) | (d[5] & 0xff);
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x1005); next = pc + 2; break;
+    case 0xc123ec: case 0xc123ee:
+        d[0] = (d[0] & 0xffff0000u) | m68k_add_sr(&sr, d[0], d[0], 2);
+        O(0xD040); next = pc + 2; break;
+    case 0xc123f0:
+        m68k_logic_sr(&sr, hle_bus_read(m, a[2] + (int16_t)d[0], 2), 2);
+        O(0x4A72); next = 0xc123f4; break;
+    case 0xc123f4:
+        if (m68k_cc_sr(sr, 7)) { BR(10); next = 0xc123de; }
+        else { BR(8); next = 0xc123f6; }
+        break;
+    case 0xc123f6: case 0xc12400:
+        ng_poke(m, pc == 0xc123f6 ? 0x3a001d : 0x380041, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x13C0); next = pc + 6; break;
+    case 0xc123fe:
+        d[0] ^= 0xff;
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x4600); next = 0xc12400; break;
+    case 0xc1240e:
+        hle_bus_write(m, a[4] - 0x7ef7, 1, d[5]);
+        m68k_logic_sr(&sr, d[5], 1);
+        O(0x1945); next = 0xc12412; break;
+    case 0xc12412: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc11f94; break;
+    default: return 0;
+    }
+    ng_bios_hle_set_sr(m, sr);
+    ng_bios_hle_set_regs(m, d, a);
+    ng_set_pc(m, next);
+    ng_bios_hle_work(m, cycles, instructions);
+    return 1;
+}
 
 /* The launch request 1 and the record load it calls, served like bios_routine: one 68000 instruction
  * per call, with its registers, flags, stack, bus accesses and time.  a5 is the BIOS work base
@@ -5077,7 +5188,7 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
     }
     if (!h->keep_rom && (bios_routine(m, pc) || bios_video(m, pc) || bios_sound(m, pc) ||
                         bios_cart_header(m, pc) || bios_handoff(m, pc) ||
-                        bios_relaunch(m, pc) || bios_launch_return(m, pc))) return 1;
+                        bios_relaunch(m, pc) || bios_next_slot(m, pc) || bios_launch_return(m, pc))) return 1;
     if (pc == 0xc18462 && !h->keep_rom) {
         controller_setup(m, 0, 0);
         ng_bios_hle_return(m);
