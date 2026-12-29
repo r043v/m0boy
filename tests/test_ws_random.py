@@ -34,7 +34,7 @@ def run(*args, **kw):
 
 
 ALL_PRODUCERS, ALL_CONSUMERS = tuple(range(11)), tuple(range(5))
-ALL_FLOW = ('consume', 'call', 'ret', 'far', 'bank')
+ALL_FLOW = ('consume', 'call', 'ret', 'far', 'bank', 'smc', 'wrap')
 # segments that alias the code segment F000: the same bytes reached with another CS and IP
 ALIASES = (0xF000, 0xEFF0, 0xEF00)
 
@@ -132,6 +132,12 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
     subs = [f'sub{i}' for i in range(4)]
     far_subs = [f'far{i}' for i in range(2)]
     far_calls = []                  # (position of the offset word, segment), patched once labels are known
+    if 'smc' in flow:           # a routine in RAM: MOV AX, imm; XOR BX, AX; MOV [3510], AX; RETF
+        for at, value in enumerate((0x00B8, 0x3100, 0xA3C3, 0x3510, 0x00CB)):
+            a.e(0xC7, 0x06, word(0x3700 + 2 * at), word(value))     # mov word [at], value
+    if 'wrap' in flow:          # every tail once: two routines and one instruction across the end of the segment
+        for bank in range(3):
+            a.e(0xB0, bank, 0xE6, 0xC2, 0x9A, word(0xFFFC), word(0x2000))
     a.label('main')
     a.e(0xB9, word(rnd.randrange(3, 40)))       # mov cx, n
     a.label('loop')
@@ -151,6 +157,13 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
                 a.b += b'\x00\x00' + bytes((seg & 0xFF, seg >> 8))
             else:
                 a.rel16(0xE8, rnd.choice(subs))
+        elif roll < 0.905 and 'smc' in flow:    # only the immediate of the RAM routine changes, then it is called
+            a.e(0xC7, 0x06, word(0x3701), word(rnd.randrange(1, 0x10000)))
+            a.e(0x9A, word(0x3700), word(0))
+        elif roll < 0.92 and 'wrap' in flow:    # IP passes FFFF: in the middle of a routine, or of an instruction
+            bank = rnd.randrange(3)
+            a.e(0x50, 0xB0, bank, 0xE6, 0xC2, 0x58)
+            a.e(0x9A, word(0xFFFC), word(0x2000))
         elif roll < 0.95 and 'bank' in flow:    # the same far address under another ROM bank of the 2000 window
             a.e(0x50, 0xB0, rnd.randrange(3), 0xE6, 0xC2, 0x58)        # push ax; out C2h, n; pop ax
             a.e(0x9A, word(0), word(0x2000))
@@ -215,11 +228,13 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
     rom = bytearray(b'\xFF' * 0x40000)
     assert len(a.b) < 0xFFF0
     rom[0x30000:0x30000 + len(a.b)] = a.b
-    for bank in range(3):           # ADD AX, k; XOR BX, k; INC word [3500 + 2 * bank]; RETF
+    for bank in range(3):           # NOP; ADD AX, k; XOR BX, k; INC word [3500 + 2 * bank]; RETF
         k = 0x1111 * (bank + 1) + rnd.randrange(16)
-        body = bytes((0x05, k & 0xFF, k >> 8, 0x81, 0xF3, k >> 8, k & 0xFF,
+        body = bytes((0x90, 0x05, k & 0xFF, k >> 8, 0x81, 0xF3, k >> 8, k & 0xFF,
                       0xFF, 0x06, 2 * bank, 0x35, 0xCB))
         rom[bank * 0x10000:bank * 0x10000 + len(body)] = body
+        # FFFC: ADD AX, k, then at FFFF INC BX (banks 0, 1) or MOV BL, the NOP at 0000 (bank 2)
+        rom[bank * 0x10000 + 0xFFFC:bank * 0x10000 + 0x10000] = bytes((0x05, bank + 1, 0x01, 0xB3 if bank == 2 else 0x43))
     tail = bytearray(b'\xFF' * 16)
     tail[0] = 0xEA
     tail[1:5] = b'\x00\x00\x00\xF0'
@@ -276,6 +291,7 @@ def one(cli, root, seed, frames):
         assert got == want, f'seed {seed} {tag}: native {got}, interpreter {want}'
         assert (root / 'got.ram').read_bytes() == (root / 'want.ram').read_bytes(), f'seed {seed} {tag}: RAM'
     ram = (root / 'want.ram').read_bytes()
+    assert any(ram[0x3510:0x3512]), f'seed {seed}: the routine written in RAM never ran'
     ran = int(any(ram[0x3500:0x3506]))
     port(cli, root, seed, frames)
     return ran
@@ -310,6 +326,9 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     seeds = int(sys.argv[3]) if len(sys.argv) > 3 else 6
     banked = sum(one(cli, root, seed, 12) for seed in range(seeds))
+    ran = {line for path in root.glob('s*.cov') if 'thin' not in path.name
+           for line in path.read_text().splitlines() if line.startswith('# rom ')}
+    assert '# rom 2ffff' in ran, 'no instruction straddled the end of a segment'
     assert banked >= seeds // 2, f'only {banked} cartridges ran code of the switched window'
 
     print(f'ws random ok: {seeds} cartridges, native and port = interpreter')
