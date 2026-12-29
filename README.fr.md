@@ -1,187 +1,203 @@
 # m0boy
 
-**Des jeux Game Boy, SG-1000, Game Gear, Master System, MSX, NES, PICO-8,
-Vectrex, PC Engine, Mega Drive, Neo Geo Pocket et SNES compilés en firmwares
-natifs pour de petites consoles (Gamebuino META, Pokitto, ESPboy, et plus
-récemment Gamebuino AKA et ODROID-GO) et en programmes SDL2 pour le PC.**
-
 *English version: [README.md](README.md).*
 
-m0boy est la moitié compilateur d'une boucle fermée : **deepeel** joue à une
-ROM pour découvrir ce que son code est vraiment (exploration à fourches,
-rejeux TAS, sessions jouées), **m0boy** consomme cette couverture pour
-recompiler en C le code prouvé et laisser un petit interpréteur porter le
-reste, et **gm0** est le banc d'essai qui rejoue les firmwares et enregistre
-les sessions qui étendent la build suivante. La couverture est le contrat
-entre les trois.
+**m0boy transforme des jeux de console en programmes natifs** : des programmes SDL2 pour le PC, et des firmwares
+pour de petites consoles portables (Gamebuino META, Pokitto, ESPboy, Gamebuino AKA, ODROID-GO).
 
-Pour les systèmes recompilés, m0boy traduit le code du jeu en C, le compile
-pour le processeur de la cible et le lie à un petit runtime qui remplace le
-matériel d'origine. Le code que le recompilateur n'a pas pu prouver ou n'a
-jamais vu tourner passe par un petit interpréteur : tout jeu démarre. Saturn
-et Neo Geo MVS tournent dans leurs propres interpréteurs sur PC (voir les
-[notes Neo Geo](docs/NEOGEO.fr.md)). GP32 et Game Boy Advance partagent un
-même cœur ARMv4T, qui sert à l'exécution comme au code recompilé (voir les
-[notes GBA](docs/GBA.fr.md)).
+C'est la moitié compilateur d'une boucle fermée. [deepeel](https://github.com/r043v/deepeel) joue une ROM pour
+découvrir ce qu'est son code ; m0boy compile cette couverture en C et la lie à un petit runtime qui remplace le
+matériel d'origine ; ce qui n'a été ni prouvé ni vu passe par un petit interpréteur, le jeu démarre donc quand
+même. La couverture est le contrat : m0boy ne cherche aucun code par lui-même.
+
+## Niveau par plateforme
+
+<!-- levels:begin (tools/readme_levels.py in deepeel) -->
+
+Ces pourcentages sont une **grille de maturité**, et non la part du code d'un jeu qui est découverte ou compilée : ce total est inconnu et change d'un jeu à l'autre. Chaque critère pèse autant. ● fait, avec un test ou un rejeu documenté · ◐ partiel · ○ absent · — sans objet (hors calcul).
+
+| Plateforme source | Couverture | Recompilation |
+|---|---:|---:|
+| Game Boy | 90 % | 100 % |
+| Game Boy Color | 100 % | 70 % |
+| NES | 90 % | 100 % |
+| SNES | 70 % | 80 % |
+| SG-1000 | 60 % | 100 % |
+| Master System | 80 % | 100 % |
+| Game Gear | 80 % | 100 % |
+| MSX1 | 60 % | 100 % |
+| PC Engine | 70 % | 100 % |
+| PC Engine CD | 60 % | 60 % |
+| Mega Drive | 90 % | 100 % |
+| Neo Geo MVS | 100 % | 80 % |
+| Neo Geo Pocket | 80 % | 80 % |
+| WonderSwan | 90 % | 80 % |
+| Vectrex | 67 % | 60 % |
+| Saturn | 80 % | 70 % |
+| Game Boy Advance | 80 % | 60 % |
+| GP32 | 33 % | 30 % |
+| DOS | 67 % | 40 % |
+| META firmware (Cortex-M0+) | 67 % | 60 % |
+| Pokitto firmware (Cortex-M0+) | 67 % | 40 % |
+| PICO-8 (Lua) | — | 62 % |
+| **Ensemble** | **75 %** | **76 %** |
+
+### Couverture
+
+| Plateforme source | Exploré | Carte relue sans manque | Éclaireur natif | Films TAS | Film synchrone | % |
+|---|:---:|:---:|:---:|:---:|:---:|---:|
+| Game Boy | ● | ● | ● | ● | ◐ | 90 % |
+| Game Boy Color | ● | ● | ● | ● | ● | 100 % |
+| NES | ● | ● | ● | ● | ◐ | 90 % |
+| SNES | ● | ● | ○ | ● | ◐ | 70 % |
+| SG-1000 | ● | ● | ○ | ● | ○ | 60 % |
+| Master System | ● | ● | ● | ● | ○ | 80 % |
+| Game Gear | ● | ● | ● | ● | ○ | 80 % |
+| MSX1 | ● | ● | ○ | ● | ○ | 60 % |
+| PC Engine | ● | ● | ○ | ● | ◐ | 70 % |
+| PC Engine CD | ● | ● | ○ | ● | ○ | 60 % |
+| Mega Drive | ● | ● | ● | ● | ◐ | 90 % |
+| Neo Geo MVS | ● | ● | ● | ● | ● | 100 % |
+| Neo Geo Pocket | ● | ● | ● | ● | ○ | 80 % |
+| WonderSwan | ● | ● | ● | ● | ◐ | 90 % |
+| Vectrex | ● | ● | ○ | — | — | 67 % |
+| Saturn | ● | ○ | ● | ● | ● | 80 % |
+| Game Boy Advance | ● | ○ | ● | ● | ● | 80 % |
+| GP32 | ● | ○ | ○ | — | — | 33 % |
+| DOS | ● | ● | ○ | — | — | 67 % |
+| META firmware (Cortex-M0+) | ● | ● | ○ | — | — | 67 % |
+| Pokitto firmware (Cortex-M0+) | ● | ● | ○ | — | — | 67 % |
+| PICO-8 (Lua) | — | — | — | — | — | — |
+
+### Recompilation
+
+| Plateforme source | Natif vérifié | Mode portage | Coût surveillé | Vulkan | Console portable | % |
+|---|:---:|:---:|:---:|:---:|:---:|---:|
+| Game Boy | ● | ● | ● | ● | ● | 100 % |
+| Game Boy Color | ● | ◐ | ● | ● | ○ | 70 % |
+| NES | ● | ● | ● | ● | ● | 100 % |
+| SNES | ● | ● | ● | ● | ○ | 80 % |
+| SG-1000 | ● | ● | ● | ● | ● | 100 % |
+| Master System | ● | ● | ● | ● | ● | 100 % |
+| Game Gear | ● | ● | ● | ● | ● | 100 % |
+| MSX1 | ● | ● | ● | ● | ● | 100 % |
+| PC Engine | ● | ● | ● | ● | ● | 100 % |
+| PC Engine CD | ● | ○ | ● | ● | ○ | 60 % |
+| Mega Drive | ● | ● | ● | ● | ● | 100 % |
+| Neo Geo MVS | ● | ● | ● | ● | ○ | 80 % |
+| Neo Geo Pocket | ● | ● | ● | ● | ○ | 80 % |
+| WonderSwan | ● | ● | ● | ● | ○ | 80 % |
+| Vectrex | ● | ○ | ● | ○ | ● | 60 % |
+| Saturn | ● | ● | ◐ | ● | ○ | 70 % |
+| Game Boy Advance | ● | ◐ | ◐ | ● | ○ | 60 % |
+| GP32 | ● | ○ | ◐ | ○ | ○ | 30 % |
+| DOS | ● | ○ | ● | ○ | ○ | 40 % |
+| META firmware (Cortex-M0+) | ● | ○ | ● | ○ | ● | 60 % |
+| Pokitto firmware (Cortex-M0+) | ● | ○ | ● | ○ | ○ | 40 % |
+| PICO-8 (Lua) | ◐ | — | ● | ○ | ● | 62 % |
+
+**Couverture** (deepeel) : la machine tourne et s'explore par fourches ; le recompilateur relit la carte exportée et ne laisse aucune
+instruction à interpréter sur les fixtures ; les campagnes recompilent le jeu et le font explorer ; les films TAS
+de la plateforme s'ouvrent ; un film de référence se rejoue en synchro (● jusqu'au bout, ◐ sur une partie).
+
+**Recompilation** (m0boy) : code natif comparé à l'interpréteur ou à une machine de référence ; mode portage
+testé (le jeu comme programme C plutôt que machine émulée) ; instructions hôte par instruction invitée
+surveillées par CTest ; rendu Vulkan ; console portable en plus du PC.
+
+<!-- levels:end -->
+
+## Démarrer
+
+```bash
+build/bin/m0boy jeu.gb               # jouer
+deepeel jeu.gb                       # recompiler pour cet ordinateur (explorer, construire, entraîner)
+build/bin/m0boy jeu.gb pokitto       # autre console : projet, et firmware si la chaîne d'outils est là
+```
+
+Jouer ne demande que la ROM. Les touches sont celles de la fenêtre PC ; `--frames N --ppm vue.ppm` tourne sans
+attendre et enregistre la dernière image. La couverture est cherchée à côté de la ROM (`<nom>.deepeel/` ou
+`<nom>.cov`) ; à défaut, deepeel est lancé (`DEEPEEL=`, le `PATH` ou `../memscan/build`). La sortie va dans
+`<nom>.m0boy/`.
+
+## Ce qui tourne où
+
+| Source | Harnais de bureau | META | Pokitto | ESPboy | AKA | ODROID-GO | PC (SDL2) |
+|---|---|---|---|---|---|---|---|
+| Game Boy (DMG) | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SG-1000, Master System, Game Gear | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| MSX1 | ✅ | ✅ | ✅ | — | — | — | ✅ |
+| PICO-8 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ |
+| NES | ✅ | ✅ | ✅ | — | — | — | ✅ |
+| PC Engine | ✅ | — | — | — | ✅ | — | ✅ |
+| Vectrex | — | ✅ | — | — | ✅ | — | ✅ |
+| Mega Drive | ✅ | — | — | — | ✅ | — | ✅ |
+| Neo Geo Pocket, SNES, WonderSwan, Neo Geo | ✅ | — | — | — | — | — | ✅ |
+| Saturn, GP32, Game Boy Advance | ✅ | — | — | — | — | — | ✅ |
+| DOS | ✅ | — | — | — | — | — | — |
+| Firmware META / Pokitto (META seul sur AKA) | — | — | — | — | ✅ | — | ✅ |
+
+Une coche dit que le projet se génère, et non que tous les jeux sont jouables. La matrice des capacités est
+`m0recomp --list-systems`.
 
 | | Gamebuino META | Pokitto | ESPboy |
 |---|---|---|---|
 | Puce | SAMD21, Cortex-M0+ à 70 MHz | LPC11U68, Cortex-M0+ à 72 MHz | ESP8266 à 80/160 MHz |
 | Mémoire | 32 Kio de RAM, 240 Kio de flash pour le jeu | 36 Kio de RAM, 228 Kio de flash | 80 Kio de RAM, 4 Mio de flash |
 | Écran | 160×128 | 220×176 | 128×128 |
-| Version du runtime | 0.10.78 | 0.10.40 | 0.3.11 |
-
-Cibles plus récentes sur le cœur ESP32 commun (`targets/common/consoles/esp32/`,
-PlatformIO) et la fenêtre PC : Gamebuino AKA (ESP32-S3, 320×240), ODROID-GO
-(ESP32-WROVER) et PC (SDL2, résolution native, runtime 0.2.5). Quel système
-peut générer pour quelle console vient de la matrice de capacités
-(`m0recomp --list-systems`).
-
-## Démarrage rapide
-
-```bash
-build/bin/m0boy jeu.gb               # y jouer
-deepeel jeu.gb                       # le recompiler pour cette machine (exploration, construction, entraînement)
-build/bin/m0boy jeu.gb pokitto       # autre console : projet (+ firmware si la chaîne d'outils existe)
-```
-
-Pour jouer, la ROM suffit : Game Boy (Color), NES (mappers 0 et 2), PC Engine,
-Neo Geo Pocket, Game Gear, Master System, SG-1000, MSX (première génération),
-Super NES, WonderSwan, Mega Drive et Neo Geo (zip MAME). Les touches sont celles de
-la fenêtre PC ; `--frames N --ppm image.ppm` tourne sans attendre et enregistre
-la dernière image.
-
-F5 sauve l'état à côté de la ROM (`jeu.gb.state`), F7 le recharge ;
-`--save-state F` (écrit en quittant) et `--load-state F` font de même en ligne
-de commande. Disponible pour Game Boy, NES, Game Gear, Master System, SG-1000,
-MSX et Neo Geo Pocket.
-
-Pour construire, on nomme une cible (`pc`, `meta`, `pokitto`, `espboy`,
-`odroid`, `aka`). La couverture est cherchée à côté de la ROM (`<nom>.deepeel/`
-ou `<nom>.cov`) ; absente, deepeel est lancé sur la ROM et reprend seul une
-analyse existante (`DEEPEEL=/chemin`, le `PATH` ou le voisin
-`../memscan/build`). Sortie dans `<nom>.m0boy/` (archive release + archive des
-sources générées).
-
-Le recompilateur est aussi une bibliothèque (`m0boy/build.h`,
-`m0recomp_build`) : deepeel la lie, donc `deepeel jeu.gb` seul va de la ROM au
-binaire entraîné.
-
-Les binaires hôtes (m0recomp, lecteurs, runtimes) sont
-construits avec LTO quand la chaîne d'outils la supporte ; les firmwares
-générés par `compile.sh` ne sont pas concernés. Une construction
-profil-guidée entraîne sur la suite CTest du dépôt :
-
-```bash
-cmake -P cmake/pgo.cmake   # -> build-pgo/obj/bin (gcc requis)
-```
-
-## Ce qui tourne où
-
-| Source | Harnais bureau | META | Pokitto | ESPboy | AKA | ODROID-GO | PC (SDL2) |
-|---|---|---|---|---|---|---|---|
-| Game Boy (DMG) | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| SG-1000 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Game Gear | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Master System | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| MSX1 (expérimental) | ✅ | ✅ | ✅ | — | — | — | ✅ |
-| PICO-8 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ |
-| NES (expérimental) | ✅ | ✅ | ✅ | — | — | — | ✅ |
-| PC Engine (expérimental) | ✅ | — | — | — | ✅ | — | ✅ |
-| Vectrex (expérimental) | — | ✅ | — | — | ✅ | — | ✅ |
-| Mega Drive (expérimental) | ✅ | — | — | — | ✅ | — | ✅ |
-| Neo Geo Pocket / Color (expérimental) | ✅ | — | — | — | — | — | ✅ |
-| SNES (expérimental) | ✅ | — | — | — | — | — | ✅ |
-| Saturn (expérimental, interpréteur ou portage natif) | ✅ | — | — | — | — | — | ✅ |
-| GP32 (expérimental) | ✅ | — | — | — | — | — | ✅ |
-| Game Boy Advance (expérimental) | ✅ | — | — | — | — | — | ✅ |
-| Source M0+ : firmware META / Pokitto | — | — | — | — | ✅ | — | ✅ |
-
-Une coche dit que le projet se génère, pas que le jeu est entièrement
-jouable ; ce qui a été exécuté, sur quoi et avec quelle étiquette de preuve
-(**vérifié**, gm0, **console**, **estimé**) est dans les notes de chaque
-système.
-
-Notes par système : Game Boy (`docs/GB_CONFORMANCE.fr.md`), Sega 8 bits
-(`docs/KOREAN150.fr.md`), MSX (`docs/MSX.fr.md`), PICO-8 (`docs/PICO8.fr.md`),
-NES / PCE / Vectrex / Mega Drive / SNES
-(`docs/{NES,PCE,VECTREX,MEGADRIVE,SNES}.fr.md`), Neo Geo Pocket
-(`docs/NGP.fr.md`), multi-systèmes (`docs/MULTI_SYSTEM.fr.md`). Le guide
-utilisateur complet est [docs/GUIDE.fr.md](docs/GUIDE.fr.md).
 
 ## Comment ça marche
 
-- **Compilation guidée par la couverture** : le code à compiler est celui que
-  porte la couverture de deepeel (exploration, TAS rejoués, parties jouées),
-  le plus exécuté d'abord ; m0boy ne cherche pas de code par lui-même :
-  l'analyse statique est celle de deepeel, et sa couverture porte ce qu'elle a
-  trouvé. Les sessions sont gardées par ROM dans un magasin partagé par
-  toutes les cibles (`profiles/<système>/<jeu>/`).
-- **Repli fidèle** : le C généré garde la sémantique du CPU source ; un
-  build précis (`--meta-precise`) est **vérifié** identique à
-  l'interpréteur (Super Mario Land, toutes les cartouches SG-1000 et Game
-  Gear des collections de test).
-- **Toute taille de ROM** : compression des secteurs froids, puis
-  streaming carte SD par un cache adaptatif ; la RAM cartouche au-delà de ce
-  que la console peut donner vit dans un `.SAV` sur la carte.
+- **Compilation guidée par la couverture** : ce que deepeel a prouvé (exploration, rejeux TAS, sessions jouées)
+  est compilé, le plus exécuté d'abord.
+- **Mode fidèle et mode portage** : la construction fidèle garde la sémantique du processeur source et se compare
+  à l'interpréteur ; le portage fait du jeu un programme C, avec appels directs et attentes natives.
+- **Toute taille de ROM** sur les consoles : secteurs froids compressés, puis lus sur la carte SD à travers un
+  cache ; la RAM de cartouche en trop vit dans un `.SAV`.
 
-## Mise en route
+## Construire et tester
 
-CMake 3.20+, Ninja, un compilateur C/C++ hôte, Python 3, zlib ; PlatformIO
-pour la META et l'ESPboy. PICO-8 demande un checkout
-[femto8](https://github.com/benbaker76/femto8) (`FEMTO8_DIR`, défaut
-`../femto8`).
+CMake 3.20+, Ninja, un compilateur C/C++, Python 3, zlib ; PlatformIO pour la META et l'ESPboy. PICO-8 demande
+une copie de [femto8](https://github.com/benbaker76/femto8) (`FEMTO8_DIR`, `../femto8` par défaut).
 
 ```bash
-cmake -G Ninja -B build .
-ninja -C build
-./compile.sh                  # demande la console (META par défaut)
-TARGET=pokitto ./compile.sh
-# tests
-cmake -G Ninja -B build . -DBUILD_TESTS=ON && ninja -C build
+cmake -S . -B build -G Ninja -DBUILD_TESTS=ON
+cmake --build build
 ctest --test-dir build --output-on-failure
+./compile.sh                   # demande la console (META par défaut)
+TARGET=pokitto ./compile.sh
+cmake -P cmake/pgo.cmake       # construction hôte guidée par profil (GCC)
 ```
 
-Chaque jeu arrive dans `roms/<console>/<système>/<Jeu>.zip` à décompresser à
-la racine de la carte SD. Commutateurs utiles de `compile.sh` : `RELEASE=1`,
-`UPDATE=1`/`FORCE=1`, `SOURCE=1`, `SRC_SYSTEM=gb|sg|gg|sms|pico8`,
-`REPLAY=1`/`PLAY=1`.
-
-Sans console, [gm0](https://github.com/r043v/gm0) fait tourner ces firmwares
-(`gm0 Jeu.zip`, `EMU_INPUT` scripte les boutons).
+Chaque jeu arrive dans `roms/<console>/<système>/<Jeu>.zip`, à décompresser à la racine de la carte SD.
+[gm0](https://github.com/r043v/gm0) fait tourner les firmwares META et Pokitto sans console.
 
 ## Limites
 
-- Le Game Boy Color est expérimental (`--target pc --cgb`) ; les cibles
-  console sont en mode DMG.
-- Temporisations GB simplifiées ; pas de câble link. SG-1000 : sans banque
-  ≤ 48 Kio, NTSC. Master System : pas de son FM. Les cartouches PICO-8
-  doivent tenir dans le tas.
-- Le code que les sessions n'ont jamais atteint tourne dans l'interpréteur,
-  bien plus lent.
-- Les chiffres de performance marqués **estimé** ou **gm0** ne sont pas des
-  mesures sur console.
+- La Game Boy Color est pour le PC (`--target pc --cgb`) ; les consoles tournent en mode DMG.
+- Timing Game Boy simplifié, pas de câble link. SG-1000 : sans banques, jusqu'à 48 Kio. Master System : pas de
+  son FM. Les cartouches PICO-8 doivent tenir dans le tas.
+- Le code jamais atteint par les sessions est interprété, bien plus lentement.
+- Les performances marquées **estimate** ou **gm0** ne sont pas des mesures sur console.
 
-## Layout du dépôt
+## Documentation
 
-- `recompiler/` — `m0recomp` : registre des systèmes, émetteurs par CPU
-  (`src/system/<système>/`), planification de stockage des ROM.
-- `targets/<système>/` — runtime, frontends et harnais hôte de chaque
-  système ; `targets/common/platform/` est le frontend partagé par toutes
-  les consoles.
-- `targets/consoles/` — pilotes bare-metal et gabarits de projet par
-  console ; `targets/common/consoles/esp32/` le cœur ESP32 commun.
-- `compile.sh`, `tools/` — conversion par lots, flash, profils et recherche
-  de parties.
-- `tests/`, `docs/` — tests, guide français et notes de développement.
+[Guide](docs/GUIDE.fr.md), [multi-système](docs/MULTI_SYSTEM.fr.md), et par système :
+[GB](docs/GB_CONFORMANCE.fr.md), [Sega 8 bits](docs/KOREAN150.fr.md), [MSX](docs/MSX.fr.md),
+[PICO-8](docs/PICO8.fr.md), [NES](docs/platform/nes/RECOMPILATION.fr.md), [PC Engine](docs/PCE.fr.md), [Vectrex](docs/VECTREX.fr.md),
+[Mega Drive](docs/MEGADRIVE.fr.md), [SNES](docs/SNES.fr.md), [Neo Geo Pocket](docs/NGP.fr.md),
+[Neo Geo](docs/NEOGEO.fr.md), [GBA](docs/GBA.fr.md).
+
+## Organisation
+
+- `recompiler/` — `m0recomp` : registre des systèmes, un traducteur par processeur (`src/cpu/`), générateurs par
+  système (`src/system/`).
+- `targets/<système>/` — runtime, interfaces et hôtes de test ; `targets/common/` est partagé.
+- `targets/consoles/` — pilotes et modèles de projet des consoles.
+- `tools/`, `tests/`, `docs/` — outils, tests, guides.
 
 ## Crédits et licence
 
-**m0boy est volontairement et massivement vibe codé**, par GLM, Claude et
-GPT ; r043v guide les agents, teste sur les consoles et fait les choix.
-Aucune ligne de ce que m0boy ajoute à son point de départ n'a été écrite à
-la main.
-
-[gm0](https://github.com/r043v/gm0) est l'émulateur compagnon. MIT, voir
-[LICENSE](LICENSE). Aucune ROM ni firmware construit n'est fourni :
-ne convertissez que les jeux que vous possédez.
+**m0boy est volontairement et massivement vibe codé**, par GLM, Claude et GPT ; r043v guide les agents, essaie
+sur les consoles et fait les choix. Aucune ligne de ce que m0boy ajoute à son point de départ n'a été écrite à la
+main. MIT, voir [LICENSE](LICENSE). Aucune ROM ni aucun firmware construit n’est fourni : ne convertissez
+que les jeux que vous possédez.
