@@ -2675,16 +2675,20 @@ static int bios_routine(NgMachine *m, uint32_t pc)
     NgState *s = ng_state(m);
     uint32_t d[8], a[8];
     unsigned cycles = 0, instructions = 0;
+    /* The synthetic fetch is a placeholder. Report the instruction served here. */
+    uint16_t opcode;
     switch (pc) {
     case 0xc1870c:
     case 0xc18714: {
         const uint16_t sr = ng_bios_hle_sr(m) & ~0x0fu;
         if (pc == 0xc1870c) {
+            opcode = 0x13fc;
             s->wram[0xfe8c] = 1;
             ng_bios_hle_set_sr(m, sr);
             ng_set_pc(m, 0xc18714);
             BR(20);
         } else {
+            opcode = 0x4a39;
             const uint8_t flag = s->wram[0xfe8c];
             ng_bios_hle_set_sr(m, sr | (!flag ? 4u : flag & 0x80 ? 8u : 0u));
             ng_set_pc(m, 0xc1871a);
@@ -2693,14 +2697,17 @@ static int bios_routine(NgMachine *m, uint32_t pc)
         break;
     }
     case 0xc1871a:
+        opcode = 0x66f8;
         if (ng_bios_hle_sr(m) & 4u) { ng_set_pc(m, 0xc1871c); BR(8); }
         else { ng_set_pc(m, 0xc18714); BR(10); }
         break;
     case 0xc1871c: case 0xc1850c:
+        opcode = 0x4e75;
         ng_bios_hle_return(m);
         BR(16);
         break;
     case 0xc184ec: case 0xc184f0: case 0xc184f4: case 0xc184f8: case 0xc184fc:
+        opcode = 0x6100;
         ng_bios_hle_regs(m, d, a);
         a[7] -= 4;
         wram_wr32(s, a[7] & 0xffff, pc + 4);
@@ -2710,10 +2717,12 @@ static int bios_routine(NgMachine *m, uint32_t pc)
         break;
     default:
         if (pc < 0xc18500 || pc > 0xc1850a || (pc & 1)) return 0;
+        opcode = 0x4e71;
         ng_set_pc(m, pc + 2);
         BR(4);
         break;
     }
+    ng_bios_hle_set_opcode(m, opcode);
     ng_bios_hle_work(m, cycles, instructions);
     return 1;
 }

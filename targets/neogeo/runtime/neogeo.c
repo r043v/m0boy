@@ -1050,6 +1050,11 @@ void ng_bios_hle_rte(NgMachine *m)
     c->pc = pc & 0xffffff;
 }
 
+void ng_bios_hle_set_opcode(NgMachine *m, uint16_t opcode)
+{
+    m->main.cpu.last_opcode = opcode;
+}
+
 void ng_bios_hle_work(NgMachine *m, unsigned cycles, unsigned instructions)
 {
     m68k_spend(&m->main.cpu, cycles);

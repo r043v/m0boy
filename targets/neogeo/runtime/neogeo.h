@@ -96,6 +96,7 @@ void ng_bios_hle_video_write(NgMachine *m, unsigned reg, uint16_t value);
 /* A board-bus byte/word read (the sound reply $320000), observer silenced like ng_poke. */
 uint32_t ng_bios_hle_peek(NgMachine *m, uint32_t address, unsigned n);
 void ng_bios_hle_rte(NgMachine *m);
+void ng_bios_hle_set_opcode(NgMachine *m, uint16_t opcode);
 void ng_bios_hle_work(NgMachine *m, unsigned cycles, unsigned instructions);
 /* HLE BIOS state owned by neogeo_bios_hle.c (one per machine, NULL by default) */
 NgBiosHle *ng_bios_hle_state(NgMachine *m);
