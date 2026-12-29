@@ -17,7 +17,7 @@ CPU/WRAM state hashes must agree.  The ratio is host instructions divided
 by guest instructions for that run.  The harness is x86-64; the compile
 flags match the generated host's Release build on this machine.
 
-Usage: 6502_bench.py [nes|pce|all] [outdir]
+Usage: 6502_bench.py [--counters] [--n2n4n] [nes|pce|all] [outdir]
 """
 import json
 import os
@@ -27,6 +27,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -951,10 +952,62 @@ def measure_n2n4n(system, base):
 
 
 
+def callgrind_calls(binary, args, out):
+    """Calls per function of one run (function names survive: no LTO, no inlining)."""
+    run("valgrind", "--tool=callgrind", "--compress-strings=no", f"--callgrind-out-file={out}", binary, *args)
+    calls, target = {}, None
+    for line in out.read_text().splitlines():
+        if line.startswith("cfn="):
+            target = line[4:]
+        elif line.startswith("calls=") and target:
+            calls[target] = calls.get(target, 0) + int(line[6:].split()[0])
+    return calls
+
+
+def counters(system, work, guest):
+    """6502-3: dispatcher lookups, translated entries and interpreter fallbacks per thousand guest
+    instructions, the size of the generated code, the host time of a frame of the full native host."""
+    project = work / f"{system}_native"
+    src = project / "src"
+    main = project / "cpu_bench.c"
+    generated = sorted(src.glob(f"{system}_gen*.c"))
+    runtime = ["nes.c", "6502.c", "ppu.c", "apu.c", "nes_cart.c"] if system == "nes" else \
+        ["pce.c", "huc6280.c", "vdc.c", "psg.c", "pce_cart.c"]
+    flags = ["-O3", "-DNDEBUG", "-std=gnu11", "-ffp-contract=off", "-w", "-I", str(src)]
+    size = 0
+    for source in generated:
+        obj = work / (source.stem + ".o")
+        run("cc", *flags, "-c", source, "-o", obj)
+        size += int(run("size", "-A", obj).split(".text")[1].split()[0])
+    counted = work / f"{system}_counted"
+    run("cc", *flags, "-fno-inline", main, *[src / f for f in runtime], *generated, "-o", counted, "-lm")
+    full = project / "host" / "build" / "bench_host"
+    reference = run(full, "--frames", "40")
+    total = int(re.search(r"cycles=(\d+)", reference).group(1))
+    calls = callgrind_calls(counted, [str(total), "n"], work / f"{system}.callgrind")
+
+    def per_mille(*names):
+        return 1000.0 * sum(n for f, n in calls.items() if f.split("'")[0] in names) / guest
+
+    frames = 600
+    best = min(_timed(full, "--frames", str(frames)) for _ in range(3))
+    return {"lookups": per_mille(f"{system}_gen_lookup"), "entries": per_mille(f"{system}_gen_enter"),
+            "fallbacks": per_mille(f"{system}{'6502' if system == 'nes' else ''}_interp", "huc6280_interp",
+                                   "huc6280_step"),
+            "text_bytes": size, "frame_ms": 1000.0 * best / frames}
+
+
+def _timed(*args):
+    start = time.perf_counter()
+    run(*args)
+    return time.perf_counter() - start
+
+
 def main():
     argv = sys.argv[1:]
     n2n4n = "--n2n4n" in argv
-    argv = [a for a in argv if a != "--n2n4n"]
+    count = "--counters" in argv
+    argv = [a for a in argv if a not in ("--n2n4n", "--counters")]
     json_path = None
     if "--json" in argv:
         i = argv.index("--json")
@@ -974,6 +1027,11 @@ def main():
         for name, value in values.items():
             print(f"  {system} {name}: {value / guest:.2f} host instructions/guest "
                   f"({value} / {guest})", flush=True)
+        if count:
+            c = counters(system, base / system, guest)
+            print(f"  {system} per 1000 guest instructions: {c['lookups']:.2f} lookups, {c['entries']:.2f} entries, "
+                  f"{c['fallbacks']:.2f} fallbacks; generated text {c['text_bytes']} bytes; "
+                  f"{c['frame_ms']:.3f} ms/frame", flush=True)
         if n2n4n:
             extended[system] = measure_n2n4n(system, base)
     if json_path is not None:
