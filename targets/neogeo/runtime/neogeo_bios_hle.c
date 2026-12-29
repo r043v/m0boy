@@ -2675,6 +2675,53 @@ static void logo_finish_setup(NgMachine *m)
     ng_set_pc(m, 0xc17e4c);
 }
 
+/* Grow the first strip by one pixel per column every other VBlank.
+ * Move its origin by half the added width to keep the center fixed. */
+static void logo_expand(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    unsigned tick = ++s->wram[0xfcdd];
+    unsigned odd = tick & 1;
+    unsigned cycles = odd ? 226 : 630;
+    unsigned instructions = odd ? 19 : 64;
+    if (tick == 1) {
+        /* Leave A1 just beyond the initial palette for the IRQ save. */
+        a[1] = 0x400000 + 2 * (0xf1 + 5);
+        cycles = 410;
+        instructions = 34;
+    } else if (tick == 5 && s->wram[0xfd82] && !s->sram[0x46]) {
+        hle_poke(m, 0x320000, 2);
+        cycles = 288;
+        instructions = 24;
+    }
+    d[0] = (d[0] & 0xffff0000u) | odd;
+    if (!odd) {
+        uint16_t x = (wram_rd32(s, 0xfc00) >> 16) - (9 << 7);
+        uint16_t zoom = (wram_rd32(s, 0xfc90) >> 16) + 0x100;
+        s->wram[0xfc00] = x >> 8;
+        s->wram[0xfc01] = x;
+        for (unsigned i = 0; i < 18; ++i) {
+            s->wram[0xfc90 + i * 2] = zoom >> 8;
+            s->wram[0xfc91 + i * 2] = zoom;
+        }
+        d[0] |= zoom;
+        d[1] = (d[1] & 0xffff0000u) | x;
+        d[7] = 0xffff;
+        a[0] = 0x10fcb4;
+        if (zoom == 0x0fff) {
+            s->wram[0xfcda] = s->wram[0xfcdb] = 0;
+            s->wram[0xfcdd] = 10;
+            s->wram[0xfcd9] = 2;
+            cycles = 676;
+            instructions = 67;
+        }
+    }
+    ng_bios_hle_set_regs(m, d, a);
+    ng_bios_hle_work(m, cycles, instructions);
+}
+
 int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
 {
     (void)op;
@@ -2693,10 +2740,8 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
                     ng_bios_hle_palette_write(m, 0xfff, 0xfff);
                     s->wram[0xfce7] = 0;
                 }
-                /* The first (odd) tick only increments the phase timer.
-                 * Queue the sprite controls and wait for the next IRQ. */
-                if (s->wram[0xfcd9] == 1 && !s->wram[0xfcdc] && !s->wram[0xfcdd]) {
-                    s->wram[0xfcdd] = 1;
+                if (!s->wram[0xfcd8] && s->wram[0xfcd9] == 1) {
+                    logo_expand(m);
                     ng_set_pc(m, 0xc17e4c);
                     return 1;
                 }
