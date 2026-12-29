@@ -77,7 +77,7 @@ struct Form {
                                      (M68K_INSN_CLOCK), and may correct an opcode's time (M68K_ADJUST) */
     bool fixed_bits = false;      /* BCHG/BCLR/BSET Dn at a constant time (M68K_FIXED_BIT_TIME) */
     bool port = false;            /* true-port mode: direct C calls/returns, wait report */
-    bool direct_calls = true;     /* MD run(): direct C calls between regions */
+    bool direct_calls = true;     /* Bounded C calls, including local subroutines. */
     const char *region_fn = "r_"; /* name prefix of a generated region function */
     std::string depth_param() const { return port && direct_calls ? ", unsigned depth_" : ""; }
     const char *depth_init() const { return port && direct_calls ? ", 0u" : ""; }
@@ -879,7 +879,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         const bool call = (top == 6 && cc == 1) || in.op == 0x4eb8u || in.op == 0x4eb9u || in.op == 0x4ebau;
         if (form.port && form.direct_calls && call && in.has_target) {
             const auto ti = ins_.find(in.target);
-            if (ti != ins_.end() && ti->second.region != int(r) && same_view(in.addr, in.target)) {
+            if (ti != ins_.end() && same_view(in.addr, in.target)) {
                 o << " PUSH32(" << hx(in.next) << "); m->sr = sr_; M68K_FLUSH();\n"
                   /* Yield with the guest return already stacked, even on recursive edges. */
                   << "    if (M68K_OVER || depth_ >= 16u) " << leave(in.target) << "\n"

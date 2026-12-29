@@ -1172,6 +1172,10 @@ if(BUILD_TESTS)
     # all 65536 opcodes: the illegal ones take their exception, the legal ones none of those
     add_executable(m68k_illegal_test tests/m68k_illegal_test.c)
     add_test(NAME m68k_illegal COMMAND m68k_illegal_test)
+    add_executable(m68k_calls_test tests/m68k_calls_test.cpp)
+    target_include_directories(m68k_calls_test PRIVATE recompiler/src)
+    target_link_libraries(m68k_calls_test PRIVATE m0recomp_core)
+    add_test(NAME m68k_calls COMMAND m68k_calls_test)
     # every form of instruction, compiled against interpreted, on the machines that run from ROM; the generated C is
     # large and only its behaviour matters here: no optimisation, and a macro silently redefined is an error
     add_executable(m68k_forms_emit tests/m68k_forms_emit.cpp)
