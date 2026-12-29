@@ -85,11 +85,19 @@ std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files, con
                 pc = uint16_t(0x8000u + (at & 0x3FFF));
                 bank = at / 16384u;
             }
-            auto& e = sum[(uint32_t(bank) << 16) | pc];
-            e.pc = pc;
-            e.bank = uint8_t(bank);
-            e.hits = uint32_t(std::min<uint64_t>(uint64_t(e.hits) + l.hits, 0xFFFFFFFFu));
-            e.dynamic = e.dynamic || (l.flags & m0boy::deepeel::kEntered) != 0;
+            const auto take = [&](uint16_t where, unsigned in_bank) {
+                auto& e = sum[(uint32_t(in_bank) << 16) | where];
+                e.pc = where;
+                e.bank = uint8_t(in_bank);
+                e.hits = uint32_t(std::min<uint64_t>(uint64_t(e.hits) + l.hits, 0xFFFFFFFFu));
+                e.dynamic = e.dynamic || (l.flags & m0boy::deepeel::kEntered) != 0;
+            };
+            /* the last UxROM bank may also run through the switchable window: only its @ tokens tell */
+            bool low = false, high = false;
+            for (const uint32_t cpu : l.cpu) (cpu >= 0x8000u && cpu < 0xC000u ? low : high) = true;
+            const bool last = prg_size > 32768u && bank == 0xFF;
+            if (last && low) take(uint16_t(0x8000u + (at & 0x3FFF)), prg_size / 16384u - 1u);
+            if (!last || high || !low) take(pc, bank);
         });
     }
     std::vector<CoverageEntry> out;
