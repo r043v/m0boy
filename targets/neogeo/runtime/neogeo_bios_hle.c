@@ -2816,12 +2816,20 @@ static int bios_video(NgMachine *m, uint32_t pc)
     case 0xc1838e: d[1] = (d[1] & 0xffff0000u) | 0x001f; O(0x323C); next = 0xc18392; break;   /* move.w #$001F,d1: into the loop */
 
     /* $C18392: the shared fill loop */
-    case 0xc18392: video_port_write(m, a[0], (uint16_t)d[0]); O(0x3080); next = 0xc18394; break;   /* move.w d0,(a0) */
+    case 0xc18392:                              /* move.w d0,(a0) */
+        video_port_write(m, a[0], (uint16_t)d[0]);
+        ng_bios_hle_set_opcode(m, 0x3080);
+        O(0x3080); next = 0xc18394;
+        break;
     case 0xc18394:                              /* dbra d1,$C18392 */
+        ng_bios_hle_set_opcode(m, 0x51c9);
         d[1] = (d[1] & 0xffff0000u) | ((d[1] - 1) & 0xffff);
         if ((d[1] & 0xffff) != 0xffff) { next = 0xc18392; BR(10); } else { next = 0xc18398; BR(14); }
         break;
-    case 0xc18398: O(0x4E75); rts = 1; break;   /* rts */
+    case 0xc18398:                              /* rts */
+        ng_bios_hle_set_opcode(m, 0x4e75);
+        O(0x4E75); rts = 1;
+        break;
 
     /* $C1839A: LSP_1ST */
     case 0xc1839a: a[0] = 0x3c0002; O(0x41F9); next = 0xc183a0; break;       /* lea $003C0002,a0 */
