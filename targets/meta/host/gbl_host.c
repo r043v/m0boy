@@ -166,9 +166,13 @@ static uint32_t explore_frames, explore_seed, explore_new_pages;
 #ifdef GBL_TRACE
 static long trace_left = -1;
 static uint32_t trace_from_frame;
+void gbl_stop_trace(uint16_t pc) { /* an interrupt or an HDMA block: points translated and interpreted runs share */
+    if (trace_left >= 0 && gbl_frame >= trace_from_frame) printf("st %u %04x\n", gbr.cyc, pc);
+}
 void gbl_trace_hook(uint16_t pc) {
     if (trace_left < 0 || gbl_frame < trace_from_frame) return;
     if (trace_left-- == 0) exit(0);
+    printf("sp %u %04x\n", gbr.cyc, pc); /* `desync syncpoints` */
     printf("%u:%04x a%02x bc%04x de%04x hl%04x sp%04x z%u c%u ime%u ly%u lcdc%02x cyc%u\n",
            pc < 0x4000 ? 0 : gbr.rom_bank, pc, gbr.a, gbr.bc, gbr.de, gbr.hl, gbr.sp,
            gbr.zr == 0, gbr.cf, gbr.ime, gbl_io[0x44], gbl_io[0x40], gbr.cyc);

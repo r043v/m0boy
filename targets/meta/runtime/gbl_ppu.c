@@ -1297,6 +1297,10 @@ static inline uint32_t ppu_next_event(void) {
     if (ly == 153 && !stage) return line_start + LY153_CMP;
     /* past this line's HBlank, the mode 0 source's next edge is on the next
      * line: the event of its first stage, not the batch's end */
+#if GBL_CGB
+    /* an HBlank DMA moves a block on every line: a batch would let it start late, by as much as nobody syncs */
+    if (gbl_hdma_active && ly < 143) return line_start + line_len(ly);
+#endif
     if (GBL_PPU_BATCH == 1 || (s & 0x20) || ((s & 0x08) && ly < 143)) return line_start + line_len(ly);
     /* Nothing observable happens inside a batch: the next line start that
      * matters is the batch end, VBlank, the LYC line, or the next frame. */

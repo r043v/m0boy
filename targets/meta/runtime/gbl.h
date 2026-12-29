@@ -459,6 +459,7 @@ extern uint32_t gbl_interp_instrs;
 extern uintptr_t gbl_stack_limit;   /* lowest C stack address gbl_exec may use */
 #ifdef GBL_TRACE
 void gbl_trace_hook(uint16_t pc);
+void gbl_stop_trace(uint16_t pc);
 #endif
 #ifdef GBL_COVERAGE
 void gbl_coverage_hit(uint16_t bank, uint16_t addr, int entry);
