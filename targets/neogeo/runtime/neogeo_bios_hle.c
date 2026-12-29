@@ -411,36 +411,6 @@ static const uint8_t handoff_11286[] = {
     0x13, 0xc0, 0x00, 0x3a, 0x00, 0x13, 0x13, 0xc0, 0x00, 0x3a, 0x00, 0x0d,
     0x4e, 0xf8, 0x01, 0x22,
 };
-/* $C13A3C: fill $500 VRAM words with $20 through the auto-increment port. */
-static const uint8_t vram_clear_code[] = {
-    0x52, 0x2d, 0x0a, 0xc2, 0x2b, 0x7c, 0x00, 0x10, 0xff, 0x00, 0x0a, 0xbe,
-    0x43, 0xf9, 0x00, 0x3c, 0x00, 0x02, 0x33, 0x7c, 0x00, 0x01, 0x00, 0x02,
-    0x30, 0x3c, 0x00, 0x20, 0x33, 0x7c, 0x70, 0x00, 0xff, 0xfe, 0x3e, 0x3c,
-    0x04, 0xff, 0x13, 0xc0, 0x00, 0x30, 0x00, 0x01, 0x32, 0x80, 0x51, 0xcf,
-    0xff, 0xf6, 0x53, 0x2d, 0x0a, 0xc2, 0x4e, 0x75,
-};
-/* $C1835E: FIX_CLEAR ($C004C2) - fill the fix layer with $FF then two
- * 32-word runs of $20, through the auto-increment VRAM port. */
-static const uint8_t fix_clear_code[] = {
-    0x41, 0xf9, 0x00, 0x3c, 0x00, 0x02, 0x31, 0x7c, 0x00, 0x01, 0x00, 0x02,
-    0x31, 0x7c, 0x70, 0x20, 0xff, 0xfe, 0x30, 0x3c, 0x00, 0xff, 0x32, 0x3c,
-    0x04, 0xbf, 0x4e, 0xba, 0x00, 0x18, 0x30, 0x3c, 0x00, 0x20, 0x32, 0x3c,
-    0x00, 0x1f, 0x4e, 0xba, 0x00, 0x0c, 0x31, 0x7c, 0x70, 0x00, 0xff, 0xfe,
-    0x32, 0x3c, 0x00, 0x1f,
-};
-/* $C18392: the shared word fill loop. */
-static const uint8_t vram_fill_loop[] = {
-    0x30, 0x80, 0x51, 0xc9, 0xff, 0xfc, 0x4e, 0x75,
-};
-/* $C1839A: background/fix fills ($FFF, 0, $BE00, then $FF with increment 2). */
-static const uint8_t vram_fill_code[] = {
-    0x41, 0xf9, 0x00, 0x3c, 0x00, 0x02, 0x31, 0x7c, 0x00, 0x01, 0x00, 0x02,
-    0x31, 0x7c, 0x80, 0x00, 0xff, 0xfe, 0x30, 0x3c, 0x0f, 0xff, 0x32, 0x3c,
-    0x01, 0xff, 0x4e, 0xba, 0xff, 0xdc, 0x70, 0x00, 0x32, 0x3c, 0x01, 0xff,
-    0x4e, 0xba, 0xff, 0xd2, 0x30, 0x3c, 0xbe, 0x00, 0x32, 0x3c, 0x01, 0xff,
-    0x4e, 0xba, 0xff, 0xc6, 0x31, 0x7c, 0x00, 0x00, 0xff, 0xfe, 0x30, 0x3c,
-    0x00, 0xff, 0x31, 0x7c, 0x00, 0x02, 0x00, 0x02, 0x72, 0x1f, 0x60, 0xb0,
-};
 
 /* $C11368..$C11379 */
 static const uint8_t dispatch_call[] = {
@@ -852,11 +822,6 @@ static void synth_rom(NgRom *rom)
      * addresses the game/BIOS call */
     memcpy(bytes + 0x11286, handoff_11286, sizeof handoff_11286);
     memcpy(bytes + 0x112d2, handoff_code, sizeof handoff_code);
-    /* the purge/VRAM tail it calls, at the same BIOS addresses */
-    memcpy(bytes + 0x13a3c, vram_clear_code, sizeof vram_clear_code);
-    memcpy(bytes + 0x1835e, fix_clear_code, sizeof fix_clear_code);
-    memcpy(bytes + 0x18392, vram_fill_loop, sizeof vram_fill_loop);
-    memcpy(bytes + 0x1839a, vram_fill_code, sizeof vram_fill_code);
     /* launch dispatch and the system services it calls, at their real
      * addresses so every pc-relative branch/jump lands like the BIOS */
     memcpy(bytes + 0x11368, dispatch_call, sizeof dispatch_call);
@@ -874,9 +839,6 @@ static void synth_rom(NgRom *rom)
     memcpy(bytes + 0x17e26, menu_17e26, sizeof menu_17e26);
     memcpy(bytes + 0x17e66, launch_jmp, sizeof launch_jmp);
     build_menu_messages(bytes);
-    /* JSR (d16,PC) to FIX_CLEAR and the sprite VRAM fill. */
-    static const uint8_t logo_clear[] = {0x4e,0xba,0x03,0xfa, 0x4e,0xba,0x04,0x32};
-    memcpy(bytes + 0x17f62, logo_clear, sizeof logo_clear);
     memcpy(bytes + 0x116ae, credit_apply, sizeof credit_apply);
     memcpy(bytes + 0x11752, credit_after_cb, sizeof credit_after_cb);
     memcpy(bytes + 0x11836, credit_11836, sizeof credit_11836);
@@ -3027,6 +2989,143 @@ static int bios_routine(NgMachine *m, uint32_t pc)
     return 1;
 }
 
+/* A word written to the VRAM port `addr` ($3C0000-$3C000D): address, data or modulo. */
+static void video_port_write(NgMachine *m, uint32_t addr, uint16_t value)
+{
+    ng_bios_hle_video_write(m, addr & 14, value);
+}
+
+/* jsr (d16,PC) at `pc`: the return address goes under the caller's stack. */
+static void bios_jsr(NgState *s, uint32_t a[8], uint32_t pc)
+{
+    a[7] = (a[7] - 4) & 0xffffff;
+    wram_wr32(s, a[7] & 0xffff, pc + 4);
+}
+
+/* The VRAM fills, served like bios_routine: one 68000 instruction per call, with its registers, flags,
+ * stack, port writes and time.  The launch hand-off calls $C13A3C, the logo calls FIX_CLEAR and LSP_1ST
+ * from $C17F62, and a game reaches both through the call table ($C004C2, $C004C8).
+ *   $C13A3C  the fix layer $7000..$74FF to tile $20, under the BIOS_USER_REQUEST latch $10FDC2
+ *   $C1835E  FIX_CLEAR: the fix layer, $FF then $20, through the shared loop $C18392
+ *   $C1839A  LSP_1ST: the sprite table $8000..$81FF with $FFF, 0 then $BE00, and $FF every other
+ *            word of $0000..$003E */
+static int bios_video(NgMachine *m, uint32_t pc)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    unsigned cycles = 0, instructions = 0;
+    uint32_t next = 0;                 /* every case names the address that follows its words */
+    int served = 1, rts = 0;
+    ng_bios_hle_regs(m, d, a);
+    switch (pc) {
+    /* $C13A3C: a5 = $10F300, the BIOS work base */
+    case 0xc13a3c: {                            /* addq.b #1,$AC2(a5) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        uint8_t *latch = &s->wram[(a[5] + 0xac2) & 0xffff];
+        *latch = (uint8_t)m68k_add_sr(&sr, *latch, 1, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x522D); next = 0xc13a40;
+        break;
+    }
+    case 0xc13a40:                              /* move.l #$0010FF00,$ABE(a5) */
+        wram_wr32(s, (a[5] + 0xabe) & 0xffff, 0x0010ff00);
+        O(0x2B7C); next = 0xc13a48;
+        break;
+    case 0xc13a48: a[1] = 0x3c0002; O(0x43F9); next = 0xc13a4e; break;       /* lea $003C0002,a1 */
+    case 0xc13a4e:                              /* move.w #$0001,$0002(a1): modulo 1 */
+        video_port_write(m, a[1] + 2, 0x0001); O(0x337C); next = 0xc13a54;
+        break;
+    case 0xc13a54: d[0] = (d[0] & 0xffff0000u) | 0x0020; O(0x303C); next = 0xc13a58; break;   /* move.w #$0020,d0 */
+    case 0xc13a58:                              /* move.w #$7000,-$0002(a1): address */
+        video_port_write(m, a[1] - 2, 0x7000); O(0x337C); next = 0xc13a5e;
+        break;
+    case 0xc13a5e: d[7] = (d[7] & 0xffff0000u) | 0x04ff; O(0x3E3C); next = 0xc13a62; break;   /* move.w #$04FF,d7 */
+    case 0xc13a62:                              /* move.b d0,$300001: the watchdog */
+        ng_poke(m, 0x300001, (uint8_t)d[0]); O(0x13C0); next = 0xc13a68;
+        break;
+    case 0xc13a68: video_port_write(m, a[1], (uint16_t)d[0]); O(0x3280); next = 0xc13a6a; break;   /* move.w d0,(a1) */
+    case 0xc13a6a:                              /* dbra d7,$C13A62 */
+        d[7] = (d[7] & 0xffff0000u) | ((d[7] - 1) & 0xffff);
+        if ((d[7] & 0xffff) != 0xffff) { next = 0xc13a62; BR(10); } else { next = 0xc13a6e; BR(14); }
+        break;
+    case 0xc13a6e: {                            /* subq.b #1,$AC2(a5) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        uint8_t *latch = &s->wram[(a[5] + 0xac2) & 0xffff];
+        *latch = (uint8_t)m68k_sub_sr(&sr, *latch, 1, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x532D); next = 0xc13a72;
+        break;
+    }
+    case 0xc13a72: O(0x4E75); rts = 1; break;   /* rts */
+
+    /* $C1835E: FIX_CLEAR */
+    case 0xc1835e: a[0] = 0x3c0002; O(0x41F9); next = 0xc18364; break;       /* lea $003C0002,a0 */
+    case 0xc18364:                              /* move.w #$0001,$0002(a0) */
+        video_port_write(m, a[0] + 2, 0x0001); O(0x317C); next = 0xc1836a;
+        break;
+    case 0xc1836a:                              /* move.w #$7020,-$0002(a0) */
+        video_port_write(m, a[0] - 2, 0x7020); O(0x317C); next = 0xc18370;
+        break;
+    case 0xc18370: d[0] = (d[0] & 0xffff0000u) | 0x00ff; O(0x303C); next = 0xc18374; break;   /* move.w #$00FF,d0 */
+    case 0xc18374: d[1] = (d[1] & 0xffff0000u) | 0x04bf; O(0x323C); next = 0xc18378; break;   /* move.w #$04BF,d1 */
+    case 0xc18378: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc18392; break;     /* jsr $C18392(pc) */
+    case 0xc1837c: d[0] = (d[0] & 0xffff0000u) | 0x0020; O(0x303C); next = 0xc18380; break;   /* move.w #$0020,d0 */
+    case 0xc18380: d[1] = (d[1] & 0xffff0000u) | 0x001f; O(0x323C); next = 0xc18384; break;   /* move.w #$001F,d1 */
+    case 0xc18384: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc18392; break;     /* jsr $C18392(pc) */
+    case 0xc18388:                              /* move.w #$7000,-$0002(a0) */
+        video_port_write(m, a[0] - 2, 0x7000); O(0x317C); next = 0xc1838e;
+        break;
+    case 0xc1838e: d[1] = (d[1] & 0xffff0000u) | 0x001f; O(0x323C); next = 0xc18392; break;   /* move.w #$001F,d1: into the loop */
+
+    /* $C18392: the shared fill loop */
+    case 0xc18392: video_port_write(m, a[0], (uint16_t)d[0]); O(0x3080); next = 0xc18394; break;   /* move.w d0,(a0) */
+    case 0xc18394:                              /* dbra d1,$C18392 */
+        d[1] = (d[1] & 0xffff0000u) | ((d[1] - 1) & 0xffff);
+        if ((d[1] & 0xffff) != 0xffff) { next = 0xc18392; BR(10); } else { next = 0xc18398; BR(14); }
+        break;
+    case 0xc18398: O(0x4E75); rts = 1; break;   /* rts */
+
+    /* $C1839A: LSP_1ST */
+    case 0xc1839a: a[0] = 0x3c0002; O(0x41F9); next = 0xc183a0; break;       /* lea $003C0002,a0 */
+    case 0xc183a0:                              /* move.w #$0001,$0002(a0) */
+        video_port_write(m, a[0] + 2, 0x0001); O(0x317C); next = 0xc183a6;
+        break;
+    case 0xc183a6:                              /* move.w #$8000,-$0002(a0) */
+        video_port_write(m, a[0] - 2, 0x8000); O(0x317C); next = 0xc183ac;
+        break;
+    case 0xc183ac: d[0] = (d[0] & 0xffff0000u) | 0x0fff; O(0x303C); next = 0xc183b0; break;   /* move.w #$0FFF,d0 */
+    case 0xc183b0: d[1] = (d[1] & 0xffff0000u) | 0x01ff; O(0x323C); next = 0xc183b4; break;   /* move.w #$01FF,d1 */
+    case 0xc183b4: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc18392; break;     /* jsr $C18392(pc) */
+    case 0xc183b8: d[0] = 0; O(0x7000); next = 0xc183ba; break;               /* moveq #0,d0 */
+    case 0xc183ba: d[1] = (d[1] & 0xffff0000u) | 0x01ff; O(0x323C); next = 0xc183be; break;   /* move.w #$01FF,d1 */
+    case 0xc183be: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc18392; break;     /* jsr $C18392(pc) */
+    case 0xc183c2: d[0] = (d[0] & 0xffff0000u) | 0xbe00; O(0x303C); next = 0xc183c6; break;   /* move.w #$BE00,d0 */
+    case 0xc183c6: d[1] = (d[1] & 0xffff0000u) | 0x01ff; O(0x323C); next = 0xc183ca; break;   /* move.w #$01FF,d1 */
+    case 0xc183ca: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc18392; break;     /* jsr $C18392(pc) */
+    case 0xc183ce:                              /* move.w #$0000,-$0002(a0) */
+        video_port_write(m, a[0] - 2, 0x0000); O(0x317C); next = 0xc183d4;
+        break;
+    case 0xc183d4: d[0] = (d[0] & 0xffff0000u) | 0x00ff; O(0x303C); next = 0xc183d8; break;   /* move.w #$00FF,d0 */
+    case 0xc183d8:                              /* move.w #$0002,$0002(a0): modulo 2 */
+        video_port_write(m, a[0] + 2, 0x0002); O(0x317C); next = 0xc183de;
+        break;
+    case 0xc183de: d[1] = 0x1f; O(0x721F); next = 0xc183e0; break;            /* moveq #$1F,d1 */
+    case 0xc183e0: next = 0xc18392; BR(10); break;                           /* bra.s $C18392 */
+
+    /* $C17F62: the logo's two calls */
+    case 0xc17f62: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc1835e; break;     /* jsr FIX_CLEAR */
+    case 0xc17f66: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc1839a; break;     /* jsr LSP_1ST */
+    default:
+        served = 0;
+    }
+    if (served) {
+        ng_bios_hle_set_regs(m, d, a);
+        if (rts) ng_bios_hle_return(m); else ng_set_pc(m, next);
+        ng_bios_hle_work(m, cycles, instructions);
+    }
+    return served;
+}
+
 int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
 {
     (void)op;
@@ -3112,7 +3211,7 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
         if (h->menu_active) return 0;   /* let the parked bra loop run */
         return 1;                       /* launched: PC is now $122 */
     }
-    if (!h->keep_rom && bios_routine(m, pc)) return 1;
+    if (!h->keep_rom && (bios_routine(m, pc) || bios_video(m, pc))) return 1;
     if (pc == 0xc18462 && !h->keep_rom) {
         controller_setup(m, 0, 0);
         ng_bios_hle_return(m);
