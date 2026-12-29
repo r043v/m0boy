@@ -576,10 +576,13 @@ std::string translate(Platform& platform, std::vector<ProfileEntry> profile,
     unsigned bits = 4;
     while ((size_t(1) << bits) < entries.size() * 2) bits++;
     const size_t slots = size_t(1) << bits;
-    auto slot_of = [&](uint16_t pc, uint64_t ctx) {
-        uint64_t h64 = uint64_t(pc) * 0x9E3779B97F4A7C15ull + ctx * 0xFF51AFD7ED558CCDull;
-        if (platform.lookup_hash32())
-            h64 = uint64_t((uint32_t(ctx) << 16) | pc) * 0x9E3779B1u;
+    auto slot_of = [&](uint16_t pc, uint64_t ctx) -> unsigned {
+        if (platform.lookup_hash32()) {
+            /* the emitted lookup is a 32-bit multiply; build the same slot */
+            const uint32_t h32 = (uint32_t)((uint32_t(ctx) << 16) | pc) * 0x9E3779B1u;
+            return h32 >> (32 - bits);
+        }
+        const uint64_t h64 = uint64_t(pc) * 0x9E3779B97F4A7C15ull + ctx * 0xFF51AFD7ED558CCDull;
         return unsigned((uint32_t(h64) ^ uint32_t(h64 >> 32)) >> (32 - bits));
     };
     std::vector<uint32_t> slot(slots, empty);

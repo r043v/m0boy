@@ -854,6 +854,11 @@ if(BUILD_TESTS)
     if(NOT Python3_EXECUTABLE)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
     endif()
+    # external 6502 corpus (nestest.nes through M0BOY_NES_CORPUS, never in the tree)
+    add_test(NAME nes_reference_corpus
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/nes_corpus.py"
+                "$<TARGET_FILE:m0recomp>" "${CMAKE_CURRENT_BINARY_DIR}/nes_corpus")
+    set_tests_properties(nes_reference_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
     # a Saturn disc nobody has run: its code is found from its first program alone
     add_test(NAME saturn_unseen_disc COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_unseen_disc_test.py "$<TARGET_FILE:m0recomp>")
     add_test(NAME snes_native_end_to_end
