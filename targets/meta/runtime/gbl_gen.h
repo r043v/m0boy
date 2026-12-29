@@ -63,7 +63,8 @@ static inline __attribute__((always_inline)) uint8_t gbl_gen_port_rd_const(uint8
     default:
         if (n >= 0x10 && n < 0x40) return gbl_apu_read(n);
         if (n >= 0x40 && n < 0x4C) return gbl_ppu_read(n);
-        if (n == 0x03 || (n >= 0x08 && n < 0x0F) || (n >= 0x4C && n < 0x80)) return 0xFF;
+        if (n == 0x03 || (n >= 0x08 && n < 0x0F)) return 0xFF;
+        if (n >= 0x4C && n < 0x80) return gbl_io_rd(n); /* KEY1, VBK, SVBK, HDMA, palettes in CGB; 0xFF on DMG */
         return gbl_io[n];
     }
 }
