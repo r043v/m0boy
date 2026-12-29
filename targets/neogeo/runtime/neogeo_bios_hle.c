@@ -5558,6 +5558,9 @@ static int boot_from_cart(NgMachine *m)
      * the pulse/data origins are board counters, not part of the cartridge
      * contract, and a wrong origin shifts the $320001 RTC bit the game polls */
     s->rtc_shift = 0;
+    /* SP-S2 strobes shift mode at cycle 56023402. Reading the date
+     * clocks out the serial bits but leaves the command latched. */
+    if (euro) s->rtc_command = 1;
     s->rtc_pulse_origin = 50516290;
     s->rtc_data_origin = 56022228;
     s->rtc_half_period = 1464;
