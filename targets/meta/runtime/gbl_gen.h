@@ -5,6 +5,10 @@
 #include "gbl.h"
 #include "gbl_config.h"
 #include "gbl_options.h"
+#if GBL_CGB
+extern uint8_t gbl_key1, gbl_cgb;
+void gbl_speed_switch(void); /* STOP in translated code */
+#endif
 
 #if GBL_VRAM_HOOK
 #define GBL_VRAM_WR(off, v) gbl_vram_wr((off), (v))

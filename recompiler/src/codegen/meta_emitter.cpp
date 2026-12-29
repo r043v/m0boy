@@ -1515,10 +1515,40 @@ void Generator::detect_spin_loops() {
             else spin_loops_++;
         }
     }
+    /* A port counts no cycles: a loop that reads hardware and is not one of the waits above would never see the
+     * hardware move.  Charge each of its laps and serve the events on the way back. */
+    if (!opt_.port) return;
+    for (const std::vector<size_t>& reg : regions_) {
+        for (const size_t k : reg) {
+            Ins& b = ins_[k];
+            if (b.spin || (b.flow != Flow::Jump && b.flow != Flow::JumpCond) || b.target > b.addr ||
+                b.addr - b.target > 256)
+                continue;
+            int period = b.cycles + (b.flow == Flow::JumpCond ? b.extra : 0);
+            bool timed = false;
+            for (uint16_t a = b.target; a < b.addr;) {
+                const Ins* in = find(b.bank, a);
+                if (!in) break;
+                period += in->cycles;
+                timed |= in->op == 0xF2 || (in->op == 0xF0 && spin_const_kind(uint16_t(0xFF00 | in->n8))) ||
+                         (in->op == 0xFA && spin_const_kind(in->n16));
+                a = in->next();
+            }
+            if (!timed) continue;
+            b.spin = 4;
+            b.spin_period = static_cast<uint16_t>(period);
+        }
+    }
 }
 
 void Generator::emit_spin(std::ostringstream& o, const Ins& in) {
     const int period = in.spin_period;
+    if (in.spin == 4) {
+        /* G is the live state: GBL_PORT_FLUSH writes it over gbr, a charge made there would be lost */
+        o << "    G.cyc += " << period << "; if ((int32_t)(G.cyc - gbr.next_evt) >= 0) { GBL_PORT_FLUSH(); gbl_sync(); "
+             "if (gbl_event(" << hex(in.target, 4) << ")) return; GBL_PORT_RELOAD(); }\n";
+        return;
+    }
     if (in.spin == 1) {
         if (opt_.port)
             o << "    GBL_PORT_FLUSH(); if (gbl_gen_port_wait(" << hex(in.target, 4)
@@ -1872,7 +1902,15 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
         emit_cb(o, in, cb_timed);
     } else {
         switch (op) {
-        case 0x00: case 0x10: break;
+        case 0x00: break;
+        case 0x10: /* STOP: with KEY1 armed a CGB changes speed, as the interpreter does; a NOP otherwise */
+            if (opt_.cgb && rom_.header().is_cgb) {
+                flush(o);
+                if (opt_.port) o << "    GBL_PORT_FLUSH();\n";
+                o << "    if (gbl_cgb && (gbl_key1 & 1)) gbl_speed_switch();\n";
+                if (opt_.port) o << "    GBL_PORT_RELOAD();\n";
+            }
+            break;
         case 0x01: case 0x11: case 0x21: case 0x31:
             o << "    " << kR16[op >> 4] << " = " << hex(in.n16, 4) << ";\n";
             break;
