@@ -415,14 +415,6 @@ static const uint8_t wait_code[] = {
     0x13, 0xfc, 0x00, 0x01, 0x00, 0x10, 0xfe, 0x8c, 0x4a, 0x39, 0x00, 0x10,
     0xfe, 0x8c, 0x66, 0xf8, 0x4e, 0x75,
 };
-/* $C18462: clear four controller slots and release $380001. */
-static const uint8_t purge_code[] = {
-    0x4b, 0xf9, 0x00, 0x10, 0xf3, 0x00, 0x49, 0xfa, 0xff, 0x98, 0x45, 0xf9,
-    0x00, 0x38, 0x00, 0x01, 0x70, 0x00, 0x1b, 0x40, 0x0a, 0x94, 0x1b, 0x40,
-    0x0a, 0x9a, 0x1b, 0x40, 0x0a, 0xa0, 0x1b, 0x40, 0x0a, 0xa6, 0x10, 0x39,
-    0x00, 0x30, 0x00, 0x01, 0x02, 0x00, 0x00, 0x04, 0x66, 0x06, 0x1b, 0x7c,
-    0x00, 0x03, 0x0a, 0x94, 0x14, 0xbc, 0x00, 0x00, 0x4e, 0x75,
-};
 /* $C13A3C: fill $500 VRAM words with $20 through the auto-increment port. */
 static const uint8_t vram_clear_code[] = {
     0x52, 0x2d, 0x0a, 0xc2, 0x2b, 0x7c, 0x00, 0x10, 0xff, 0x00, 0x0a, 0xbe,
@@ -872,7 +864,6 @@ static void synth_rom(NgRom *rom)
     memcpy(bytes + 0x112d2, handoff_code, sizeof handoff_code);
     memcpy(bytes + 0x1870c, wait_code, sizeof wait_code);
     /* the purge/VRAM tail it calls, at the same BIOS addresses */
-    memcpy(bytes + 0x18462, purge_code, sizeof purge_code);
     memcpy(bytes + 0x13a3c, vram_clear_code, sizeof vram_clear_code);
     memcpy(bytes + 0x1835e, fix_clear_code, sizeof fix_clear_code);
     memcpy(bytes + 0x18392, vram_fill_loop, sizeof vram_fill_loop);
@@ -2311,6 +2302,39 @@ static void debit_slot(NgState *s, unsigned slot, unsigned amount)
     else *balance -= amount + ((*balance & 15) < (amount & 15) ? 6 : 0);
 }
 
+/* The routine at $C18462, called through the table or directly by the launch hand-off. `cycles` and
+ * `instructions` are what the caller already spent; the final rts is charged here, the return is the caller's. */
+static void controller_setup(NgMachine *m, unsigned cycles, unsigned instructions)
+{
+    /* $C18462: initialise the four controller records and
+     * release the system latch.  The host feeds the pads through the
+     * memory-mapped ports, so the routine only reads $300001 (system DIP
+     * word: bit 2 marks the controller type) and writes $380001; there is
+     * nothing to scan or latch here.  The register residue is part of the
+     * contract: the routine leaves a5=$10F300, a4=$C18402, a2=$380001 and
+     * d0 = $300001 & 4 behind. */
+    uint8_t *w = ng_state(m)->wram;
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    O(0x4BF9); a[5] = 0x10f300;             /* lea $10F300,a5 */
+    O(0x49FA); a[4] = 0xc18402;             /* lea $C18402(pc),a4 */
+    O(0x45F9); a[2] = 0x380001;             /* lea $380001,a2 */
+    O(0x7000); d[0] = 0;                    /* moveq #0,d0 */
+    O(0x1B40); w[0xFD94] = 0;               /* move.b d0,$A94(a5) */
+    O(0x1B40); w[0xFD9A] = 0;               /* move.b d0,$A9A(a5) */
+    O(0x1B40); w[0xFDA0] = 0;               /* move.b d0,$AA0(a5) */
+    O(0x1B40); w[0xFDA6] = 0;               /* move.b d0,$AA6(a5) */
+    O(0x1039); unsigned d0 = ng_peek16(m, 0x300001) & 0xff;
+    O(0x0200); d0 &= 4;                     /* andi.b #4,d0 */
+    if (d0) BR(10);                         /* bne.s $C18496 (skip) */
+    else { BR(8); O(0x1B7C); w[0xFD94] = 3; }  /* move.b #3,$A94(a5) */
+    d[0] = (d[0] & 0xffffff00u) | d0;       /* move.b only touches d0 low */
+    O(0x14BC); ng_poke(m, 0x380001, 0x00);  /* move.b #0,(a2) */
+    O(0x4E75);                              /* rts */
+    ng_bios_hle_set_regs(m, d, a);
+    ng_bios_hle_work(m, cycles, instructions);
+}
+
 static int service(NgMachine *m, const Hook *hk)
 {
     NgState *s = ng_state(m);
@@ -2533,37 +2557,9 @@ static int service(NgMachine *m, const Hook *hk)
         ng_bios_hle_work(m, cycles, instructions);
         break;
     }
-    case H_CONTROLLER_SETUP: {
-        /* $C004D4 -> $C18462: initialise the four controller records and
-         * release the system latch.  The host feeds the pads through the
-         * memory-mapped ports, so the routine only reads $300001 (system DIP
-         * word: bit 2 marks the controller type) and writes $380001; there is
-         * nothing to scan or latch here.  The register residue is part of the
-         * contract: the routine leaves a5=$10F300, a4=$C18402, a2=$380001 and
-         * d0 = $300001 & 4 behind. */
-        unsigned cycles = m68k_cycles(0x4EF9), instructions = 1;   /* jmp abs.l */
-        uint8_t *w = s->wram;
-        uint32_t d[8], a[8];
-        ng_bios_hle_regs(m, d, a);
-        O(0x4BF9); a[5] = 0x10f300;             /* lea $10F300,a5 */
-        O(0x49FA); a[4] = 0xc18402;             /* lea $C18402(pc),a4 */
-        O(0x45F9); a[2] = 0x380001;             /* lea $380001,a2 */
-        O(0x7000); d[0] = 0;                    /* moveq #0,d0 */
-        O(0x1B40); w[0xFD94] = 0;               /* move.b d0,$A94(a5) */
-        O(0x1B40); w[0xFD9A] = 0;               /* move.b d0,$A9A(a5) */
-        O(0x1B40); w[0xFDA0] = 0;               /* move.b d0,$AA0(a5) */
-        O(0x1B40); w[0xFDA6] = 0;               /* move.b d0,$AA6(a5) */
-        O(0x1039); unsigned d0 = ng_peek16(m, 0x300001) & 0xff;
-        O(0x0200); d0 &= 4;                     /* andi.b #4,d0 */
-        if (d0) BR(10);                         /* bne.s $C18496 (skip) */
-        else { BR(8); O(0x1B7C); w[0xFD94] = 3; }  /* move.b #3,$A94(a5) */
-        d[0] = (d[0] & 0xffffff00u) | d0;       /* move.b only touches d0 low */
-        O(0x14BC); ng_poke(m, 0x380001, 0x00);  /* move.b #0,(a2) */
-        O(0x4E75);                              /* rts */
-        ng_bios_hle_set_regs(m, d, a);
-        ng_bios_hle_work(m, cycles, instructions);
-        break;                                  /* common return pops game_ret */
-    }
+    case H_CONTROLLER_SETUP:    /* $C004D4: jmp $C18462 */
+        controller_setup(m, m68k_cycles(0x4EF9), 1);
+        break;                  /* common return pops game_ret */
     case H_FIX_CLEAR:   /* $C004C2: jmp $C1835E, run the guest fill */
         ng_bios_hle_work(m, m68k_cycles(0x4EF9), 1);
         ng_set_pc(m, 0xc1835e);
@@ -3075,6 +3071,11 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
         hle_menu_tick(m);
         if (h->menu_active) return 0;   /* let the parked bra loop run */
         return 1;                       /* launched: PC is now $122 */
+    }
+    if (pc == 0xc18462 && !h->keep_rom) {
+        controller_setup(m, 0, 0);
+        ng_bios_hle_return(m);
+        return 1;
     }
     const Hook *hk = hook_at(pc);
     if (hk && hk->kind == H_RESET && !h->keep_rom) {
