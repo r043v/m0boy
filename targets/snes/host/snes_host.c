@@ -31,8 +31,8 @@ extern const uint8_t snes_rom[];
 extern int snes_native;
 #endif
 
-/* --sync-log: `sp <clock> <pc>` lines for `desync syncpoints`.  Consecutive
- * identical points are collapsed. */
+/* --sync-log: `sp <clock> <pc>` lines for `desync syncpoints`, consecutive
+ * identical points collapsed, and `st <clock> <pc>` where each slice ended. */
 static FILE *sync_log;
 static uint64_t sync_last_clock;
 static uint32_t sync_last_pc;
@@ -46,6 +46,11 @@ static void snes_sync_log(uint32_t pc24, uint32_t cycles, uint32_t slow)
     sync_last_pc = pc24;
     sync_have_last = 1;
     fprintf(sync_log, "sp %llu %06x\n", (unsigned long long)clock, pc24);
+}
+
+static void snes_sync_log_stop(uint32_t pc24, uint32_t cycles, uint32_t slow)
+{
+    if (sync_log) fprintf(sync_log, "st %llu %06x\n", (unsigned long long)(6ULL * cycles + slow), pc24);
 }
 
 /* the 65816 interpreter calls these every instruction when the build
@@ -348,6 +353,7 @@ int main(int argc, char **argv) {
         sync_log = fopen(sync_path, "w");
         if (!sync_log) { fprintf(stderr, "cannot write %s\n", sync_path); return 2; }
         snes_sync_trace = snes_sync_log;
+        snes_sync_stop_trace = snes_sync_log_stop;
     }
     pc_input_t script = {0};
     if (input_path && !pc_input_load(&script, input_path, names, 12)) return 2;

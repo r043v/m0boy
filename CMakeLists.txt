@@ -885,6 +885,10 @@ if(BUILD_TESTS)
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
     # a Saturn disc nobody has run: its code is found from its first program alone
     add_test(NAME saturn_unseen_disc COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_unseen_disc_test.py "$<TARGET_FILE:m0recomp>")
+    add_test(NAME snes_fidelity
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/snes_fidelity.py"
+                "$<TARGET_FILE:m0recomp>" "${CMAKE_CURRENT_BINARY_DIR}/snes_fidelity")
+    set_tests_properties(snes_fidelity PROPERTIES TIMEOUT 600)
     add_test(NAME snes_native_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_e2e.py"
                 "$<TARGET_FILE:m0recomp>")
@@ -1117,6 +1121,10 @@ if(BUILD_TESTS)
     )
     set_tests_properties(nes_end_to_end PROPERTIES TIMEOUT 300
         ENVIRONMENT "M0RECOMP=$<TARGET_FILE:m0recomp>")
+    add_test(NAME pce_fidelity
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/pce_fidelity.py"
+                "$<TARGET_FILE:m0recomp>" "${CMAKE_CURRENT_BINARY_DIR}/pce_fidelity")
+    set_tests_properties(pce_fidelity PROPERTIES TIMEOUT 600)
     add_test(NAME pce_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_pce_e2e.py"
     )

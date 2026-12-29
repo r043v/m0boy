@@ -183,6 +183,9 @@ static int snes_virt_active;
 static int snes_virt_ops;
 static uint64_t snes_virt_master;
 static int snes_refresh_in_insn;
+/* The interpreter keeps the bus position of the previous instruction of its slice, and an interrupt entry charges
+ * the DRAM refresh against it.  Set by the recompiled loop when that previous instruction ran before this call. */
+static int snes_virt_carry;
 static int32_t snes_wrap_len;
 static int mdma_prefetch_interrupt;
 uint32_t snes_slice_phys_limit;
@@ -706,9 +709,12 @@ static inline int snes_io_irq_opcode(unsigned op) {
 } while (0)
 
 void (*snes_sync_trace)(uint32_t pc24, uint32_t cycles, uint32_t slow);
+void (*snes_sync_stop_trace)(uint32_t pc24, uint32_t cycles, uint32_t slow);
 static void snes_sync_stop(const snes_cpu_t *cpu) {
-    if (snes_sync_trace && cpu == &machine.cpu)
-        snes_sync_trace((uint32_t)cpu->k << 16 | cpu->pc, cpu->cycles, cpu->slow);
+    if (cpu != &machine.cpu) return;
+    const uint32_t at = (uint32_t)cpu->k << 16 | cpu->pc;
+    if (snes_sync_trace) snes_sync_trace(at, cpu->cycles, cpu->slow);
+    if (snes_sync_stop_trace) snes_sync_stop_trace(at, cpu->cycles, cpu->slow);
 }
 #ifdef SNES_NATIVE
 static void snes_interp(snes_cpu_t *cpu, uint32_t until);
@@ -836,6 +842,22 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         }
         pc_set = 0;
         fired_ = 0;
+        if (snes_virt_carry) {
+            snes_virt_carry = 0;
+            if (cpu == &machine.cpu && !machine.s9x_idle_skip && !snes_virt_active &&
+                (cpu->nmi_pending || cpu->irq_line)) {
+                const uint32_t cyc_now_ = until - (uint32_t)budget;
+                const int64_t off_ = 6LL * ((int64_t)cyc_now_ + (int64_t)machine.dma_stolen -
+                                            (int64_t)machine.line_start) +
+                                     (int64_t)cpu->slow + (int64_t)machine.dma_frac -
+                                     (int64_t)(snes_ppu_line_master(machine.scanline) % 6u);
+                snes_virt_hc = (int32_t)off_;
+                if (!machine.virt_line_pending) snes_virt_line_cur = (int32_t)machine.scanline;
+                snes_virt_master = 6ULL * ((uint64_t)cyc_now_ + (uint64_t)machine.dma_total) +
+                                   (uint64_t)cpu->slow + machine.dma_frac;
+                snes_virt_active = 1;
+            }
+        }
         if (prefetched) --pc_;
         if ((!prefetched || mdma_prefetch_interrupt) && cpu->nmi_pending) {
             /* snes9x holds the dispatch for NMITriggerPoint main-loop
@@ -860,6 +882,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
                     cpu->nmi_delay = 0;
                     if (cpu == &machine.cpu) machine.nmi_arm_master = 0;
                     INTERRUPT(cpu->vec_custom ? cpu->vec_nmi : (e_ ? 0xFFFA : 0xFFEA));
+                    snes_refresh_in_insn = 0; /* the entry's own refresh does not end the slice */
                     if (machine.s9x_idle_skip) { cpu->slow += e_ ? 6u : 12u; budget -= snes_settle(cpu); }
                     else budget -= e_ ? 7 : 8;
                     if (prefetched) { machine.mdma_prefetch = machine.mdma_prefetched = 0; mdma_prefetch_interrupt = 0; }
@@ -895,6 +918,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             if (take_irq) {
                 if (prefetched) { machine.mdma_prefetch = machine.mdma_prefetched = 0; mdma_prefetch_interrupt = 0; }
                 INTERRUPT(cpu->vec_custom ? cpu->vec_irq : (e_ ? 0xFFFE : 0xFFEE));
+                snes_refresh_in_insn = 0; /* the entry's own refresh does not end the slice */
                 if (machine.s9x_idle_skip) { cpu->slow += e_ ? 6u : 12u; budget -= snes_settle(cpu); }
                 else budget -= e_ ? 7 : 8;
                 SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
@@ -1657,8 +1681,18 @@ static int32_t snes_native_window(const snes_cpu_t *cpu, int32_t budget, unsigne
     if (!machine.hdma_triggered && machine.scanline < machine.vblank_line) SNES_EVENT(1104);
     if (!machine.hdma_init_triggered && machine.scanline == 0) SNES_EVENT(12 + machine.dma_d);
     if (machine.scanline + 1u >= snes_scanline_count()) SNES_EVENT(snes_virt_line_len(machine.scanline));
+    /* about to raise the H/V interrupt: the interpreter replaces an instruction's last internal cycle by a read
+     * of the next opcode once the comparator has matched */
+    if (snes_irq_compare_pending()) SNES_EVENT(((int)machine.htime + 1) * 4 + 14);
 #undef SNES_EVENT
-    return (int32_t)((room - (int64_t)margin) / 6);
+    int64_t window = (room - (int64_t)margin) / 6;
+    /* HDMA that stole cycles earlier in the slice ends it at a physical limit, which the interpreter tests before
+     * each instruction: no recompiled instruction may start at or after it */
+    if (snes_slice_phys_limit) {
+        const int64_t left = (int64_t)snes_slice_phys_limit - (int64_t)machine.dma_stolen - (int64_t)cycles;
+        if (left < window) window = left;
+    }
+    return (int32_t)window;
 }
 
 /* One iteration of a BRA/JMP-to-itself wait loop that falls inside the
@@ -1732,7 +1766,6 @@ static void __attribute__((noinline)) snes_self_branch_step(snes_cpu_t *cpu, uin
     }
     budget -= (int32_t)left;
     cpu->cycles = until - (uint32_t)budget;
-    snes_refresh_in_insn = 0;
     snes_virt_active = 0;
     snes_slice_phys_limit = 0;
 }
@@ -1742,6 +1775,7 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
      * runs the interpreter */
     if (!snes_native || machine.s9x_idle_skip) { snes_interp(cpu, until); snes_sync_stop(cpu); return; }
     int32_t budget = (int32_t)(until - cpu->cycles);
+    const int32_t whole = budget; /* less than this: an instruction of the slice has run */
     cpu->until = until;
 #ifdef M0_COV_AVAILABLE
     const int report = m0_cov_on(SNES_COV_HEADER);
@@ -1789,7 +1823,7 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
                     snes_slice_phys_limit = limit;
                     cpu->until = until;
                     budget = (int32_t)(until - cpu->cycles);
-                    if (machine.mdma_mask || snes_slice_done) break;
+                    if (machine.mdma_mask || snes_slice_done || snes_refresh_in_insn) break;
                     continue;
                 }
             }
@@ -1832,11 +1866,13 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
         /* one instruction: a budget of one cycle is spent by any of them */
         const uint32_t limit = snes_slice_phys_limit;
         cpu->cycles = until - (uint32_t)budget;
+        snes_virt_carry = budget != whole;
         snes_interp(cpu, cpu->cycles + 1u);
         snes_slice_phys_limit = limit;
         cpu->until = until;
         budget = (int32_t)(until - cpu->cycles);
-        if (machine.mdma_mask || snes_slice_done) break;
+        /* the interpreter ends its slice after the instruction that paid the DRAM refresh */
+        if (machine.mdma_mask || snes_slice_done || snes_refresh_in_insn) break;
     }
     cpu->cycles = until - (uint32_t)budget;
     snes_sync_stop(cpu);
