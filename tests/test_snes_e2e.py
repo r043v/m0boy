@@ -105,6 +105,54 @@ def build_timing_rom():
     return bytes(rom)
 
 
+def build_modes_rom():
+    """XCE both ways, one routine decoded with 16- then 8-bit A at the same PC,
+    JSL/RTL, PLB, and an indexed long read that crosses $80FFFF."""
+    rom = bytearray([0xea] * 0x8000)
+    code = bytes([
+        0x78, 0x18, 0xfb, 0xc2, 0x30,        # SEI, native mode, REP #$30
+        0x20, 0x80, 0x80, 0x8d, 0x10, 0x00,  # JSR $8080: LDA #$EA01
+        0xe2, 0x20,                          # SEP #$20
+        0x20, 0x80, 0x80, 0x8d, 0x12, 0x00,  # JSR $8080: LDA #$01, NOP
+        0x22, 0x90, 0x80, 0x80, 0x8d, 0x13, 0x00,   # JSL $808090
+        0xa9, 0x80, 0x48, 0xab,              # DBR = $80
+        0xad, 0x00, 0x80, 0x8d, 0x14, 0x00,  # LDA $8000
+        0xa9, 0x5a, 0x8d, 0x00, 0x00,        # a marker at $81:0000 (WRAM mirror)
+        0xa2, 0x01, 0x00,                    # LDX #$0001
+        0xbf, 0xff, 0xff, 0x80, 0x8d, 0x15, 0x00,   # LDA $80FFFF,X
+        0x38, 0xfb, 0xa9, 0x33, 0x8d, 0x16, 0x00,   # emulation mode
+        0x18, 0xfb, 0xe2, 0x30, 0x8d, 0x17, 0x00,   # native again
+        0x80, 0xfe,                          # BRA self
+    ])
+    rom[0:len(code)] = code
+    rom[0x80:0x84] = bytes([0xa9, 0x01, 0xea, 0x60])
+    rom[0x90:0x93] = bytes([0xa9, 0x77, 0x6b])
+    rom[0x7fd5] = 0x20
+    rom[0x7ffc:0x7ffe] = bytes([0x00, 0x80])
+    return bytes(rom)
+
+
+def check_modes(cli, root):
+    image = root / 'modes.sfc'
+    image.write_bytes(build_modes_rom())
+    seed = root / 'modes-seed'
+    run(cli, '--system', 'snes', image, '--target', 'desktop', '--output-prefix', 'modes', '-o', seed, '--nes-interp')
+    run('cmake', '-G', 'Ninja', '-S', seed / 'host', '-B', root / 'modes-seed-build')
+    run('cmake', '--build', root / 'modes-seed-build')
+    cov = root / 'modes.cov'
+    run(root / 'modes-seed-build' / 'modes_host', '--frames', '2', '--interp', '--coverage', cov)
+    project = root / 'modes-project'
+    run(cli, '--system', 'snes', image, '--target', 'desktop', '--output-prefix', 'modes', '-o', project,
+        '--meta-precise', '--coverage', cov)
+    run('cmake', '-G', 'Ninja', '-S', project / 'host', '-B', root / 'modes-build')
+    run('cmake', '--build', root / 'modes-build')
+    host = root / 'modes-build' / 'modes_host'
+    native = run(host, '--frames', '2')
+    interp = run(host, '--frames', '2', '--interp')
+    if native != interp:
+        raise AssertionError(f'modes: native: {native}interpreter: {interp}')
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
@@ -144,6 +192,7 @@ def main():
         ppm = capture.read_bytes()
         if ppm != header + bytes([255, 0, 0]) * (256 * 224):
             raise AssertionError('unexpected backdrop capture')
+        check_modes(sys.argv[1], root)
         script = root / 'input.txt'
         script.write_text('0 b\n')
         scripted = run(host, '--frames', '2', '--input', script)
