@@ -2619,14 +2619,20 @@ static void logo_finish_setup(NgMachine *m)
     uint32_t d[8], a[8];
     ng_bios_hle_regs(m, d, a);
     ng_bios_hle_palette_write(m, 1, 0x0ddd);
-    /* Both strips become visible at the next VBlank. Use the cartridge's
-     * blank tile for unpopulated cells instead of exposing tile zero. */
-    unsigned blank = (mess_rd8(m, 0x115) << 8) | 0xff;
+    /* The cartridge packs four rows of 14, 15, 15 and 14 tiles.
+     * Mirror the left strip and pad both strips with transparent cells. */
+    unsigned base = mess_rd8(m, 0x115) << 8;
+    unsigned blank = base | 0xff;
     ng_bios_hle_video_write(m, 4, 1);
     ng_bios_hle_video_write(m, 0, 64);
     for (unsigned column = 0; column < 36; ++column) {
+        unsigned x = column < 18 ? 17 - column : column - 18;
+        unsigned next = base;
         for (unsigned row = 0; row < 32; ++row) {
-            ng_bios_hle_video_write(m, 2, blank);
+            unsigned width = (row == 1 || row == 2) ? 15 : 14;
+            unsigned tile = row < 4 && x >= 2 && x < 2 + width ? next + x - 2 : blank;
+            ng_bios_hle_video_write(m, 2, tile);
+            next += width;
             ng_bios_hle_video_write(m, 2, row < 4 ? (column < 18 ? 0xf01 : 0xf00) : 0);
         }
     }
