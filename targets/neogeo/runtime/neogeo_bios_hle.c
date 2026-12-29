@@ -613,9 +613,12 @@ static void build_menu_messages(uint8_t *bytes)
     for (unsigned group = 0; group < 3; ++group) {
         menu_word(&out, 3);
         menu_word(&out, 0x8401 - group * 0x200);
-        menu_word(&out, 4); /* indirect source */
-        menu_word(&out, 0x10);
-        menu_word(&out, 0xfc00 + group * 72);
+        /* The three contiguous arrays share one advancing source. */
+        menu_word(&out, group ? 6 : 4);
+        if (!group) {
+            menu_word(&out, 0x10);
+            menu_word(&out, 0xfc00);
+        }
     }
     menu_word(&out, 0);
 
@@ -623,15 +626,20 @@ static void build_menu_messages(uint8_t *bytes)
     menu_word(&out, 0x2002); /* FIX columns are 32 words apart */
     menu_word(&out, 0x0101);
     menu_word(&out, 0xf20a); /* palette 15, page 2, ten tiles */
+    uint8_t *tiles = bytes + 0x1f340;
     for (unsigned row = 0; row < 3; ++row) {
-        menu_word(&out, 3);
-        menu_word(&out, 0x7000 + 15 * 32 + 22 + row);
-        menu_word(&out, 7); /* inline tile numbers */
+        menu_word(&out, row ? 5 : 3);
+        menu_word(&out, row ? 1 : 0x7000 + 15 * 32 + 22);
+        menu_word(&out, row ? 6 : 4);
+        if (!row) {
+            menu_word(&out, 0xc1);
+            menu_word(&out, 0xf340);
+        }
         for (unsigned col = 0; col < 10; ++col) {
             unsigned tile = row * 10 + col;
             if (tile >= 16) tile += 4;
             if (row == 2 && col >= 8) tile = col == 8 ? 0x40 : 0x5e;
-            *out++ = (uint8_t)tile;
+            *tiles++ = (uint8_t)tile;
         }
     }
     menu_word(&out, 0);
@@ -2671,7 +2679,7 @@ static void logo_finish_setup(NgMachine *m)
     a[7] += 4;
     ng_bios_hle_set_regs(m, d, a);
     /* Account for the two sprite uploads and animation setup. */
-    ng_bios_hle_work(m, 2 * 20914 + 2366, 2 * 18 * (4 * 5 + 28 * 4 + 7) + 200);
+    ng_bios_hle_work(m, 44210, 5223);
     ng_set_pc(m, 0xc17e4c);
 }
 
@@ -3124,7 +3132,10 @@ static int boot_from_cart(NgMachine *m)
 
     memset(s->sram, 0, sizeof s->sram);
     memset(s->zram, 0, sizeof s->zram);
-    ng_bios_hle_set_timeline(m, 280, 279ull * NG_FRAME_CYCLES + 188332);
+    /* Euro SP-S2 reaches the cartridge entry at cycle 56756274.
+     * Start at the actual JMP destination, before the first wait loop. */
+    unsigned entry = !strcmp(hle_of(m)->v->name, "euro") ? 188466 : 188332;
+    ng_bios_hle_set_timeline(m, 280, 279ull * NG_FRAME_CYCLES + entry);
     cart_handoff(m, &roms);
 
     /* battery-backed RAM: virgin battery initialised the way the BIOS does it */
