@@ -33,8 +33,10 @@ def run(*args, **kw):
     return result.stdout
 
 
-ALL_PRODUCERS, ALL_CONSUMERS = tuple(range(9)), tuple(range(5))
-ALL_FLOW = ('consume', 'call', 'ret')
+ALL_PRODUCERS, ALL_CONSUMERS = tuple(range(11)), tuple(range(5))
+ALL_FLOW = ('consume', 'call', 'ret', 'far')
+# segments that alias the code segment F000: the same bytes reached with another CS and IP
+ALIASES = (0xF000, 0xEFF0, 0xEF00)
 
 
 def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_FLOW, finite=False):
@@ -82,8 +84,22 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
             a.e(rnd.choice((0x27, 0x2F, 0x37, 0x3F, 0xF5, 0xF8, 0xF9)))
         elif kind == 7:             # NEG, MUL, TEST
             a.e(0xF7, 0xC0 | rnd.choice((3, 4, 5)) << 3 | 3)
-        else:
+        elif kind == 8:
             a.e(rnd.choice((0xA9, 0x3D, 0x05, 0x2D)), word(rnd.getrandbits(16)))
+        elif kind == 9:             # segment prefixes on a memory operand (all segments are zero but CS)
+            a.e(rnd.choice((0x26, 0x36, 0x3E)), rnd.choice((0x01, 0x09, 0x11, 0x29, 0x31)), 0x06 | reg() << 3,
+                word(0x3100 + 2 * rnd.randrange(16)))
+        else:                       # a REP long enough for the VBlank interrupt to cut it, sometimes with a CS source
+            a.e(0x51, 0x56, 0x57)                                   # push cx si di
+            a.e(0xBF, word(0x2000 + 2 * rnd.randrange(64)), 0xB9, word(rnd.choice((0, 1, 7, 300, 1500))))
+            if rnd.randrange(2):
+                a.e(0xF3, rnd.choice((0xAA, 0xAB)))                 # rep stos
+            else:
+                a.e(0xBE, word(2 * rnd.randrange(64)))
+                if rnd.randrange(2):
+                    a.e(0x2E)                                       # from the code itself
+                a.e(0xF3, rnd.choice((0xA4, 0xA5)))                 # rep movs
+            a.e(0x5F, 0x5E, 0x59)
 
     def consumer():
         kind = rnd.choice(consumers)
@@ -114,6 +130,8 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
     a.e(0xB0, 0x40, 0xE6, 0xB2)
     a.e(0xFB)
     subs = [f'sub{i}' for i in range(4)]
+    far_subs = [f'far{i}' for i in range(2)]
+    far_calls = []                  # (position of the offset word, segment), patched once labels are known
     a.label('main')
     a.e(0xB9, word(rnd.randrange(3, 40)))       # mov cx, n
     a.label('loop')
@@ -124,7 +142,15 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
         elif roll < 0.82:
             consumer() if 'consume' in flow else producer()
         elif roll < 0.94 and 'call' in flow:
-            a.rel16(0xE8, rnd.choice(subs))
+            if 'far' in flow and rnd.random() < 0.35:       # CALL FAR through an alias of the code segment
+                seg = rnd.choice(ALIASES)
+                a.starts.append(len(a.b))
+                a.b += b'\x9A'
+                far_calls.append((len(a.b), seg))
+                a.fix.append((len(a.b), 'w', rnd.choice(far_subs), None))
+                a.b += b'\x00\x00' + bytes((seg & 0xFF, seg >> 8))
+            else:
+                a.rel16(0xE8, rnd.choice(subs))
         elif 'ret' in flow:                     # a RET that is not a return: PUSH target, RET [n]
             target = fresh()
             drop = rnd.choice((0, 0, 2))
@@ -164,6 +190,12 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
         if rnd.random() < 0.3:
             a.rel16(0xE8, 'leaf')
         a.e(0xC3)
+    for name in far_subs:
+        a.label(name)
+        for _ in range(rnd.randrange(1, 4)):
+            producer() if rnd.random() < 0.6 else consumer()
+        a.rel16(0xE8, 'leaf')       # a near call under the aliased CS
+        a.e(0xCB)                   # retf
     a.label('leaf')
     producer()
     a.e(0xC3)
@@ -174,6 +206,9 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
     a.e(0x58)
     a.e(0xCF)
     a.resolve()
+    for at, seg in far_calls:
+        off = (a.b[at] | a.b[at + 1] << 8) + (0xF000 - seg) * 16
+        a.b[at:at + 2] = bytes((off & 0xFF, off >> 8 & 0xFF))
     rom = bytearray(b'\xFF' * 0x10000)
     assert len(a.b) < 0xFFF0
     rom[:len(a.b)] = a.b
