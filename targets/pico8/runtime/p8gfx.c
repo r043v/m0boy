@@ -14,31 +14,6 @@ unsigned p8_fps = 30;
  * default draw palette those cells are fully opaque, so a row can be copied
  * as one word instead of four byte merges.  The sheet is constant; scan it
  * when the graphics state resets instead of testing every row again. */
-static uint8_t sprite_opaque[32];
-
-static inline int nibbles_nonzero(uint32_t w) {
-    const uint32_t lo = w & 0x0f0f0f0fu, hi = (w >> 4) & 0x0f0f0f0fu;
-    /* each nibble is 0..15: adding 15 sets bit 4 of that byte exactly when it
-     * was not zero (the sums do not carry into the next nibble) */
-    return ((lo + 0x0f0f0f0fu) & 0x10101010u) == 0x10101010u &&
-           ((hi + 0x0f0f0f0fu) & 0x10101010u) == 0x10101010u;
-}
-
-static void scan_sprite_opaque(void) {
-    memset(sprite_opaque, 0, sizeof sprite_opaque);
-    for (int n = 0; n < 256; n++) {
-        const uint8_t *s = &p8_cart[((n >> 4) & 15) * 8 * 64 + (n & 15) * 4];
-        int opaque = 1;
-        for (int y = 0; y < 8 && opaque; y++)
-            opaque = nibbles_nonzero(p8_rom_u32(s + y * 64));
-        if (opaque) sprite_opaque[n >> 3] |= (uint8_t)(1u << (n & 7));
-    }
-}
-
-static inline int sprite_is_opaque(int n) {
-    n &= 255;
-    return (sprite_opaque[n >> 3] >> (n & 7)) & 1;
-}
 
 /* the same fill for a run that may start at any byte: align, then words */
 static void fill_pair_run(uint8_t *p, unsigned n, uint8_t pair) {
@@ -73,7 +48,6 @@ void p8_gfx_reset(void) {
     p8g.clip_x1 = P8_W;
     p8g.clip_y1 = P8_H;
     p8_gfx_pal_changed();
-    scan_sprite_opaque();
 }
 
 void p8_gfx_pal_changed(void) {
@@ -287,53 +261,44 @@ void p8_gfx_sprite(int n, int left, int top, int flip_x, int flip_y) {
     if (dx >= p8g.clip_x1 || dx + 8 <= p8g.clip_x0 || dy >= p8g.clip_y1 || dy + 8 <= p8g.clip_y0) return;
     const uint8_t *sheet = &p8_cart[((n >> 4) & 15) * 8 * 64 + (n & 15) * 4];
     const uint8_t *pal = p8g.pal_draw;
-    const int inside = dx >= p8g.clip_x0 && dx + 8 <= p8g.clip_x1;
-    const int opaque = p8g.pal_simple && inside && !(dx & 1) && sprite_is_opaque(n);
-    const int aligned = !(dx & 7);
+    /* a row of 8 pixels is one word, a nibble each: the columns inside the clip
+     * are a mask, computed once; the word lands in at most two screen words */
+    uint32_t columns = 0xffffffffu;
+    if (dx < p8g.clip_x0) columns <<= 4 * (p8g.clip_x0 - dx);
+    if (dx + 8 > p8g.clip_x1) columns &= 0xffffffffu >> 4 * (dx + 8 - p8g.clip_x1);
+    const unsigned shift = (unsigned)(dx & 7) * 4;
+    const int word = dx >> 3; /* -1 or 16 only where the mask is empty */
     for (int y = 0; y < 8; y++) {
         const int py = dy + y;
         if (py < p8g.clip_y0 || py >= p8g.clip_y1) continue;
-        const uint8_t *src = sheet + (flip_y ? 7 - y : y) * 64;
-        uint8_t *row = &p8_screen[py * 64];
-        /* one flash word per row; flip_x reverses the four bytes and swaps
-         * the two pixels in each of them */
-        uint32_t w = p8_rom_u32(src);
+        uint32_t w = p8_rom_u32(sheet + (flip_y ? 7 - y : y) * 64);
+        /* flip_x reverses the four bytes and swaps the two pixels in each */
         if (flip_x) w = __builtin_bswap32(((w & 0x0f0f0f0fu) << 4) | ((w >> 4) & 0x0f0f0f0fu));
-        if (opaque) { /* no colour 0: the bytes go out as they are */
-            uint8_t *d = &row[dx >> 1];
-            if (aligned) *(uint32_t *)d = w;
-            else { d[0] = (uint8_t)w; d[1] = (uint8_t)(w >> 8); d[2] = (uint8_t)(w >> 16); d[3] = (uint8_t)(w >> 24); }
-            continue;
-        }
-        if (p8g.pal_simple && inside && !(dx & 1)) { /* default palette, whole bytes: no table at all */
-            uint8_t *d = &row[dx >> 1];
-            for (int i = 0; i < 4; i++, d++) {
-                const unsigned b = (w >> (8 * i)) & 0xffu;
-                if ((b & 0x0f) && (b & 0xf0)) *d = (uint8_t)b;
-                else if (b & 0x0f) *d = (uint8_t)((*d & 0xf0) | b);
-                else if (b) *d = (uint8_t)((*d & 0x0f) | b);
-            }
-            continue;
-        }
-        uint8_t c[8]; /* the row through the palette; 0xff: transparent */
-        for (int i = 0; i < 4; i++) {
-            const unsigned b = (w >> (8 * i)) & 0xffu, lo = pal[b & 15], hi = pal[b >> 4];
-            c[2 * i] = (lo & 0x10) ? 0xff : (uint8_t)(lo & 15);
-            c[2 * i + 1] = (hi & 0x10) ? 0xff : (uint8_t)(hi & 15);
-        }
-        if (inside && !(dx & 1)) { /* whole bytes */
-            uint8_t *d = &row[dx >> 1];
-            for (int i = 0; i < 8; i += 2, d++) {
-                const unsigned l = c[i], h = c[i + 1];
-                if (l != 0xff && h != 0xff) *d = (uint8_t)(l | (h << 4));
-                else if (l != 0xff) *d = (uint8_t)((*d & 0xf0) | l);
-                else if (h != 0xff) *d = (uint8_t)((*d & 0x0f) | (h << 4));
-            }
+        uint32_t mask;
+        if (p8g.pal_simple) { /* colour 0 alone is transparent: no table */
+            mask = w | (w >> 1);
+            mask |= mask >> 2;
+            mask = (mask & 0x11111111u) * 15u;
         } else {
-            for (int i = 0; i < 8; i++) {
-                const int px = dx + i;
-                if (c[i] != 0xff && px >= p8g.clip_x0 && px < p8g.clip_x1) put(px, py, c[i]);
+            uint32_t c = 0;
+            mask = 0;
+            for (unsigned i = 0; i < 32; i += 4) {
+                const unsigned p = pal[(w >> i) & 15u];
+                if (p & 0x10) continue;
+                c |= (uint32_t)(p & 15u) << i;
+                mask |= (uint32_t)15 << i;
             }
+            w = c;
+        }
+        mask &= columns;
+        if (!mask) continue;
+        w &= mask;
+        uint32_t *row = (uint32_t *)(void *)&p8_screen[py * 64];
+        const uint32_t low = mask << shift;
+        if (low) row[word] = (row[word] & ~low) | (w << shift);
+        if (shift) {
+            const uint32_t high = mask >> (32 - shift);
+            if (high) row[word + 1] = (row[word + 1] & ~high) | (w >> (32 - shift));
         }
     }
 }
