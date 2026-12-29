@@ -34,7 +34,7 @@ def run(*args, **kw):
 
 
 ALL_PRODUCERS, ALL_CONSUMERS = tuple(range(11)), tuple(range(5))
-ALL_FLOW = ('consume', 'call', 'ret', 'far')
+ALL_FLOW = ('consume', 'call', 'ret', 'far', 'bank')
 # segments that alias the code segment F000: the same bytes reached with another CS and IP
 ALIASES = (0xF000, 0xEFF0, 0xEF00)
 
@@ -139,9 +139,9 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
         roll = rnd.random()
         if roll < 0.55:
             producer()
-        elif roll < 0.82:
+        elif roll < 0.76:
             consumer() if 'consume' in flow else producer()
-        elif roll < 0.94 and 'call' in flow:
+        elif roll < 0.87 and 'call' in flow:
             if 'far' in flow and rnd.random() < 0.35:       # CALL FAR through an alias of the code segment
                 seg = rnd.choice(ALIASES)
                 a.starts.append(len(a.b))
@@ -151,6 +151,9 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
                 a.b += b'\x00\x00' + bytes((seg & 0xFF, seg >> 8))
             else:
                 a.rel16(0xE8, rnd.choice(subs))
+        elif roll < 0.95 and 'bank' in flow:    # the same far address under another ROM bank of the 2000 window
+            a.e(0x50, 0xB0, rnd.randrange(3), 0xE6, 0xC2, 0x58)        # push ax; out C2h, n; pop ax
+            a.e(0x9A, word(0), word(0x2000))
         elif 'ret' in flow:                     # a RET that is not a return: PUSH target, RET [n]
             target = fresh()
             drop = rnd.choice((0, 0, 2))
@@ -209,15 +212,20 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
     for at, seg in far_calls:
         off = (a.b[at] | a.b[at + 1] << 8) + (0xF000 - seg) * 16
         a.b[at:at + 2] = bytes((off & 0xFF, off >> 8 & 0xFF))
-    rom = bytearray(b'\xFF' * 0x10000)
+    rom = bytearray(b'\xFF' * 0x40000)
     assert len(a.b) < 0xFFF0
-    rom[:len(a.b)] = a.b
+    rom[0x30000:0x30000 + len(a.b)] = a.b
+    for bank in range(3):           # ADD AX, k; XOR BX, k; INC word [3500 + 2 * bank]; RETF
+        k = 0x1111 * (bank + 1) + rnd.randrange(16)
+        body = bytes((0x05, k & 0xFF, k >> 8, 0x81, 0xF3, k >> 8, k & 0xFF,
+                      0xFF, 0x06, 2 * bank, 0x35, 0xCB))
+        rom[bank * 0x10000:bank * 0x10000 + len(body)] = body
     tail = bytearray(b'\xFF' * 16)
     tail[0] = 0xEA
     tail[1:5] = b'\x00\x00\x00\xF0'
     tail[7] = 0
     tail[13] = 0
-    rom[0xFFF0:] = tail
+    rom[0x3FFF0:] = tail
     return bytes(rom)
 
 
@@ -267,7 +275,10 @@ def one(cli, root, seed, frames):
         got = summary(run(host, '--frames', frames, '--ram-dump', root / 'got.ram'))
         assert got == want, f'seed {seed} {tag}: native {got}, interpreter {want}'
         assert (root / 'got.ram').read_bytes() == (root / 'want.ram').read_bytes(), f'seed {seed} {tag}: RAM'
+    ram = (root / 'want.ram').read_bytes()
+    ran = int(any(ram[0x3500:0x3506]))
     port(cli, root, seed, frames)
+    return ran
 
 
 def outside_stack(path):
@@ -298,8 +309,9 @@ def main():
     root = Path(sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='ws_random_'))
     root.mkdir(parents=True, exist_ok=True)
     seeds = int(sys.argv[3]) if len(sys.argv) > 3 else 6
-    for seed in range(seeds):
-        one(cli, root, seed, 12)
+    banked = sum(one(cli, root, seed, 12) for seed in range(seeds))
+    assert banked >= seeds // 2, f'only {banked} cartridges ran code of the switched window'
+
     print(f'ws random ok: {seeds} cartridges, native and port = interpreter')
 
 
