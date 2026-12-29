@@ -116,19 +116,38 @@ int main(int argc, char **argv) {
         }
     } else {
         if (!slice) slice = cycles ? cycles : 1;
+        /* Seeded absolute-cycle interrupt deadlines.  Each event is a
+         * single NMI edge or a one-boundary IRQ pulse spent after the
+         * program has reached its CLI/idle tail: the acceptance sequence
+         * is driven to its first instruction boundary, then the line is
+         * released, so every build accepts the same number of events. */
+        struct ev { uint32_t at; uint8_t kind; };
+        struct ev evs[256];
+        unsigned nev = 0, ev_i = 0;
+        if (interrupts) {
+            uint32_t at = cycles / 2 + 200;
+            const uint32_t end = cycles * 3 / 4;
+            while (nev < 250 && at < end) {
+                const uint32_t r = rng_next();
+                evs[nev++] = (struct ev){at, (uint8_t)(r & 1)}; /* 0 NMI, 1 IRQ */
+                at += 120 + rng_next() % 500;
+            }
+        }
         if (machine.cpu.cycles < cycles) {
-            uint32_t next = machine.cpu.cycles;
             while (machine.cpu.cycles < cycles) {
-                next = machine.cpu.cycles + slice;
-                if (next > cycles) next = cycles;
-                if (interrupts) {
-                    /* Edge/level pulses at slice boundaries: the same seeded
-                     * schedule drives every build, independent of its speed. */
-                    uint32_t r = rng_next();
-                    if ((r & 15) == 0) machine.cpu.nmi_edge = 1;
-                    else if ((r & 7) == 1) machine.cpu.irq_line = 1;
-                    else if ((r & 3) == 2) machine.cpu.irq_line = 0;
+                if (ev_i < nev && evs[ev_i].at <= machine.cpu.cycles) {
+                    const uint8_t kind = evs[ev_i++].kind;
+                    if (kind == 0) machine.cpu.nmi_edge = 1;
+                    else machine.cpu.irq_line = 1;
+                    /* stop at the next instruction boundary after acceptance */
+                    nes6502_run(&machine.cpu, machine.cpu.cycles + 1u);
+                    if (kind == 1) machine.cpu.irq_line = 0;
+                    continue;
                 }
+                uint32_t next = machine.cpu.cycles + slice;
+                if (next > cycles) next = cycles;
+                if (ev_i < nev && evs[ev_i].at < next) next = evs[ev_i].at;
+                if (next <= machine.cpu.cycles) next = machine.cpu.cycles + 1;
                 nes6502_run(&machine.cpu, next);
             }
         }
@@ -149,10 +168,10 @@ int main(int argc, char **argv) {
     sh = fnv(machine.ram, sizeof machine.ram, sh);
     sh = fnv(machine.oam, sizeof machine.oam, sh);
     printf("cycles=%u pc=%04x a=%02x x=%02x y=%02x s=%02x p=%02x "
-           "result=%02x%02x ram_hash=%08x state_hash=%08x\n",
+           "result=%02x%02x nmi=%02x irq=%02x ram_hash=%08x state_hash=%08x\n",
            (unsigned)machine.cpu.cycles, (unsigned)machine.cpu.pc,
            machine.cpu.a, machine.cpu.x, machine.cpu.y, machine.cpu.s, machine.cpu.p,
-           machine.ram[3], machine.ram[2], rh, sh);
+           machine.ram[3], machine.ram[2], machine.ram[0x7F6], machine.ram[0x7F7], rh, sh);
 #if defined(NES_GEN_STATS) && defined(NES_NATIVE)
     {
         extern uint32_t nes_gen_calls, nes_gen_steps;

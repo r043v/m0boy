@@ -859,6 +859,20 @@ if(BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/nes_corpus.py"
                 "$<TARGET_FILE:m0recomp>" "${CMAKE_CURRENT_BINARY_DIR}/nes_corpus")
     set_tests_properties(nes_reference_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+    foreach(nes_diff_target nrom uxrom)
+        if(nes_diff_target STREQUAL "nrom")
+            set(nes_diff_seed 1)
+        else()
+            set(nes_diff_seed 2)
+        endif()
+        add_test(NAME nes_diff_${nes_diff_target}
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/nes_diff.py"
+                    "$<TARGET_FILE:m0recomp>" --target ${nes_diff_target}
+                    --seed ${nes_diff_seed}
+                    --work "${CMAKE_CURRENT_BINARY_DIR}/nes_diff_${nes_diff_target}")
+        set_tests_properties(nes_diff_${nes_diff_target} PROPERTIES TIMEOUT 1800
+            LABELS conformance ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+    endforeach()
     # a Saturn disc nobody has run: its code is found from its first program alone
     add_test(NAME saturn_unseen_disc COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_unseen_disc_test.py "$<TARGET_FILE:m0recomp>")
     add_test(NAME snes_native_end_to_end

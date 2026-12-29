@@ -64,7 +64,8 @@ def parse_state(text: str):
     if not line:
         raise RuntimeError("no state line:\n" + text)
     fields = dict(t.split("=", 1) for t in line.split())
-    hex_fields = ("pc", "a", "x", "y", "s", "p", "result", "ram_hash", "state_hash")
+    hex_fields = ("pc", "a", "x", "y", "s", "p", "result", "nmi", "irq",
+                  "ram_hash", "state_hash")
     out = {k: int(fields[k], 16) for k in hex_fields}
     out["cycles"] = int(fields["cycles"])
     dispatch = re.search(r"dispatch calls=(\d+) steps=(\d+)", text)
