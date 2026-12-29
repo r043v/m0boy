@@ -2747,7 +2747,7 @@ static void logo_hold(NgMachine *m)
 }
 
 /* Apply the queued grayscale ramp one VBlank after each vertical zoom step. */
-static void logo_shrink(NgMachine *m)
+static void logo_vertical_zoom(NgMachine *m, int growing)
 {
     NgState *s = ng_state(m);
     uint32_t d[8], a[8];
@@ -2756,10 +2756,24 @@ static void logo_shrink(NgMachine *m)
     unsigned cycles = 208, instructions = 17;
     if (s->wram[0xfce7]) {
         unsigned level = s->wram[0xfcdb] - 1;
-        if (level && level < 16) {
-            unsigned gray[] = {level, 7 + level / 2 + (level == 15), 23,
-                               level <= 4 ? 27 : level <= 7 ? 26 : 33 - level + (level == 15),
-                               30 - level + (level >= 6) + (level == 15)};
+        if (level && level < 32) {
+            unsigned gray[5];
+            if (level < 16) {
+                gray[0] = level;
+                gray[1] = 7 + level / 2 + (level == 15);
+                gray[2] = 23;
+                gray[3] = level <= 4 ? 27 : level <= 7 ? 26 : 33 - level + (level == 15);
+                gray[4] = 30 - level + (level >= 6) + (level == 15);
+            } else {
+                /* Reverse the contrast as the second strip grows. */
+                unsigned step = level - 16;
+                gray[0] = step < 13 ? 17 + step : 30;
+                gray[1] = step < 3 ? 17 : step < 7 ? 17 + (step - 1) / 2 :
+                          step < 13 ? 13 + step : 26;
+                gray[2] = 23 - (step >= 3) - (step >= 8) - (step == 15);
+                gray[3] = 19 - step / 2 + (step == 6) - (step >= 11);
+                gray[4] = 17 - step - (step >= 14) - (step == 15);
+            }
             for (unsigned i = 0; i < 5; ++i) {
                 unsigned color = (gray[i] >> 1) * 0x111 | (gray[i] & 1) * 0x7000;
                 ng_bios_hle_palette_write(m, 0xf1 + i, color);
@@ -2777,27 +2791,43 @@ static void logo_shrink(NgMachine *m)
         d[1] = (d[1] & 0xffff0000u) | 12;
         wram_wr32(s, 0xfce8, d[0]);
         s->wram[0xfce7] = 1;
-        wram_wr32(s, 0xf2f8, 0xc18094);
+        wram_wr32(s, 0xf2f8, growing ? 0xc180ee : 0xc18094);
         wram_wr32(s, 0xf2f4, 0xc18304);
-        --s->wram[0xfc48];
-        s->wram[0xfc91] -= 16;
-        cycles = 480;
-        instructions = 34;
-        if (s->wram[0xfc91] >= 0xf0) {
-            s->wram[0xfcb4] = 15;
-            s->wram[0xfcb5] = 0;
-            s->wram[0xfc6c] = s->wram[0xfc48];
-            s->wram[0xfc6d] = s->wram[0xfc49];
-            s->wram[0xfc48] = 0x64;
-            s->wram[0xfc24] = 8;
-            s->wram[0xfc25] = 0;
-            s->wram[0xfcd9] = 4;
-            wram_wr32(s, 0xfcdc, 0);
-            s->wram[0xfce0] = 0x71;
-            s->wram[0xfce1] = 0xb0;
-            wram_wr32(s, 0xfce2, 0xc1f34a);
-            cycles = 634;
-            instructions = 43;
+        if (growing) {
+            ++s->wram[0xfc6c];
+            unsigned zoom = s->wram[0xfcb5];
+            cycles = zoom ? 510 : 516;
+            instructions = zoom ? 38 : 39;
+            zoom = zoom ? zoom + 16 : 15;
+            s->wram[0xfcb5] = zoom;
+            d[0] = (d[0] & 0xffffff00u) | zoom;
+            if (zoom == 255) {
+                s->wram[0xfcdd] = 0;
+                s->wram[0xfcd9] = 5;
+                cycles = 540;
+                instructions = 40;
+            }
+        } else {
+            --s->wram[0xfc48];
+            s->wram[0xfc91] -= 16;
+            cycles = 480;
+            instructions = 34;
+            if (s->wram[0xfc91] >= 0xf0) {
+                s->wram[0xfcb4] = 15;
+                s->wram[0xfcb5] = 0;
+                s->wram[0xfc6c] = s->wram[0xfc48];
+                s->wram[0xfc6d] = s->wram[0xfc49];
+                s->wram[0xfc48] = 0x64;
+                s->wram[0xfc24] = 8;
+                s->wram[0xfc25] = 0;
+                s->wram[0xfcd9] = 4;
+                wram_wr32(s, 0xfcdc, 0);
+                s->wram[0xfce0] = 0x71;
+                s->wram[0xfce1] = 0xb0;
+                wram_wr32(s, 0xfce2, 0xc1f34a);
+                cycles = 634;
+                instructions = 43;
+            }
         }
     }
     ng_bios_hle_set_regs(m, d, a);
@@ -2815,9 +2845,9 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
             if (!s->wram[0xfcd8] && !s->wram[0xfcd9]) {
                 logo_begin(m);
             } else {
-                /* Shrinking handles its own deferred palette. */
-                if (!s->wram[0xfcd8] && s->wram[0xfcd9] == 3) {
-                    logo_shrink(m);
+                /* Both vertical zoom phases handle their deferred palette. */
+                if (!s->wram[0xfcd8] && (s->wram[0xfcd9] == 3 || s->wram[0xfcd9] == 4)) {
+                    logo_vertical_zoom(m, s->wram[0xfcd9] == 4);
                     ng_set_pc(m, 0xc17e4c);
                     return 1;
                 }
