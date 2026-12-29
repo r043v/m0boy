@@ -72,8 +72,10 @@ int main(int argc, char **argv) {
     uint32_t slice = 0, frames = 0;
     uint64_t irq_seed = 0;
     const char *coverage = 0, *ram_out = 0, *oam_out = 0;
-    int interp = 0, interrupts = 0, have_pc = 0;
-    uint16_t start_pc = 0;
+    int interp = 0, interrupts = 0, have_pc = 0, irq_start = -1, have_clear = 0;
+    int have_stop = 0;
+    uint16_t start_pc = 0, clear_pc = 0, stop_pc = 0;
+    uint32_t irq_at = 0xFFFFFFFFu;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--interp")) interp = 1;
         else if (!strcmp(argv[i], "--pc") && i + 1 < argc) {
@@ -82,6 +84,16 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_out = argv[++i];
         else if (!strcmp(argv[i], "--oam") && i + 1 < argc) oam_out = argv[++i];
+        else if (!strcmp(argv[i], "--irq-line") && i + 1 < argc) irq_start = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--irq-line-at") && i + 1 < argc)
+            irq_at = (uint32_t)strtoul(argv[++i], 0, 0);
+        else if (!strcmp(argv[i], "--clear-irq-pc") && i + 1 < argc) {
+            clear_pc = (uint16_t)strtoul(argv[++i], 0, 0);
+            have_clear = 1;
+        } else if (!strcmp(argv[i], "--stop-pc") && i + 1 < argc) {
+            stop_pc = (uint16_t)strtoul(argv[++i], 0, 0);
+            have_stop = 1;
+        }
         else if (!strcmp(argv[i], "--slice") && i + 1 < argc) slice = (uint32_t)strtoul(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = (uint32_t)strtoul(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--irq-seed") && i + 1 < argc) {
@@ -103,6 +115,7 @@ int main(int argc, char **argv) {
     nes_init(nes_prg, NES_PRG_SIZE, NES_CHR_RAM ? 0 : nes_chr, NES_CHR_RAM ? 0 : NES_CHR_SIZE,
              NES_VERTICAL_MIRROR);
     if (have_pc) machine.cpu.pc = start_pc;
+    if (irq_start >= 0) machine.cpu.irq_line = (uint8_t)(irq_start != 0);
     rng_state = irq_seed ? irq_seed : 0x123456789abcdefull;
     if (frames) {
         extern uint8_t nes_skip_render;
@@ -146,11 +159,16 @@ int main(int argc, char **argv) {
                     if (kind == 1) machine.cpu.irq_line = 0;
                     continue;
                 }
+                if (irq_at != 0xFFFFFFFFu && !machine.cpu.irq_line &&
+                    machine.cpu.cycles >= irq_at) machine.cpu.irq_line = 1;
                 uint32_t next = machine.cpu.cycles + slice;
                 if (next > cycles) next = cycles;
                 if (ev_i < nev && evs[ev_i].at < next) next = evs[ev_i].at;
                 if (next <= machine.cpu.cycles) next = machine.cpu.cycles + 1;
                 nes6502_run(&machine.cpu, next);
+                if (have_clear && machine.cpu.irq_line && machine.cpu.pc == clear_pc)
+                    machine.cpu.irq_line = 0;
+                if (have_stop && machine.cpu.pc == stop_pc) break;
             }
         }
     }

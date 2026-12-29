@@ -527,21 +527,25 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
     case Op::php: body = "NES_PUSH((uint8_t)(NES_P() | NES_P_B));"; break;
     case Op::pla: body = nz ? "a = NES_POP(); NES_ZN(a);" : "a = NES_POP();"; break;
     case Op::plp:
-        body = "{ const uint8_t old_i_ = id & NES_P_I; NES_SETP(NES_POP()); "
-               "NES_C.irq_poll = old_i_ == (id & NES_P_I) ? 0 : (old_i_ ? 2 : 1); }";
-        after = "{ pc_ = " + hex(in.next) + "; goto out; }";
+        body = "const uint8_t old_i_ = id & NES_P_I; NES_SETP(NES_POP()); "
+               "NES_C.irq_poll = (NES_C.irq_line && old_i_ != (id & NES_P_I)) "
+               "? (old_i_ ? 2 : 1) : 0;";
+        after = "if (NES_C.irq_line && (NES_C.irq_poll || !(id & NES_P_I))) "
+                "{ pc_ = " + hex(in.next) + "; goto out; }";
         break;
     case Op::clc: body = "c = 0;"; break;
     case Op::sec: body = "c = 1;"; break;
     case Op::cli:
-        body = "{ const uint8_t old_i_ = id & NES_P_I; id &= (uint8_t)~NES_P_I; "
-               "NES_C.irq_poll = old_i_ ? 2 : 0; }";
-        after = "{ pc_ = " + hex(in.next) + "; goto out; }";
+        body = "const uint8_t old_i_ = id & NES_P_I; id &= (uint8_t)~NES_P_I; "
+               "NES_C.irq_poll = (NES_C.irq_line && old_i_) ? 2 : 0;";
+        after = "if (NES_C.irq_line && (NES_C.irq_poll || !(id & NES_P_I))) "
+                "{ pc_ = " + hex(in.next) + "; goto out; }";
         break;
     case Op::sei:
-        body = "{ const uint8_t old_i_ = id & NES_P_I; id |= NES_P_I; "
-               "NES_C.irq_poll = old_i_ ? 0 : 1; }";
-        after = "{ pc_ = " + hex(in.next) + "; goto out; }";
+        body = "const uint8_t old_i_ = id & NES_P_I; id |= NES_P_I; "
+               "NES_C.irq_poll = (NES_C.irq_line && !old_i_) ? 1 : 0;";
+        after = "if (NES_C.irq_line && (NES_C.irq_poll || !(id & NES_P_I))) "
+                "{ pc_ = " + hex(in.next) + "; goto out; }";
         break;
     case Op::clv: body = "v = 0;"; break;
     case Op::cld: body = "id &= (uint8_t)~NES_P_D;"; break;

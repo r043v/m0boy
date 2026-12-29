@@ -878,6 +878,11 @@ if(BUILD_TESTS)
                 "$<TARGET_FILE:m0recomp>" --work "${CMAKE_CURRENT_BINARY_DIR}/nes_fidelity")
     set_tests_properties(nes_fidelity_boundaries PROPERTIES TIMEOUT 1200 LABELS conformance
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+    add_test(NAME nes_irq_flags
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/nes_irq_flags.py"
+                "$<TARGET_FILE:m0recomp>" --work "${CMAKE_CURRENT_BINARY_DIR}/nes_irq_flags")
+    set_tests_properties(nes_irq_flags PROPERTIES TIMEOUT 600 LABELS conformance
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
     # a Saturn disc nobody has run: its code is found from its first program alone
     add_test(NAME saturn_unseen_disc COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_unseen_disc_test.py "$<TARGET_FILE:m0recomp>")
     add_test(NAME snes_native_end_to_end
