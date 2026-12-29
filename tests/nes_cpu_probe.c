@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
     uint32_t cycles = argc > 1 ? (uint32_t)strtoul(argv[1], 0, 0) : 1000000u;
     uint32_t slice = 0, frames = 0;
     uint64_t irq_seed = 0;
-    const char *coverage = 0;
+    const char *coverage = 0, *ram_out = 0, *oam_out = 0;
     int interp = 0, interrupts = 0, have_pc = 0;
     uint16_t start_pc = 0;
     for (int i = 2; i < argc; i++) {
@@ -80,6 +80,8 @@ int main(int argc, char **argv) {
             start_pc = (uint16_t)strtoul(argv[++i], 0, 0);
             have_pc = 1;
         }
+        else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_out = argv[++i];
+        else if (!strcmp(argv[i], "--oam") && i + 1 < argc) oam_out = argv[++i];
         else if (!strcmp(argv[i], "--slice") && i + 1 < argc) slice = (uint32_t)strtoul(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = (uint32_t)strtoul(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--irq-seed") && i + 1 < argc) {
@@ -155,6 +157,18 @@ int main(int argc, char **argv) {
 #ifdef NES_COVERAGE
     if (coverage) write_coverage(coverage);
 #endif
+    if (ram_out) {
+        FILE *f = fopen(ram_out, "wb");
+        if (!f) { perror(ram_out); return 2; }
+        fwrite(machine.ram, 1, sizeof machine.ram, f);
+        fclose(f);
+    }
+    if (oam_out) {
+        FILE *f = fopen(oam_out, "wb");
+        if (!f) { perror(oam_out); return 2; }
+        fwrite(machine.oam, 1, sizeof machine.oam, f);
+        fclose(f);
+    }
     uint32_t rh = 2166136261u, sh = 2166136261u;
     rh = fnv(machine.ram, sizeof machine.ram, rh);
 #if !NES_NO_PRG_RAM
