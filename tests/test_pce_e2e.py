@@ -316,6 +316,12 @@ map_bank:
     jsr bank1_sub
     lda $4000
     sta $37
+    lda #$03
+    tam #$0C        ; one TAM loads MPR2 and MPR3 at once: page 3 in both
+    lda $6000
+    sta $3B
+    lda #$02
+    tam #$08        ; MPR3 back to page 2
     jmp bank1_tail
 back_from_jmp:
     ; -- a routine copied to WRAM: the interpreter runs it
