@@ -126,8 +126,9 @@ static void md_frame_wrap(MdFull *m) {
     m->frame_cycles = x / 7u; m->clock_off = (uint8_t)(x % 7u);
 }
 
-/* resume: go on from the line a snapshot or a budget cut stopped in, without doing that line's start again */
-void md_full_frame_from(MdFull *m, int native, int resume) {
+/* resume: go on from the line a snapshot or a budget cut stopped in, without doing that line's start again.
+ * Inlined in both entries: a whole frame keeps a loop compiled for resume == 0. */
+static inline __attribute__((always_inline)) void md_frame_run(MdFull *m, int native, int resume) {
     const unsigned first = resume ? m->line : 0;
 #define MD_LINE_STARTS(line) (!(resume && (line) == first))
     /* the height is taken at the frame's start */
@@ -203,7 +204,8 @@ void md_full_frame_from(MdFull *m, int native, int resume) {
     ++m->frames;
     md_full_sound_frame(m);
 }
-void md_full_frame(MdFull *m, int native) { md_full_frame_from(m, native, 0); }
+void md_full_frame(MdFull *m, int native) { md_frame_run(m, native, 0); }
+void md_full_frame_from(MdFull *m, int native, int resume) { md_frame_run(m, native, resume); }
 
 uint32_t md_full_hash(const MdFull *m) {
     uint32_t h = 2166136261u;

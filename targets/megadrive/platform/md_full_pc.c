@@ -354,13 +354,13 @@ int main(int argc, char **argv) {
 #if defined(MD_PERF)
         {
             const uint64_t t0 = SDL_GetPerformanceCounter();
-            md_full_frame_from(m, !interp && !coverage, resume);
+            if (resume) md_full_frame_from(m, !interp && !coverage, 1); else md_full_frame(m, !interp && !coverage);
             const double ms = 1000.0 * (double)(SDL_GetPerformanceCounter() - t0) / SDL_GetPerformanceFrequency();
             bench_total += ms;
             if (ms > bench_max) bench_max = ms;
         }
 #else
-        md_full_frame_from(m, !interp && !coverage, resume);
+        if (resume) md_full_frame_from(m, !interp && !coverage, 1); else md_full_frame(m, !interp && !coverage);
 #endif
         trace_frame(m);
         if (m0_training()) {
