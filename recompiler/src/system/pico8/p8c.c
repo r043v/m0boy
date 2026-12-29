@@ -231,6 +231,95 @@ static void emit_suspend(int pc) {
         E(" if (n_ < 0) { resume[slot].pc = %d; resume[slot].top = top; P8_LEAVE(); return -1; }", pc + 1);
 }
 
+/* ---- which registers hold a number (forward dataflow) ----
+ * in[pc] has a bit per register that is a number whenever pc runs, whatever
+ * path led there.  A register a closure captures is never known: a call can
+ * change it.  An opcode not listed forgets its A and every register above.
+ * P8C_GENERIC=1 in the environment turns the specialization off. */
+typedef struct { uint32_t w[8]; } Regs;
+static int specialized_ops;
+
+static int reg_in(const Regs *s, int r) { return (s->w[r >> 5] >> (r & 31)) & 1u; }
+static void reg_put(Regs *s, int r, int number) {
+    if (r >= 256) return;
+    if (number) s->w[r >> 5] |= 1u << (r & 31);
+    else s->w[r >> 5] &= ~(1u << (r & 31));
+}
+static int rk_num(const Proto *p, const Regs *s, int rk) { return ISK(rk) ? ttisnumber(&p->k[INDEXK(rk)]) : reg_in(s, rk); }
+
+static void transfer(const Proto *p, int pc, Regs *s) {
+    const Instruction i = p->code[pc];
+    const int a = GETARG_A(i), b = GETARG_B(i), c = GETARG_C(i);
+    switch (GET_OPCODE(i)) {
+    case OP_MOVE: reg_put(s, a, reg_in(s, b)); break;
+    case OP_LOADK: reg_put(s, a, ttisnumber(&p->k[GETARG_Bx(i)])); break;
+    case OP_LOADKX: reg_put(s, a, ttisnumber(&p->k[GETARG_Ax(p->code[pc + 1])])); break;
+    case OP_LOADNIL: for (int r = a; r <= a + b; r++) reg_put(s, r, 0); break;
+    /* anything but two numbers may reach a metamethod, which returns what it likes */
+    case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD: case OP_POW: case OP_IDIV:
+    case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR: case OP_LSHR: case OP_ROTL: case OP_ROTR:
+        reg_put(s, a, rk_num(p, s, b) && rk_num(p, s, c));
+        break;
+    case OP_UNM: reg_put(s, a, reg_in(s, b)); break;
+    case OP_FORPREP: case OP_FORLOOP: for (int r = a; r < a + 4; r++) reg_put(s, r, 1); break;
+    case OP_LOADBOOL: case OP_GETUPVAL: case OP_GETTABUP: case OP_GETTABLE: case OP_NEWTABLE: case OP_NOT:
+    case OP_LEN: case OP_CONCAT: case OP_CLOSURE: case OP_TESTSET: case OP_TFORLOOP:
+    case OP_PEEK: case OP_PEEK2: case OP_PEEK4:
+        reg_put(s, a, 0);
+        break;
+    case OP_SELF: reg_put(s, a, 0); reg_put(s, a + 1, 0); break;
+    case OP_SETTABUP: case OP_SETUPVAL: case OP_SETTABLE: case OP_JMP: case OP_EQ: case OP_LT: case OP_LE:
+    case OP_TEST: case OP_RETURN: case OP_SETLIST: case OP_EXTRAARG:
+        break;
+    case OP_TFORCALL: for (int r = a + 3; r < 256; r++) reg_put(s, r, 0); break;
+    default: for (int r = a; r < 256; r++) reg_put(s, r, 0); break;
+    }
+}
+
+static Regs *number_flow(const Proto *p) {
+    const int n = p->sizecode;
+    Regs *in = malloc(sizeof *in * (size_t)(n + 2));
+    memset(in, 0xff, sizeof *in * (size_t)(n + 2)); /* not reached yet: everything */
+    memset(&in[0], 0, sizeof in[0]);                /* parameters and nils: unknown */
+    Regs captured;
+    memset(&captured, 0, sizeof captured);
+    for (int k = 0; k < p->sizep; k++)
+        for (int u = 0; u < p->p[k]->sizeupvalues; u++)
+            if (p->p[k]->upvalues[u].instack) reg_put(&captured, p->p[k]->upvalues[u].idx, 1);
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (int pc = 0; pc < n; pc++) {
+            const Instruction i = p->code[pc];
+            Regs out = in[pc];
+            transfer(p, pc, &out);
+            for (int w = 0; w < 8; w++) out.w[w] &= ~captured.w[w];
+            int next[2] = { pc + 1, -1 };
+            switch (GET_OPCODE(i)) {
+            case OP_JMP: case OP_FORPREP: next[0] = pc + 1 + GETARG_sBx(i); break;
+            case OP_FORLOOP: case OP_TFORLOOP: next[1] = pc + 1 + GETARG_sBx(i); break;
+            case OP_EQ: case OP_LT: case OP_LE: case OP_TEST: case OP_TESTSET: next[1] = pc + 2; break;
+            case OP_LOADBOOL: if (GETARG_C(i)) next[0] = pc + 2; break;
+            case OP_RETURN: next[0] = -1; break;
+            default: break;
+            }
+            for (int e = 0; e < 2; e++) {
+                if (next[e] < 0 || next[e] >= n) continue;
+                for (int w = 0; w < 8; w++) {
+                    const uint32_t met = in[next[e]].w[w] & out.w[w];
+                    if (met != in[next[e]].w[w]) { in[next[e]].w[w] = met; changed = 1; }
+                }
+            }
+        }
+    }
+    return in;
+}
+
+/* the number in an operand known to be one */
+static void emit_raw(const Proto *p, int rk) {
+    if (ISK(rk)) E("(fix32_t)0x%xu", (unsigned)(uint32_t)(int32_t)nvalue(&p->k[INDEXK(rk)]));
+    else E("R[%d].u.n", rk);
+}
+
 static void emit_proto(const Proto *p, int id, int first_site) {
     const int n = p->sizecode;
     unsigned char *target = calloc((size_t)n + 2, 1);
@@ -250,6 +339,8 @@ static void emit_proto(const Proto *p, int id, int first_site) {
         default: break;
         }
     }
+    const char *generic = getenv("P8C_GENERIC");
+    Regs *const numbers = generic && *generic == '1' ? NULL : number_flow(p);
     const int vararg = p->is_vararg != 0;
     const int maxstack = p->maxstacksize;
     E("static int f%d(Val *base, int nargs, Clo *cl) {\n", id);
@@ -281,6 +372,9 @@ static void emit_proto(const Proto *p, int id, int first_site) {
         const int a = GETARG_A(i), b = GETARG_B(i), c = GETARG_C(i), bx = GETARG_Bx(i), sbx = GETARG_sBx(i);
         const OpCode op = GET_OPCODE(i);
         if (target[pc]) E("L%d:;\n", pc);
+        const int both = numbers && (op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_MOD ||
+                                     op == OP_BAND || op == OP_BOR || op == OP_BXOR || op == OP_EQ || op == OP_LT || op == OP_LE) &&
+                         rk_num(p, &numbers[pc], b) && rk_num(p, &numbers[pc], c);
         E("    P8_HIT(%d); ", first_site + pc);
         E("/* %d %s %d %d %d */ ", pc, luaP_opnames[op], a, b, c);
         switch (op) {
@@ -318,6 +412,12 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             emit_get(p, pc, a, a + 1, c, 0);
             break;
         case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD:
+            if (both) {
+                static const char *const raw[] = { "fix32_add", "fix32_sub", "fix32_mul", "fix32_div", "fix32_mod" };
+                specialized_ops++;
+                E("R[%d].u.n = %s(", a, raw[op - OP_ADD]); emit_raw(p, b); E(", "); emit_raw(p, c); E("); R[%d].t = P8_NUM;\n", a);
+                break;
+            }
             E("%s(&R[%d], ", ARITH_FN[op - OP_ADD], a); emit_rk(p, b); E(", "); emit_rk(p, c); E(");\n");
             break;
         case OP_POW: case OP_IDIV: case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR: case OP_LSHR: case OP_ROTL: case OP_ROTR: {
@@ -327,6 +427,13 @@ static void emit_proto(const Proto *p, int id, int first_site) {
                 { OP_ROTL, "P8_OP_ROTL" }, { OP_ROTR, "P8_OP_ROTR" },
             };
             const char *name = "";
+            if (both) { /* AND, OR, XOR act on the raw bits */
+                specialized_ops++;
+                E("R[%d].u.n = (fix32_t)((uint32_t)", a); emit_raw(p, b);
+                E(" %c (uint32_t)", op == OP_BAND ? '&' : op == OP_BOR ? '|' : '^'); emit_raw(p, c);
+                E("); R[%d].t = P8_NUM;\n", a);
+                break;
+            }
             if (op == OP_POW) uses_pow = 1;
             for (unsigned m = 0; m < sizeof map / sizeof *map; m++) if (map[m].op == op) name = map[m].name;
             E("p8_arith_p(%s, &R[%d], ", name, a); emit_rk(p, b); E(", "); emit_rk(p, c); E(");\n");
@@ -346,6 +453,12 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             break;
         case OP_EQ: case OP_LT: case OP_LE: {
             static const char *const fn[] = { "p8_eqi_p", "p8_lti_p", "p8_lei_p" };
+            if (both) {
+                static const char *const sign[] = { "==", "<", "<=" };
+                specialized_ops++;
+                E("if (("); emit_raw(p, b); E(" %s ", sign[op - OP_EQ]); emit_raw(p, c); E(") != %d) goto L%d;\n", a, pc + 2);
+                break;
+            }
             E("if (%s(", fn[op - OP_EQ]); emit_rk(p, b); E(", "); emit_rk(p, c); E(") != %d) goto L%d;\n", a, pc + 2);
             break;
         }
@@ -428,6 +541,7 @@ static void emit_proto(const Proto *p, int id, int first_site) {
     }
     E("}\n\n");
     free(target);
+    free(numbers);
 }
 
 /* ------------------------------------------------------------------ main */
@@ -735,6 +849,6 @@ int p8c_main(int argc, char **argv) {
     if (uses_reload) E("#define P8_CART_RELOAD 1 /* reload: the data as built is kept */\n");
     if (!uses_pow) E("#define P8_NO_POW 1 /* no ^ operator: the floating-point pow stays out */\n");
     fclose(out);
-    fprintf(stderr, "p8c: %d functions, %d globals, %d strings\n", n_protos, n_globals, n_strs);
+    fprintf(stderr, "p8c: %d functions, %d globals, %d strings, %d operations on known numbers\n", n_protos, n_globals, n_strs, specialized_ops);
     return 0;
 }
