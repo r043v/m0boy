@@ -35,12 +35,12 @@ These percentages are a **maturity grid**, not the share of a game's code that i
 | Vectrex | 67 % | 60 % |
 | Saturn | 80 % | 70 % |
 | Game Boy Advance | 80 % | 60 % |
-| GP32 | 33 % | 30 % |
+| GP32 | 50 % | 50 % |
 | DOS | 67 % | 40 % |
 | META firmware (Cortex-M0+) | 67 % | 60 % |
 | Pokitto firmware (Cortex-M0+) | 67 % | 40 % |
 | PICO-8 (Lua) | — | 62 % |
-| **All platforms** | **75 %** | **76 %** |
+| **All platforms** | **76 %** | **77 %** |
 
 ### Coverage
 
@@ -63,7 +63,7 @@ These percentages are a **maturity grid**, not the share of a game's code that i
 | Vectrex | ● | ● | ○ | — | — | 67 % |
 | Saturn | ● | ○ | ● | ● | ● | 80 % |
 | Game Boy Advance | ● | ○ | ● | ● | ● | 80 % |
-| GP32 | ● | ○ | ○ | — | — | 33 % |
+| GP32 | ● | ◐ | ○ | — | — | 50 % |
 | DOS | ● | ● | ○ | — | — | 67 % |
 | META firmware (Cortex-M0+) | ● | ● | ○ | — | — | 67 % |
 | Pokitto firmware (Cortex-M0+) | ● | ● | ○ | — | — | 67 % |
@@ -90,7 +90,7 @@ These percentages are a **maturity grid**, not the share of a game's code that i
 | Vectrex | ● | ○ | ● | ○ | ● | 60 % |
 | Saturn | ● | ● | ◐ | ● | ○ | 70 % |
 | Game Boy Advance | ● | ◐ | ◐ | ● | ○ | 60 % |
-| GP32 | ● | ○ | ◐ | ○ | ○ | 30 % |
+| GP32 | ● | ◐ | ◐ | ○ | ◐ | 50 % |
 | DOS | ● | ○ | ● | ○ | ○ | 40 % |
 | META firmware (Cortex-M0+) | ● | ○ | ● | ○ | ● | 60 % |
 | Pokitto firmware (Cortex-M0+) | ● | ○ | ● | ○ | ○ | 40 % |
