@@ -315,6 +315,13 @@ bool Emitter::decode(Loc loc, Ins& in) {
     switch (in.flow) {
     case Flow::JumpCond: case Flow::CallCond: case Flow::RetCond: case Flow::Djnz: {
         const bool a_taken = a.pc != next, b_taken = b.pc != next;
+        if (in.flow != Flow::RetCond && in.target == next) {
+            /* JR/JP/CALL cc, DJNZ to the next instruction: PC cannot tell the outcomes apart, the cycles do (a taken
+             * branch never costs less) */
+            in.taken = std::max(a.cycles, b.cycles);
+            in.cycles = std::min(a.cycles, b.cycles);
+            break;
+        }
         if (a_taken == b_taken) return false; /* not expected: leave to the interpreter */
         in.taken = a_taken ? a.cycles : b.cycles;
         in.cycles = a_taken ? b.cycles : a.cycles;
