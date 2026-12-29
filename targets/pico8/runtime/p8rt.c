@@ -65,8 +65,13 @@ static uintptr_t heap[HEAP_UNITS] __attribute__((aligned(8)));
 static uint32_t buf_hi, imm_lo; /* buffers: [0, buf_hi); the rest: [imm_lo, HEAP_UNITS) */
 /* the free blocks of the second region, highest first (the first word of each
  * holds the unit of the next; 0 ends the list) */
-static uint32_t imm_free;
-static uint32_t imm_hole_max; /* no free block is larger: skips a vain walk of the list */
+/* the holes of that region, by size: crumbs no object fits, holes of exactly
+ * one object, larger ones. A request never walks holes too small for it (a walk
+ * still tests the size: the buffers may leave a smaller rest in place) */
+#define IMM_UNITS ((uint32_t)((IMM_BYTES + UNIT - 1) / UNIT) + 1)
+#define HOLE_LISTS 3
+static uint32_t holes[HOLE_LISTS];
+static inline unsigned hole_class(uint32_t units) { return units < IMM_UNITS ? 0 : units == IMM_UNITS ? 1 : 2; }
 
 static inline Hdr *hdr_at(uint32_t unit) { return (Hdr *)&heap[unit]; }
 static inline Hdr *hdr_of(const void *payload) { return (Hdr *)payload - 1; }
@@ -78,8 +83,7 @@ void p8_heap_init(void) {
     memset(heap, 0, sizeof heap);
     buf_hi = 0;
     imm_lo = HEAP_UNITS;
-    imm_free = 0;
-    imm_hole_max = 0;
+    memset(holes, 0, sizeof holes);
     p8_top = p8_stack;
     p8_open_upvals = 0;
     p8_gc_count = 0;
@@ -125,8 +129,12 @@ static void *alloc_buf_try(const void *owner, uint32_t need, int kind) {
         if (best_units == 0xffffffffu) return 0;
         h = hdr_at(best_at);
         /* the hole leaves the list; what is left of it goes back on, in its place */
-        uint32_t *link = &imm_free;
-        while (*link != best_at) link = &FREE_NEXT(hdr_at(*link));
+        uint32_t *link = &holes[0];
+        for (unsigned list = 0; list < HOLE_LISTS; list++) {
+            link = &holes[list];
+            while (*link && *link != best_at) link = &FREE_NEXT(hdr_at(*link));
+            if (*link) break;
+        }
         if (best_units >= need + 2) {
             Hdr *rest = hdr_at(best_at + need);
             H_SET(rest, best_units - need, K_FREE, 0, 0);
@@ -176,24 +184,25 @@ static void *alloc_buf(const void *owner, size_t bytes, int kind) {
 /* the first block of the free list that holds `need` units; the object takes
  * the high end of it, the rest stays on the list */
 static void *alloc_imm_try(uint32_t need) {
-    uint32_t prev = 0;
-    for (uint32_t i = need <= imm_hole_max ? imm_free : 0; i; i = FREE_NEXT(hdr_at(i))) {
-        Hdr *h = hdr_at(i);
-        const uint32_t units = H_UNITS(h);
-        if (units >= need) {
-            if (units >= need + 2) {
-                H_SET(h, units - need, K_FREE, 0, 0);
-                h = hdr_at(i + units - need);
+    for (unsigned list = hole_class(need); list < HOLE_LISTS; list++)
+        for (uint32_t *link = &holes[list]; *link; link = &FREE_NEXT(hdr_at(*link))) {
+            const uint32_t i = *link;
+            Hdr *h = hdr_at(i);
+            const uint32_t units = H_UNITS(h);
+            if (units < need) continue;
+            if (units >= need + 2) { /* from its end */
+                const uint32_t left = units - need;
+                H_SET(h, left, K_FREE, 0, 0);
+                if (hole_class(left) != list) { /* to the list of its new size */
+                    *link = FREE_NEXT(h);
+                    FREE_NEXT(h) = holes[hole_class(left)];
+                    holes[hole_class(left)] = i;
+                }
+                h = hdr_at(i + left);
                 H_SET(h, need, K_FREE, 0, 0);
-            } else { /* all of it: off the list */
-                const uint32_t next = FREE_NEXT(h);
-                if (prev) FREE_NEXT(hdr_at(prev)) = next;
-                else imm_free = next;
-            }
+            } else *link = FREE_NEXT(h); /* all of it: off the list */
             return h;
         }
-        prev = i;
-    }
     if (imm_lo >= buf_hi + need) { /* grow downwards into the gap */
         imm_lo -= need;
         Hdr *h = hdr_at(imm_lo);
@@ -440,13 +449,12 @@ void p8_gc(void) {
     }
     while (imm_lo < HEAP_UNITS && H_KIND(hdr_at(imm_lo)) == K_FREE) imm_lo += H_UNITS(hdr_at(imm_lo));
     buf_hi = dest;
-    imm_free = 0; /* lowest first, so that the highest ends up at the head */
-    imm_hole_max = 0;
+    memset(holes, 0, sizeof holes); /* lowest first, so that the highest ends up at the head */
     for (uint32_t i = imm_lo; i < HEAP_UNITS; i += H_UNITS(hdr_at(i)))
         if (H_KIND(hdr_at(i)) == K_FREE) {
-            FREE_NEXT(hdr_at(i)) = imm_free;
-            imm_free = i;
-            if (H_UNITS(hdr_at(i)) > imm_hole_max) imm_hole_max = H_UNITS(hdr_at(i));
+            uint32_t *head = &holes[hole_class(H_UNITS(hdr_at(i)))];
+            FREE_NEXT(hdr_at(i)) = *head;
+            *head = i;
         }
 }
 
@@ -1148,8 +1156,7 @@ void p8_rt_state_io(p8_state_fn io, void *ctx) {
     io(heap, sizeof heap, ctx);
     io(&buf_hi, sizeof buf_hi, ctx);
     io(&imm_lo, sizeof imm_lo, ctx);
-    io(&imm_free, sizeof imm_free, ctx);
-    io(&imm_hole_max, sizeof imm_hole_max, ctx);
+    io(holes, sizeof holes, ctx);
     io(&p8_gc_count, sizeof p8_gc_count, ctx);
     io(&p8_open_upvals, sizeof p8_open_upvals, ctx);
 }
