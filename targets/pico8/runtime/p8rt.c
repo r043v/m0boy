@@ -1130,7 +1130,23 @@ const Val p8_k_true = { { .b = 1 }, P8_BOOL };
 const Val p8_k_false = { { .b = 0 }, P8_BOOL };
 
 const char *p8_get_p(Val *d, const Val *t, const Val *k) { return table_get(d, *t, *k); }
-const char *p8_gets_p(Val *d, const Val *t, const Str *k) { return table_get(d, *t, V_STR(k)); }
+const char *p8_gets_p(Val *d, const Val *t, const Str *k) {
+    /* the usual field read: the constant itself is the key */
+    if (t->t == P8_TAB && t->u.t->hcap) {
+        const Node *n = &t->u.t->node[node_index(k->hash, t->u.t->hcap)];
+        for (;;) {
+            if (n->key.s == k && node_kt(n) == P8_STR) {
+                if (node_vt(n) == P8_NIL) break;
+                *d = node_val(n);
+                return 0;
+            }
+            const int next = node_next(n);
+            if (!next) break;
+            n += next;
+        }
+    }
+    return table_get(d, *t, V_STR(k));
+}
 void p8_set_p(const Val *t, const Val *k, const Val *v) { p8_set(*t, *k, *v); }
 const char *p8_tryset_p(const Val *t, const Val *k, const Val *v) { return table_set(*t, *k, *v); }
 void p8_arith_p(int op, Val *d, const Val *a, const Val *b) { *d = p8_arith(op, *a, *b); }
