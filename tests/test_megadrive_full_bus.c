@@ -1,11 +1,12 @@
 /* The full Mega Drive machine's VDP ports, DMA, PSG levels and RAM mirrors
  * (md_full_bus.c) against the VDP notes of Charles MacDonald (genvdp) and the
- * hardware overview (gen-hw): no ROM of a game, no CPU run. */
+ * hardware overview (gen-hw): no ROM of a game, synthetic CPU wake test. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "md_full.h"
 
-static const uint8_t rom[512];
+static uint8_t rom[512];
 const uint8_t *md_rom = rom;
 uint32_t md_rom_size = sizeof rom;
 
@@ -16,8 +17,6 @@ static void check(const char *what, unsigned long got, unsigned long want, int l
     printf("FAIL line %d: %s: got %#lx, want %#lx\n", line, what, got, want);
     failures++;
 }
-
-void md_full_step_native(MdFull *m) { md_full_step_interp(m); } /* no generated code here */
 
 static MdFull md;
 static void control(uint16_t v) { md_full_write16(&md, 0xc00004u, v); }
@@ -374,7 +373,49 @@ static void test_z80_bus_wait(void) {
     md_rom = rom; md_rom_size = sizeof rom;
 }
 
+static void wake(void *ctx, const MdFull *m) {
+    FILE *f = ctx;
+    uint32_t state[] = {m->frames, m->line, m->cycles, m->frame_cycles, m->insn_cycles,
+                        m->instructions, m->pc, m->sr, md_full_hash(m)};
+    CHECK("V-int vector", m->pc, 0x110);
+    if (f) CHECK("wake", fwrite(state, sizeof state, 1, f), 1);
+}
+
+static void test_wake(void) {
+    const char *path = getenv("MD_WAKE_TRACE");
+    FILE *f = path ? fopen(path, "wb") : NULL;
+    if (path && !f) { failures++; return; }
+    rom[0x79] = 0; rom[0x7a] = 1; rom[0x7b] = 0x10;
+    rom[0x100] = 0x60; rom[0x101] = 0xfe; /* BRA.S -2 */
+    rom[0x110] = 0x4e; rom[0x111] = 0x73; /* RTE */
+    boot();
+    md.pc = 0x100; md.a[7] = 0xffff00; md.sr = 0x2000;
+    md.exact_clock = 1; md.no_vint0 = 0;
+    md.phase_hook = wake; md.phase_on_vint = 1; md.hook_user = f;
+    reg(1, 0x34);
+    md_full_write8(&md, 0xc00011, 0x80);
+    md_full_write8(&md, 0xc00011, 8);
+    md_full_write8(&md, 0xc00011, 0x90);
+    for (unsigned i = 0; i < 4; ++i) {
+        int16_t pcm[2048];
+        md_full_frame(&md, 1);
+        CHECK("fault", md.fault, 0);
+        CHECK("native", md.native_hits > 0 && !md.fallback_hits, 1);
+        unsigned n = md_full_audio_read(&md, pcm, 1024);
+        CHECK("samples", n > 0, 1);
+        if (f) {
+            uint32_t end[] = {md.cycles, md.frame_cycles, md.instructions, md_full_hash(&md), n};
+            CHECK("end", fwrite(end, sizeof end, 1, f), 1);
+            CHECK("pcm", fwrite(pcm, 4, n, f), n);
+        }
+    }
+    CHECK("wait", md.wait_skipped != 0, !getenv("MD_M68K_COUNTED"));
+    if (f) fclose(f);
+}
+
 int main(void) {
+    test_wake();
+    memset(rom, 0, sizeof rom);
     test_dma_fill();
     test_dma_copy();
     test_ports();

@@ -73,6 +73,7 @@ struct Form {
     bool wait_loops = false;      /* short backward branches go once to the interpreter's wait loop detection */
     bool idle = false;            /* idle loops on a constant address are spent at once (program in ROM) */
     uint32_t ram = 0;             /* idle: where the RAM such a loop watches begins, up to the end of the bus */
+    bool md_wait = false;
     bool exact = false;           /* the machine wants the instruction count, the last opcode and when an instruction started
                                      (M68K_INSN_CLOCK), and may correct an opcode's time (M68K_ADJUST) */
     bool fixed_bits = false;      /* BCHG/BCLR/BSET Dn at a constant time (M68K_FIXED_BIT_TIME) */
@@ -928,6 +929,17 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         /* MOVEM's per-register time is folded into its code */
         if (form.exact) o << "    at_ = fc_; ++count_; op_ = " << hx(in.op) << ";\n";
         const std::string time = std::to_string(fixed_cycles(in, form.wait) + (form.fixed_bits && dn_bit(in.op) ? 2u : 0u)) + "u";
+        /* Fixed ROM BRA.S -2 has no bus effects. MD schedules DMA and Z80
+         * outside the slice. An already expired limit means one instruction
+         * of IRQ latency. Keep the final branch and its normal overshoot. */
+        if (form.md_wait && in.op == 0x60feu && in.addr < 0x80000u)
+            o << "#ifndef MD_TRACE\n"
+                 "    if (fc_ < lim_) {\n"
+                 "        static int counted = -1;\n"
+                 "        if (counted < 0) counted = getenv(\"MD_M68K_COUNTED\") != NULL;\n"
+                 "        if (!counted) { const unsigned laps = (lim_ - fc_ - 1u) / " << time << ";"
+                 " fc_ += laps * " << time << "; m->wait_skipped += laps; }\n"
+                 "    }\n#endif\n";
         o << "    fc_ += " << (form.exact ? "M68K_ADJUST(m, " + hx(in.op) + ", " + time + ")" : time) << ";";
         if (flushes) o << " M68K_FLUSH(); m->sr = sr_;";
         const bool call = (top == 6 && cc == 1) || in.op == 0x4eb8u || in.op == 0x4eb9u || in.op == 0x4ebau;
@@ -995,6 +1007,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
 
 std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     Form form;
+    form.md_wait = true;
     form.hint = "md_gen_next";
     form.idle = true;
     form.ram = 0xff0000u;

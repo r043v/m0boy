@@ -1181,6 +1181,8 @@ if(BUILD_TESTS)
     add_executable(m68k_forms_emit tests/m68k_forms_emit.cpp)
     target_include_directories(m68k_forms_emit PRIVATE recompiler/src)
     target_link_libraries(m68k_forms_emit PRIVATE m0recomp_core)
+    add_custom_command(OUTPUT md_wake.c DEPENDS m68k_forms_emit COMMAND m68k_forms_emit md_wake.c)
+    target_sources(test_megadrive_full_bus PRIVATE md_wake.c)
     add_custom_command(OUTPUT forms/md_forms.c forms/ng_forms.c forms/rom.bin forms/starts.txt
         DEPENDS m68k_forms_emit tests/m68k_forms.py
         COMMAND ${CMAKE_COMMAND} -E make_directory forms

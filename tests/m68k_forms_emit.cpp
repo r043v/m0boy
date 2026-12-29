@@ -6,6 +6,15 @@
 #include <iterator>
 
 int main(int argc, char **argv) {
+    if (argc == 2) {
+        std::vector<uint8_t> image(512);
+        image[0x100] = 0x60; image[0x101] = 0xfe;
+        image[0x110] = 0x4e; image[0x111] = 0x73;
+        m0boy::m68k::EmitStats stats;
+        std::ofstream out(argv[1]);
+        out << m0boy::m68k::emit_m68k(image, {0x100, 0x110}, stats);
+        return !out;
+    }
     if (argc != 4) return 2;
     std::ifstream image(argv[1], std::ios::binary), list(argv[2]);
     const std::vector<uint8_t> rom((std::istreambuf_iterator<char>(image)), {});
