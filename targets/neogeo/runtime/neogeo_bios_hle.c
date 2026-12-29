@@ -480,51 +480,6 @@ static const uint8_t dispatch_11396[] = {
     0x00, 0x02, 0x0a, 0x81, 0x4e, 0xba, 0x0f, 0xa4, 0x1a, 0x39, 0x00, 0xd0,
     0x01, 0x08, 0x42, 0x2d, 0x0b, 0xbf, 0x4e, 0xba, 0x12, 0x5c, 0x4e, 0x75,
 };
-/* $C121D6..$C122D7 */
-static const uint8_t scan_121d6[] = {
-    0x49, 0xf9, 0x00, 0xd0, 0x80, 0x00, 0x45, 0xec, 0x81, 0x24, 0x13, 0xc0,
-    0x00, 0x3a, 0x00, 0x1d, 0x7a, 0x00, 0x1a, 0x2c, 0x81, 0x09, 0x3c, 0x05,
-    0xe5, 0x4e, 0x4a, 0x72, 0x60, 0x00, 0x67, 0x00, 0x00, 0xbc, 0x4a, 0x72,
-    0x60, 0x02, 0x6a, 0x00, 0x00, 0xb4, 0x0c, 0x32, 0x00, 0x80, 0x60, 0x02,
-    0x67, 0x00, 0x00, 0xc0, 0x70, 0x00, 0x7e, 0x00, 0xb0, 0x32, 0x70, 0x03,
-    0x67, 0x0a, 0x58, 0x47, 0x0c, 0x47, 0x00, 0x20, 0x67, 0x06, 0x60, 0xf0,
-    0x52, 0x40, 0x60, 0xea, 0x35, 0x80, 0x60, 0x02, 0x41, 0xec, 0x81, 0x1a,
-    0x42, 0x30, 0x00, 0x00, 0x38, 0x00, 0x4e, 0xba, 0x02, 0xd4, 0x22, 0x48,
-    0x70, 0x00, 0x3e, 0x3c, 0x00, 0x8f, 0x22, 0xc0, 0x51, 0xcf, 0xff, 0xfc,
-    0x4e, 0xba, 0x03, 0x4e, 0x30, 0x04, 0xe9, 0x48, 0x41, 0xec, 0x1b, 0x20,
-    0x4e, 0xba, 0x03, 0x54, 0x30, 0x04, 0x4e, 0xba, 0x03, 0x04, 0x7e, 0x17,
-    0x42, 0x98, 0x51, 0xcf, 0xff, 0xfc, 0x30, 0x04, 0x4e, 0xba, 0x02, 0xda,
-    0x42, 0x90, 0xd8, 0x44, 0xd8, 0x44, 0x41, 0xfa, 0x02, 0x78, 0x20, 0x70,
-    0x40, 0x00, 0x70, 0x00, 0x3e, 0x3c, 0x00, 0x2f, 0x20, 0xc0, 0x51, 0xcf,
-    0xff, 0xfc, 0x4e, 0xba, 0xfd, 0x12, 0x70, 0x00, 0x10, 0x39, 0x00, 0xc0,
-    0x04, 0x01, 0xd0, 0x40, 0xd0, 0x40, 0x06, 0x80, 0x00, 0x00, 0x01, 0x16,
-    0x22, 0x40, 0x20, 0x51, 0x30, 0x32, 0x60, 0x02, 0xe9, 0x48, 0x43, 0xec,
-    0x82, 0xa0, 0x43, 0xf1, 0x00, 0x00, 0x22, 0xd8, 0x22, 0xd8, 0x22, 0xd8,
-    0x22, 0xd8, 0x60, 0x0e, 0x52, 0x05, 0x19, 0x45, 0x81, 0x09, 0x0c, 0x05,
-    0x00, 0x08, 0x65, 0x00, 0xff, 0x2e, 0x13, 0xc0, 0x00, 0x3a, 0x00, 0x0d,
-    0x4e, 0x75, 0xba, 0x2c, 0x80, 0x47, 0x64, 0xe4, 0x42, 0x32, 0x60, 0x02,
-    0x4e, 0xba, 0xfc, 0xc0, 0x60, 0xe8,
-};
-/* $C122D8..$C12321 */
-static const uint8_t header_122d8[] = {
-    0x49, 0xf9, 0x00, 0xd0, 0x80, 0x00, 0x70, 0x00, 0x10, 0x2c, 0x81, 0x08,
-    0x0c, 0x00, 0x00, 0x08, 0x64, 0x00, 0x00, 0x36, 0xd0, 0x40, 0xd0, 0x40,
-    0x41, 0xec, 0x81, 0x24, 0x30, 0x30, 0x00, 0x02, 0x0c, 0x40, 0x00, 0x08,
-    0x64, 0x22, 0x13, 0xc0, 0x00, 0x3a, 0x00, 0x1d, 0xe9, 0x48, 0x41, 0xec,
-    0x82, 0x20, 0x41, 0xf0, 0x00, 0x00, 0x43, 0xed, 0x0a, 0x84, 0x20, 0xd9,
-    0x20, 0xd9, 0x20, 0xd9, 0x20, 0xd9, 0x13, 0xc0, 0x00, 0x3a, 0x00, 0x0d,
-    0x4e, 0x75,
-};
-/* $C12322..$C12371 */
-static const uint8_t header_12322[] = {
-    0x49, 0xf9, 0x00, 0xd0, 0x80, 0x00, 0x70, 0x00, 0x10, 0x39, 0x00, 0xd0,
-    0x01, 0x08, 0x0c, 0x00, 0x00, 0x08, 0x64, 0xea, 0x13, 0xc0, 0x00, 0x3a,
-    0x00, 0x1d, 0xe5, 0x48, 0x41, 0xec, 0x81, 0x24, 0x30, 0x30, 0x00, 0x02,
-    0xe8, 0x58, 0x06, 0x80, 0x00, 0xd0, 0x03, 0x20, 0x20, 0x40, 0x22, 0x78,
-    0x01, 0x0e, 0x70, 0x00, 0x30, 0x38, 0x01, 0x12, 0x24, 0x49, 0xd5, 0xc0,
-    0x13, 0xc0, 0x00, 0x30, 0x00, 0x01, 0x10, 0xd9, 0xb3, 0xca, 0x65, 0xf4,
-    0x13, 0xc0, 0x00, 0x3a, 0x00, 0x0d, 0x4e, 0x75,
-};
 /* $C17E26..$C17E65 */
 static const uint8_t menu_17e26[] = {
     0x13, 0xfc, 0x00, 0x03, 0x00, 0x32, 0x00, 0x00, 0x4b, 0xf9, 0x00, 0x10,
@@ -818,9 +773,6 @@ static void synth_rom(NgRom *rom)
     memcpy(bytes + 0x111a0, handler_111a0, sizeof handler_111a0);
     memcpy(bytes + 0x111ea, menu_111ea, sizeof menu_111ea);
     memcpy(bytes + 0x11396, dispatch_11396, sizeof dispatch_11396);
-    memcpy(bytes + 0x121d6, scan_121d6, sizeof scan_121d6);
-    memcpy(bytes + 0x122d8, header_122d8, sizeof header_122d8);
-    memcpy(bytes + 0x12322, header_12322, sizeof header_12322);
     memcpy(bytes + 0x17e26, menu_17e26, sizeof menu_17e26);
     memcpy(bytes + 0x17e66, launch_jmp, sizeof launch_jmp);
     build_menu_messages(bytes);
@@ -3349,6 +3301,683 @@ static int bios_sound(NgMachine *m, uint32_t pc)
     return served;
 }
 
+/* The bus outside the ports, as the interpreter reaches it: work RAM and the backup RAM byte by byte (a backup
+ * RAM write needs the $40 bit of $3A0006), a long as two words, everything else through the board. */
+static uint32_t hle_bus_read(NgMachine *m, uint32_t addr, unsigned n)
+{
+    const uint8_t *ram = (addr >> 20) == 1 ? ng_state(m)->wram : (addr >> 20) == 0xd ? ng_state(m)->sram : NULL;
+    if (n == 4) return hle_bus_read(m, addr, 2) << 16 | hle_bus_read(m, addr + 2, 2);
+    if (ram) return n == 1 ? ram[addr & 0xffff] : (uint32_t)(ram[addr & 0xffff] << 8 | ram[(addr + 1) & 0xffff]);
+    return ng_bios_hle_peek(m, addr, n);
+}
+
+static void hle_bus_write(NgMachine *m, uint32_t addr, unsigned n, uint32_t value)
+{
+    NgState *s = ng_state(m);
+    if (n == 4) {
+        hle_bus_write(m, addr, 2, value >> 16);
+        hle_bus_write(m, addr + 2, 2, value);
+        return;
+    }
+    if ((addr >> 20) == 1 || ((addr >> 20) == 0xd && (s->sys & 0x40))) {
+        uint8_t *ram = (addr >> 20) == 1 ? s->wram : s->sram;
+        const uint32_t off = addr & 0xffff;
+        if (n == 2) ram[off] = (uint8_t)(value >> 8);
+        ram[(off + n - 1) & 0xffff] = (uint8_t)value;
+        return;
+    }
+    if (n == 2) ng_poke(m, addr, (uint8_t)(value >> 8));
+    ng_poke(m, addr + n - 1, (uint8_t)value);
+}
+
+/* The call table at $C124E6 of the BIOS, read by the found-slot path of the scan: one header per slot,
+ * $C0 bytes apart in the backup RAM. */
+static const uint32_t header_slot_table[8] = {
+    0x00d09520, 0x00d095e0, 0x00d096a0, 0x00d09760, 0x00d09820, 0x00d098e0, 0x00d099a0, 0x00d09a60,
+};
+
+/* The cartridge header tables in the backup RAM, served like bios_routine: one 68000 instruction per call,
+ * with its registers, flags, stack, bus accesses and time.  a4 is the 64 KiB backup RAM ($D08000, mirrored),
+ * a2 the slot table at $D00124, $D00109 the slot counter.
+ *   $C121D6  the scan: for every slot, a free one has its first two bytes at 0 and its third below $80; the
+ *            first one found is prepared (calls to $C12506, $C12592, $C125A4, $C1255A and $C1253E, which the
+ *            image does not hold: only the jump is served), then the sound is told ($C11F94) and the 16 bytes
+ *            the table at $C124E6 points to are copied to $D002A0 + slot * 16; a slot whose third byte is $80
+ *            is cleared when its number is below the counter; a free slot is counted in $D00109
+ *   $C122D8  the 16 bytes at $A84 (a5) of the work RAM to $D00220 + slot * 16
+ *   $C12322  the header at $D00320 + ror.w(table, 4): the `size` ($112) bytes the vector $10E points to,
+ *            one byte per lap with the watchdog */
+static int bios_cart_header(NgMachine *m, uint32_t pc)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    unsigned cycles = 0, instructions = 0;
+    uint32_t next = 0;                 /* every case names the address that follows its words */
+    int served = 1, rts = 0;
+    ng_bios_hle_regs(m, d, a);
+    switch (pc) {
+    /* $C121D6: the scan */
+    case 0xc121d6: a[4] = 0xd08000; O(0x49F9); next = 0xc121dc; break;       /* lea $00D08000,a4 */
+    case 0xc121dc: a[2] = (a[4] - 0x7edc) & 0xffffff; O(0x45EC); next = 0xc121e0; break;   /* lea -$7EDC(a4),a2 */
+    case 0xc121e0: {                            /* move.b d0,$003A001D */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x3a001d, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc121e6;
+        break;
+    }
+    case 0xc121e6: d[5] = 0; O(0x7A00); next = 0xc121e8; break;              /* moveq #0,d5 */
+    case 0xc121e8: {                            /* move.b -$7EF7(a4),d5: the slot counter $D00109 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t v = (uint8_t)hle_bus_read(m, a[4] - 0x7ef7, 1);
+        d[5] = (d[5] & 0xffffff00u) | v;
+        m68k_logic_sr(&sr, v, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1A2C); next = 0xc121ec;
+        break;
+    }
+    case 0xc121ec: {                            /* move.w d5,d6 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[6] = (d[6] & 0xffff0000u) | (d[5] & 0xffff);
+        m68k_logic_sr(&sr, d[6], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3C05); next = 0xc121ee;
+        break;
+    }
+    case 0xc121ee: {                            /* lsl.w #$2,d6 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[6] = (d[6] & 0xffff0000u) | m68k_shift_sr(&sr, 1, 1, d[6], 2, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xE54E); next = 0xc121f0;
+        break;
+    }
+    case 0xc121f0: {                            /* tst.w (a2,d6.w) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_logic_sr(&sr, hle_bus_read(m, a[2] + (int16_t)d[6], 2), 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x4A72); next = 0xc121f4;
+        break;
+    }
+    case 0xc121f4:                              /* beq.w $C122B2 */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 7)) { next = 0xc122b2; BR(10); }
+        else { next = 0xc121f8; BR(12); }
+        break;
+    case 0xc121f8: {                            /* tst.w $0002(a2,d6.w) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_logic_sr(&sr, hle_bus_read(m, a[2] + (int16_t)d[6] + 2, 2), 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x4A72); next = 0xc121fc;
+        break;
+    }
+    case 0xc121fc:                              /* bpl.w $C122B2 */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 10)) { next = 0xc122b2; BR(10); }
+        else { next = 0xc12200; BR(12); }
+        break;
+    case 0xc12200: {                            /* cmpi.b #$80,$0002(a2,d6.w) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_cmp_sr(&sr, hle_bus_read(m, a[2] + (int16_t)d[6] + 2, 1), 0x80, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x0C32); next = 0xc12206;
+        break;
+    }
+    case 0xc12206:                              /* beq.w $C122C8 */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 7)) { next = 0xc122c8; BR(10); }
+        else { next = 0xc1220a; BR(12); }
+        break;
+
+    /* $C1220A: a free slot: the first byte of its table row that is not taken */
+    case 0xc1220a: d[0] = 0; O(0x7000); next = 0xc1220c; break;              /* moveq #0,d0 */
+    case 0xc1220c: d[7] = 0; O(0x7E00); next = 0xc1220e; break;              /* moveq #0,d7 */
+    case 0xc1220e: {                            /* cmp.b $0003(a2,d7.w),d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_cmp_sr(&sr, d[0], hle_bus_read(m, a[2] + (int16_t)d[7] + 3, 1), 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xB032); next = 0xc12212;
+        break;
+    }
+    case 0xc12212:                              /* beq.s $C1221E */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 7)) { next = 0xc1221e; BR(10); }
+        else { next = 0xc12214; BR(8); }
+        break;
+    case 0xc12214: {                            /* addq.w #$4,d7 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[7] = (d[7] & 0xffff0000u) | m68k_add_sr(&sr, d[7], 4, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x5847); next = 0xc12216;
+        break;
+    }
+    case 0xc12216: {                            /* cmpi.w #$20,d7 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_cmp_sr(&sr, d[7], 0x20, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x0C47); next = 0xc1221a;
+        break;
+    }
+    case 0xc1221a:                              /* beq.s $C12222 */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 7)) { next = 0xc12222; BR(10); }
+        else { next = 0xc1221c; BR(8); }
+        break;
+    case 0xc1221c: next = 0xc1220e; BR(10); break;                          /* bra.s $C1220E */
+    case 0xc1221e: {                            /* addq.w #$1,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | m68k_add_sr(&sr, d[0], 1, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x5240); next = 0xc12220;
+        break;
+    }
+    case 0xc12220: next = 0xc1220c; BR(10); break;                          /* bra.s $C1220C */
+    case 0xc12222: {                            /* move.w d0,$0002(a2,d6.w) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[2] + (int16_t)d[6] + 2, 2, d[0]);
+        m68k_logic_sr(&sr, d[0], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3580); next = 0xc12226;
+        break;
+    }
+    case 0xc12226: a[0] = (a[4] - 0x7ee6) & 0xffffff; O(0x41EC); next = 0xc1222a; break;   /* lea -$7EE6(a4),a0 */
+    case 0xc1222a: {                            /* clr.b (a0,d0.w) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[0] + (int16_t)d[0], 1, 0);
+        m68k_logic_sr(&sr, 0, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x4230); next = 0xc1222e;
+        break;
+    }
+    case 0xc1222e: {                            /* move.w d0,d4 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[4] = (d[4] & 0xffff0000u) | (d[0] & 0xffff);
+        m68k_logic_sr(&sr, d[4], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3800); next = 0xc12230;
+        break;
+    }
+    case 0xc12230:                              /* jsr $C12506(pc): not in the image */
+        bios_jsr(s, a, pc); O(0x4EBA); next = 0xc12506;
+        break;
+    case 0xc12234: a[1] = a[0]; O(0x2248); next = 0xc12236; break;           /* movea.l a0,a1 */
+    case 0xc12236: d[0] = 0; O(0x7000); next = 0xc12238; break;              /* moveq #0,d0 */
+    case 0xc12238: {                            /* move.w #$008F,d7 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[7] = (d[7] & 0xffff0000u) | 0x008f;
+        m68k_logic_sr(&sr, d[7], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3E3C); next = 0xc1223c;
+        break;
+    }
+    case 0xc1223c: {                            /* move.l d0,(a1)+ */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[1], 4, d[0]);
+        a[1] = (a[1] + 4) & 0xffffff;
+        m68k_logic_sr(&sr, d[0], 4);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x22C0); next = 0xc1223e;
+        break;
+    }
+    case 0xc1223e: {                            /* dbra d7,$C1223C */
+        const uint16_t v = (uint16_t)(d[7] - 1);
+        d[7] = (d[7] & 0xffff0000u) | v;
+        if (v != 0xffff) { next = 0xc1223c; BR(10); } else { next = 0xc12242; BR(14); }
+        break;
+    }
+    case 0xc12242:                              /* jsr $C12592(pc): not in the image */
+        bios_jsr(s, a, pc); O(0x4EBA); next = 0xc12592;
+        break;
+    case 0xc12246: {                            /* move.w d4,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | (d[4] & 0xffff);
+        m68k_logic_sr(&sr, d[0], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3004); next = 0xc12248;
+        break;
+    }
+    case 0xc12248: {                            /* lsl.w #$4,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | m68k_shift_sr(&sr, 1, 1, d[0], 4, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xE948); next = 0xc1224a;
+        break;
+    }
+    case 0xc1224a: a[0] = (a[4] + 0x1b20) & 0xffffff; O(0x41EC); next = 0xc1224e; break; /* lea $1B20(a4),a0 */
+    case 0xc1224e:                              /* jsr $C125A4(pc): not in the image */
+        bios_jsr(s, a, pc); O(0x4EBA); next = 0xc125a4;
+        break;
+    case 0xc12252: {                            /* move.w d4,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | (d[4] & 0xffff);
+        m68k_logic_sr(&sr, d[0], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3004); next = 0xc12254;
+        break;
+    }
+    case 0xc12254:                              /* jsr $C1255A(pc): not in the image */
+        bios_jsr(s, a, pc); O(0x4EBA); next = 0xc1255a;
+        break;
+    case 0xc12258: d[7] = 0x17; O(0x7E17); next = 0xc1225a; break;           /* moveq #$17,d7 */
+    case 0xc1225a: {                            /* clr.l (a0)+ */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[0], 4, 0);
+        a[0] = (a[0] + 4) & 0xffffff;
+        m68k_logic_sr(&sr, 0, 4);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x4298); next = 0xc1225c;
+        break;
+    }
+    case 0xc1225c: {                            /* dbra d7,$C1225A */
+        const uint16_t v = (uint16_t)(d[7] - 1);
+        d[7] = (d[7] & 0xffff0000u) | v;
+        if (v != 0xffff) { next = 0xc1225a; BR(10); } else { next = 0xc12260; BR(14); }
+        break;
+    }
+    case 0xc12260: {                            /* move.w d4,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | (d[4] & 0xffff);
+        m68k_logic_sr(&sr, d[0], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3004); next = 0xc12262;
+        break;
+    }
+    case 0xc12262:                              /* jsr $C1253E(pc): not in the image */
+        bios_jsr(s, a, pc); O(0x4EBA); next = 0xc1253e;
+        break;
+    case 0xc12266: {                            /* clr.l (a0) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[0], 4, 0);
+        m68k_logic_sr(&sr, 0, 4);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x4290); next = 0xc1226a;
+        break;
+    }
+    case 0xc1226a: {                            /* add.w d4,d4 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[4] = (d[4] & 0xffff0000u) | m68k_add_sr(&sr, d[4], d[4], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xD844); next = 0xc1226c;
+        break;
+    }
+    case 0xc1226c: a[0] = 0xc124e6; O(0x41FA); next = 0xc12270; break;       /* lea $C124E6(pc),a0 */
+    case 0xc12270: {                            /* movea.l (a0,d4.w),a0: the header of the slot */
+        const int16_t index = (int16_t)d[4];
+        a[0] = index >= 0 && index < (int16_t)(4 * 8) ? header_slot_table[index >> 2] : hle_bus_read(m, a[0] + index, 4);
+        O(0x2070); next = 0xc12274;
+        break;
+    }
+    case 0xc12274: d[0] = 0; O(0x7000); next = 0xc12276; break;              /* moveq #0,d0 */
+    case 0xc12276: {                            /* move.w #$002F,d7 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[7] = (d[7] & 0xffff0000u) | 0x002f;
+        m68k_logic_sr(&sr, d[7], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3E3C); next = 0xc1227a;
+        break;
+    }
+    case 0xc1227a: {                            /* move.l d0,(a0)+ */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[0], 4, d[0]);
+        a[0] = (a[0] + 4) & 0xffffff;
+        m68k_logic_sr(&sr, d[0], 4);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x22C0); next = 0xc1227c;
+        break;
+    }
+    case 0xc1227c: {                            /* dbra d7,$C1227A */
+        const uint16_t v = (uint16_t)(d[7] - 1);
+        d[7] = (d[7] & 0xffff0000u) | v;
+        if (v != 0xffff) { next = 0xc1227a; BR(10); } else { next = 0xc12280; BR(14); }
+        break;
+    }
+    case 0xc12280:                              /* jsr $C11F94(pc): the sound, bios_sound */
+        bios_jsr(s, a, pc); O(0x4EBA); next = 0xc11f94;
+        break;
+    case 0xc12284: d[0] = 0; O(0x7000); next = 0xc12286; break;              /* moveq #0,d0 */
+    case 0xc12286: {                            /* move.b $00C00401,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t v = (uint8_t)hle_bus_read(m, 0xc00401, 1);
+        d[0] = (d[0] & 0xffffff00u) | v;
+        m68k_logic_sr(&sr, v, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1039); next = 0xc1228c;
+        break;
+    }
+    case 0xc1228c: {                            /* add.w d0,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | m68k_add_sr(&sr, d[0], d[0], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xD040); next = 0xc1228e;
+        break;
+    }
+    case 0xc1228e: {                            /* add.w d0,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | m68k_add_sr(&sr, d[0], d[0], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xD040); next = 0xc12290;
+        break;
+    }
+    case 0xc12290: {                            /* addi.l #$116,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = m68k_add_sr(&sr, d[0], 0x116, 4);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x0680); next = 0xc12296;
+        break;
+    }
+    case 0xc12296: a[1] = d[0]; O(0x2240); next = 0xc12298; break;           /* movea.l d0,a1 */
+    case 0xc12298: a[0] = hle_bus_read(m, a[1], 4); O(0x2051); next = 0xc1229a; break;   /* movea.l (a1),a0 */
+    case 0xc1229a: {                            /* move.w $0002(a2,d6.w),d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint16_t v = (uint16_t)hle_bus_read(m, a[2] + (int16_t)d[6] + 2, 2);
+        d[0] = (d[0] & 0xffff0000u) | v;
+        m68k_logic_sr(&sr, v, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3032); next = 0xc1229e;
+        break;
+    }
+    case 0xc1229e: {                            /* lsl.w #$4,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | m68k_shift_sr(&sr, 1, 1, d[0], 4, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xE948); next = 0xc122a0;
+        break;
+    }
+    case 0xc122a0: a[1] = (a[4] - 0x7d60) & 0xffffff; O(0x43EC); next = 0xc122a4; break; /* lea -$7D60(a4),a1 */
+    case 0xc122a4: a[1] = (a[1] + (int16_t)d[0]) & 0xffffff; O(0x43F1); next = 0xc122a8; break;   /* lea (a1,d0.w),a1 */
+    case 0xc122a8: case 0xc122aa: case 0xc122ac: case 0xc122ae: {   /* move.l (a0)+,(a1)+, four times */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint32_t v = hle_bus_read(m, a[0], 4);
+        a[0] = (a[0] + 4) & 0xffffff;
+        hle_bus_write(m, a[1], 4, v);
+        a[1] = (a[1] + 4) & 0xffffff;
+        m68k_logic_sr(&sr, v, 4);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x22D8); next = pc + 2;
+        break;
+    }
+    case 0xc122b0: next = 0xc122c0; BR(10); break;                          /* bra.s $C122C0 */
+
+    /* $C122B2: the next slot */
+    case 0xc122b2: {                            /* addq.b #$1,d5 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[5] = (d[5] & 0xffffff00u) | m68k_add_sr(&sr, d[5], 1, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x5205); next = 0xc122b4;
+        break;
+    }
+    case 0xc122b4: {                            /* move.b d5,-$7EF7(a4): the slot counter */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[4] - 0x7ef7, 1, d[5]);
+        m68k_logic_sr(&sr, d[5], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1945); next = 0xc122b8;
+        break;
+    }
+    case 0xc122b8: {                            /* cmpi.b #$8,d5 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_cmp_sr(&sr, d[5], 8, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x0C05); next = 0xc122bc;
+        break;
+    }
+    case 0xc122bc:                              /* bcs.w $C121EC */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 5)) { next = 0xc121ec; BR(10); }
+        else { next = 0xc122c0; BR(12); }
+        break;
+    case 0xc122c0: {                            /* move.b d0,$003A000D */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x3a000d, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc122c6;
+        break;
+    }
+    case 0xc122c6: O(0x4E75); rts = 1; break;   /* rts */
+
+    /* $C122C8: a slot marked $80 below the counter is cleared */
+    case 0xc122c8: {                            /* cmp.b -$7FB9(a4),d5: $D00047 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_cmp_sr(&sr, d[5], hle_bus_read(m, a[4] - 0x7fb9, 1), 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xBA2C); next = 0xc122cc;
+        break;
+    }
+    case 0xc122cc:                              /* bcc.s $C122B2 */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 4)) { next = 0xc122b2; BR(10); }
+        else { next = 0xc122ce; BR(8); }
+        break;
+    case 0xc122ce: {                            /* clr.b $0002(a2,d6.w) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[2] + (int16_t)d[6] + 2, 1, 0);
+        m68k_logic_sr(&sr, 0, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x4232); next = 0xc122d2;
+        break;
+    }
+    case 0xc122d2:                              /* jsr $C11F94(pc): the sound, bios_sound */
+        bios_jsr(s, a, pc); O(0x4EBA); next = 0xc11f94;
+        break;
+    case 0xc122d6: next = 0xc122c0; BR(10); break;                          /* bra.s $C122C0 */
+
+    /* $C122D8: the 16 bytes of the work RAM to the slot */
+    case 0xc122d8: a[4] = 0xd08000; O(0x49F9); next = 0xc122de; break;       /* lea $00D08000,a4 */
+    case 0xc122de: d[0] = 0; O(0x7000); next = 0xc122e0; break;              /* moveq #0,d0 */
+    case 0xc122e0: {                            /* move.b -$7EF8(a4),d0: the slot $D00108 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t v = (uint8_t)hle_bus_read(m, a[4] - 0x7ef8, 1);
+        d[0] = (d[0] & 0xffffff00u) | v;
+        m68k_logic_sr(&sr, v, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x102C); next = 0xc122e4;
+        break;
+    }
+    case 0xc122e4: {                            /* cmpi.b #$8,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_cmp_sr(&sr, d[0], 8, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x0C00); next = 0xc122e8;
+        break;
+    }
+    case 0xc122e8:                              /* bcc.w $C12320 */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 4)) { next = 0xc12320; BR(10); }
+        else { next = 0xc122ec; BR(12); }
+        break;
+    case 0xc122ec: {                            /* add.w d0,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | m68k_add_sr(&sr, d[0], d[0], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xD040); next = 0xc122ee;
+        break;
+    }
+    case 0xc122ee: {                            /* add.w d0,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | m68k_add_sr(&sr, d[0], d[0], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xD040); next = 0xc122f0;
+        break;
+    }
+    case 0xc122f0: a[0] = (a[4] - 0x7edc) & 0xffffff; O(0x41EC); next = 0xc122f4; break;   /* lea -$7EDC(a4),a0 */
+    case 0xc122f4: {                            /* move.w $0002(a0,d0.w),d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint16_t v = (uint16_t)hle_bus_read(m, a[0] + (int16_t)d[0] + 2, 2);
+        d[0] = (d[0] & 0xffff0000u) | v;
+        m68k_logic_sr(&sr, v, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3030); next = 0xc122f8;
+        break;
+    }
+    case 0xc122f8: {                            /* cmpi.w #$8,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_cmp_sr(&sr, d[0], 8, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x0C40); next = 0xc122fc;
+        break;
+    }
+    case 0xc122fc:                              /* bcc.s $C12320 */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 4)) { next = 0xc12320; BR(10); }
+        else { next = 0xc122fe; BR(8); }
+        break;
+    case 0xc122fe: {                            /* move.b d0,$003A001D */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x3a001d, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc12304;
+        break;
+    }
+    case 0xc12304: {                            /* lsl.w #$4,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | m68k_shift_sr(&sr, 1, 1, d[0], 4, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xE948); next = 0xc12306;
+        break;
+    }
+    case 0xc12306: a[0] = (a[4] - 0x7de0) & 0xffffff; O(0x41EC); next = 0xc1230a; break;   /* lea -$7DE0(a4),a0 */
+    case 0xc1230a: a[0] = (a[0] + (int16_t)d[0]) & 0xffffff; O(0x41F0); next = 0xc1230e; break;  /* lea (a0,d0.w),a0 */
+    case 0xc1230e: a[1] = (a[5] + 0xa84) & 0xffffff; O(0x43ED); next = 0xc12312; break;    /* lea $0A84(a5),a1 */
+    case 0xc12312: case 0xc12314: case 0xc12316: case 0xc12318: {   /* move.l (a1)+,(a0)+, four times */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint32_t v = hle_bus_read(m, a[1], 4);
+        a[1] = (a[1] + 4) & 0xffffff;
+        hle_bus_write(m, a[0], 4, v);
+        a[0] = (a[0] + 4) & 0xffffff;
+        m68k_logic_sr(&sr, v, 4);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x22D9); next = pc + 2;
+        break;
+    }
+    case 0xc1231a: {                            /* move.b d0,$003A000D */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x3a000d, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc12320;
+        break;
+    }
+    case 0xc12320: O(0x4E75); rts = 1; break;   /* rts */
+
+    /* $C12322: the header of the slot */
+    case 0xc12322: a[4] = 0xd08000; O(0x49F9); next = 0xc12328; break;       /* lea $00D08000,a4 */
+    case 0xc12328: d[0] = 0; O(0x7000); next = 0xc1232a; break;              /* moveq #0,d0 */
+    case 0xc1232a: {                            /* move.b $00D00108,d0: the slot */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t v = (uint8_t)hle_bus_read(m, 0xd00108, 1);
+        d[0] = (d[0] & 0xffffff00u) | v;
+        m68k_logic_sr(&sr, v, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1039); next = 0xc12330;
+        break;
+    }
+    case 0xc12330: {                            /* cmpi.b #$8,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_cmp_sr(&sr, d[0], 8, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x0C00); next = 0xc12334;
+        break;
+    }
+    case 0xc12334:                              /* bcc.s $C12320 */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 4)) { next = 0xc12320; BR(10); }
+        else { next = 0xc12336; BR(8); }
+        break;
+    case 0xc12336: {                            /* move.b d0,$003A001D */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x3a001d, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc1233c;
+        break;
+    }
+    case 0xc1233c: {                            /* lsl.w #$2,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | m68k_shift_sr(&sr, 1, 1, d[0], 2, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xE548); next = 0xc1233e;
+        break;
+    }
+    case 0xc1233e: a[0] = (a[4] - 0x7edc) & 0xffffff; O(0x41EC); next = 0xc12342; break;   /* lea -$7EDC(a4),a0 */
+    case 0xc12342: {                            /* move.w $0002(a0,d0.w),d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint16_t v = (uint16_t)hle_bus_read(m, a[0] + (int16_t)d[0] + 2, 2);
+        d[0] = (d[0] & 0xffff0000u) | v;
+        m68k_logic_sr(&sr, v, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3030); next = 0xc12346;
+        break;
+    }
+    case 0xc12346: {                            /* ror.w #$4,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | m68k_shift_sr(&sr, 3, 0, d[0], 4, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xE858); next = 0xc12348;
+        break;
+    }
+    case 0xc12348: {                            /* addi.l #$00D00320,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = m68k_add_sr(&sr, d[0], 0x00d00320, 4);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x0680); next = 0xc1234e;
+        break;
+    }
+    case 0xc1234e: a[0] = d[0]; O(0x2040); next = 0xc12350; break;           /* movea.l d0,a0 */
+    case 0xc12350: a[1] = hle_bus_read(m, 0x10e, 4); O(0x2278); next = 0xc12354; break;  /* movea.l $10E.w,a1 */
+    case 0xc12354: d[0] = 0; O(0x7000); next = 0xc12356; break;              /* moveq #0,d0 */
+    case 0xc12356: {                            /* move.w $0112.w,d0: the size */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint16_t v = (uint16_t)hle_bus_read(m, 0x112, 2);
+        d[0] = (d[0] & 0xffff0000u) | v;
+        m68k_logic_sr(&sr, v, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3038); next = 0xc1235a;
+        break;
+    }
+    case 0xc1235a: a[2] = a[1]; O(0x2449); next = 0xc1235c; break;           /* movea.l a1,a2 */
+    case 0xc1235c: a[2] = (a[2] + d[0]) & 0xffffff; O(0xD5C0); next = 0xc1235e; break;   /* adda.l d0,a2 */
+    case 0xc1235e: {                            /* move.b d0,$00300001: the watchdog */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x300001, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc12364;
+        break;
+    }
+    case 0xc12364: {                            /* move.b (a1)+,(a0)+ */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t v = (uint8_t)hle_bus_read(m, a[1], 1);
+        a[1] = (a[1] + 1) & 0xffffff;
+        hle_bus_write(m, a[0], 1, v);
+        a[0] = (a[0] + 1) & 0xffffff;
+        m68k_logic_sr(&sr, v, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x10D9); next = 0xc12366;
+        break;
+    }
+    case 0xc12366: {                            /* cmpa.l a2,a1 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_cmp_sr(&sr, a[1], a[2], 4);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xB3CA); next = 0xc12368;
+        break;
+    }
+    case 0xc12368:                              /* bcs.s $C1235E */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 5)) { next = 0xc1235e; BR(10); }
+        else { next = 0xc1236a; BR(8); }
+        break;
+    case 0xc1236a: {                            /* move.b d0,$003A000D */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x3a000d, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc12370;
+        break;
+    }
+    case 0xc12370: O(0x4E75); rts = 1; break;   /* rts */
+    default:
+        served = 0;
+    }
+    if (served) {
+        ng_bios_hle_set_regs(m, d, a);
+        if (rts) ng_bios_hle_return(m); else ng_set_pc(m, next);
+        ng_bios_hle_work(m, cycles, instructions);
+    }
+    return served;
+}
+
 int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
 {
     (void)op;
@@ -3434,7 +4063,8 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
         if (h->menu_active) return 0;   /* let the parked bra loop run */
         return 1;                       /* launched: PC is now $122 */
     }
-    if (!h->keep_rom && (bios_routine(m, pc) || bios_video(m, pc) || bios_sound(m, pc))) return 1;
+    if (!h->keep_rom && (bios_routine(m, pc) || bios_video(m, pc) || bios_sound(m, pc) ||
+                        bios_cart_header(m, pc))) return 1;
     if (pc == 0xc18462 && !h->keep_rom) {
         controller_setup(m, 0, 0);
         ng_bios_hle_return(m);
