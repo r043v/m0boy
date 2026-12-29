@@ -5456,7 +5456,7 @@ static uint32_t cart_title(NgMachine *m, const NgRoms *roms, uint32_t *offset)
 }
 
 /* Video, work page, board and CPU state at the BIOS's `jmp $122.w`. */
-static void cart_handoff(NgMachine *m, const NgRoms *roms)
+static void cart_handoff(NgMachine *m, const NgRoms *roms, int cold)
 {
     NgState *s = ng_state(m);
     uint32_t title, tp = cart_title(m, roms, &title);
@@ -5476,8 +5476,17 @@ static void cart_handoff(NgMachine *m, const NgRoms *roms)
     s->vmod = 2;
     s->vmode = 0x4000;
     s->vread = s->vram[0x40];
-    s->anim = 5;
-    s->anim_timer = 46;
+    if (cold) {
+        /* The BIOS sets VMODE before the first visible line. Entry is past
+         * that line, so the current frame has already ticked. A zero timer
+         * reloads on the next tick, giving a period of reload + 1. */
+        unsigned period = (s->vmode >> 8) + 1;
+        s->anim = (uint8_t)((s->frame + period - 1) / period);
+        s->anim_timer = (uint8_t)((period - s->frame % period) % period);
+    } else {
+        s->anim = 5;
+        s->anim_timer = 46;
+    }
     s->nmi_enable = 1;
     s->sound_pending = s->sound_command = s->sound_reply = 0;
     s->timer_reload = 0;
@@ -5510,7 +5519,7 @@ static void hle_warm_reset(NgMachine *m)
     NgState *s = ng_state(m);
     NgRoms roms;
     ng_cart_roms(m, &roms);
-    cart_handoff(m, &roms);
+    cart_handoff(m, &roms, 0);
     s->wram[0xFD80] = 0x82;
     s->wram[0xFDAE] = 2;
     s->wram[0xFDAF] = 1;
@@ -5534,7 +5543,7 @@ static int boot_from_cart(NgMachine *m)
      * Start at the actual JMP destination, before the first wait loop. */
     unsigned entry = !strcmp(hle_of(m)->v->name, "euro") ? 188466 : 188332;
     ng_bios_hle_set_timeline(m, 280, 279ull * NG_FRAME_CYCLES + entry);
-    cart_handoff(m, &roms);
+    cart_handoff(m, &roms, 1);
 
     /* battery-backed RAM: virgin battery initialised the way the BIOS does it */
     uint32_t title;
