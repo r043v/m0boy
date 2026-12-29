@@ -2730,6 +2730,22 @@ static void logo_expand(NgMachine *m)
     ng_bios_hle_work(m, cycles, instructions);
 }
 
+/* Hold the full-width strip until the phase timer expires. */
+static void logo_hold(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    /* The dispatch table index remains live until the next IRQ. */
+    d[0] = (d[0] & 0xffff0000u) | (s->wram[0xfcd9] << 2);
+    ng_bios_hle_set_regs(m, d, a);
+    uint16_t remaining = (wram_rd32(s, 0xfcdc) >> 16) - 1;
+    s->wram[0xfcdc] = remaining >> 8;
+    s->wram[0xfcdd] = remaining;
+    if (!remaining) s->wram[0xfcd9] = 3;
+    ng_bios_hle_work(m, remaining ? 188 : 202, remaining ? 15 : 16);
+}
+
 int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
 {
     (void)op;
@@ -2750,6 +2766,11 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
                 }
                 if (!s->wram[0xfcd8] && s->wram[0xfcd9] == 1) {
                     logo_expand(m);
+                    ng_set_pc(m, 0xc17e4c);
+                    return 1;
+                }
+                if (!s->wram[0xfcd8] && s->wram[0xfcd9] == 2) {
+                    logo_hold(m);
                     ng_set_pc(m, 0xc17e4c);
                     return 1;
                 }
