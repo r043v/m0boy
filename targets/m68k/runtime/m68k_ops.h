@@ -119,30 +119,26 @@ static inline uint32_t m68k_subx_sr(uint16_t *sr, uint32_t a, uint32_t b, unsign
                        (overflow ? M68K_V : 0) | (borrow ? M68K_C | M68K_X : 0));
     return r;
 }
-/* BCD, the documented flags (N and V follow the result as most cores do). */
-static inline uint8_t m68k_abcd_sr(uint16_t *sr, uint8_t a, uint8_t b) {
-    const unsigned x = !!(*sr & M68K_X);
-    unsigned lo = (a & 15u) + (b & 15u) + x, r = (a & 0xf0u) + (b & 0xf0u);
-    if (lo > 9u) lo += 6u;
-    r += lo;
-    const unsigned carry = r > 0x99u;
-    if (carry) r += 0x60u;
+/* BCD as the MC68000's microcode does it (nibble corrections applied to the binary sum or difference), so that
+ * invalid digits and the undocumented N and V come out as on the chip.  Z is only ever cleared. */
+static inline uint8_t m68k_bcd_flags(uint16_t *sr, unsigned r, unsigned carry, unsigned overflow) {
     r &= 0xffu;
-    *sr = (uint16_t)((*sr & ~(M68K_X | M68K_C | M68K_N | M68K_V) & (r ? ~M68K_Z : 0xffffu)) | (carry ? M68K_X | M68K_C : 0) |
-                       (r & 0x80u ? M68K_N : 0));
+    *sr = (uint16_t)((*sr & ~(M68K_X | M68K_C | M68K_N | M68K_V | (r ? M68K_Z : 0))) | (carry ? M68K_X | M68K_C : 0) |
+                     (overflow & 0x80u ? M68K_V : 0) | (r & 0x80u ? M68K_N : 0));
     return (uint8_t)r;
 }
-static inline uint8_t m68k_sbcd_sr(uint16_t *sr, uint8_t a, uint8_t b) {
-    const unsigned x = !!(*sr & M68K_X);
-    int lo = (int)(a & 15u) - (int)(b & 15u) - (int)x, r = (int)(a & 0xf0u) - (int)(b & 0xf0u);
-    if (lo < 0) lo -= 6;
-    r += lo;
-    const unsigned borrow = r < 0;
-    if (borrow) r -= 0x60;
-    r &= 0xff;
-    *sr = (uint16_t)((*sr & ~(M68K_X | M68K_C | M68K_N | M68K_V) & (r ? ~M68K_Z : 0xffffu)) | (borrow ? M68K_X | M68K_C : 0) |
-                       (r & 0x80 ? M68K_N : 0));
-    return (uint8_t)r;
+static inline uint8_t m68k_abcd_sr(uint16_t *sr, uint8_t a, uint8_t b) {
+    const unsigned sum = (unsigned)a + b + !!(*sr & M68K_X);
+    const unsigned binary = ((a & b) | (~sum & a) | (~sum & b)) & 0x88u;
+    const unsigned decimal = (((sum + 0x66u) ^ sum) & 0x110u) >> 1;
+    const unsigned fix = (binary | decimal) - ((binary | decimal) >> 2), r = sum + fix;
+    return m68k_bcd_flags(sr, r, (binary | (sum & ~r)) & 0x80u, ~sum & r);
+}
+static inline uint8_t m68k_sbcd_sr(uint16_t *sr, uint8_t a, uint8_t b) {   /* a - b - X */
+    const unsigned diff = (unsigned)a - b - !!(*sr & M68K_X);
+    const unsigned borrow = ((~(unsigned)a & b) | (diff & ~(unsigned)a) | (diff & b)) & 0x88u;
+    const unsigned r = diff - (borrow - (borrow >> 2));
+    return m68k_bcd_flags(sr, r, (borrow | (~diff & r)) & 0x80u, diff & ~r);
 }
 static inline int m68k_cc_sr(uint16_t sr, unsigned cc) {
     const unsigned n = !!(sr & M68K_N), z = !!(sr & M68K_Z), v = !!(sr & M68K_V), c = !!(sr & M68K_C);
@@ -249,6 +245,9 @@ static inline void m68k_exception(M68kMachine *m, unsigned vector, uint32_t pc) 
     m->pc = m68k_rd32(m, vector * 4u);
 }
 
+/* Out of line, so that the path does not weigh on the compiled region around it. */
+static __attribute__((noinline, cold, unused)) void m68k_privilege(M68kMachine *m, uint32_t pc) { m68k_exception(m, 8u, pc); }
+
 /* An interrupt taken between two instructions, autovectored.  Its reads beyond
  * the vector's two (refill of the prefetch queue, one discarded) wait too. */
 static inline void m68k_interrupt(M68kMachine *m, unsigned level) {
@@ -260,6 +259,17 @@ static inline void m68k_interrupt(M68kMachine *m, unsigned level) {
     m->pc = m68k_rd32(m, (24u + level) * 4u);
     m68k_spend(m, 3u * M68K_READ_WAIT(m));
     m->stopped = 0;
+}
+
+/* CHK.W: what the trap adds to the instruction's 10 clocks, 0 when the value is within 0..bound.  N is set only for
+ * a negative value; N, Z, V and C are cleared otherwise.  The microcode leaves early above the bound, and also for a
+ * negative value whose 16-bit difference with the bound comes out positive (overflow). */
+static inline unsigned m68k_chk(uint16_t *sr, int16_t v, int16_t bound) {
+    *sr = (uint16_t)(*sr & ~(M68K_N | M68K_Z | M68K_V | M68K_C));
+    if (v > bound) { if (v < 0) *sr |= M68K_N; return 28u; }
+    if (v >= 0) return 0;
+    *sr |= M68K_N;
+    return (int16_t)(v - bound) > 0 ? 28u : 30u;
 }
 
 /* ---- Multiply and divide (with their data-dependent time) ------------- */
@@ -275,13 +285,16 @@ static inline void m68k_muls(M68kMachine *m, unsigned reg, uint16_t src) {
     m->d[reg] = (uint32_t)((int32_t)(int16_t)m->d[reg] * (int16_t)src);
     m68k_logic(m, m->d[reg], 4);
 }
+static inline void m68k_div_overflow(M68kMachine *m) {
+    m->sr = (uint16_t)((m->sr & ~(M68K_Z | M68K_C)) | M68K_V | M68K_N);
+}
 /* Returns 0 after a divide by zero (the exception is taken, `next` stacked). */
 static inline int m68k_divu(M68kMachine *m, unsigned reg, uint16_t src, uint32_t next) {
     if (!src) { m68k_spend(m, 38); m68k_exception(m, 5, next); return 0; }
     const uint32_t dividend = m->d[reg];
     m68k_spend(m, M68K_DIVU_TIME(m, dividend, src));
     const uint32_t q = dividend / src, r = dividend % src;
-    if (q > 0xffffu) m->sr = (uint16_t)((m->sr & ~M68K_C) | M68K_V | M68K_N);
+    if (q > 0xffffu) m68k_div_overflow(m);
     else { m->d[reg] = r << 16 | q; m68k_logic(m, q, 2); }
     return 1;
 }
@@ -289,9 +302,9 @@ static inline int m68k_divs(M68kMachine *m, unsigned reg, uint16_t src, uint32_t
     if (!src) { m68k_spend(m, 38); m68k_exception(m, 5, next); return 0; }
     const int32_t dividend = (int32_t)m->d[reg], divisor = (int16_t)src;
     m68k_spend(m, M68K_DIVS_TIME(m, dividend, (int16_t)divisor));
-    if (dividend == INT32_MIN && divisor == -1) { m->sr = (uint16_t)((m->sr & ~M68K_C) | M68K_V | M68K_N); return 1; }
+    if (dividend == INT32_MIN && divisor == -1) { m68k_div_overflow(m); return 1; }
     const int32_t q = dividend / divisor, r = dividend % divisor;
-    if (q < -32768 || q > 32767) m->sr = (uint16_t)((m->sr & ~M68K_C) | M68K_V | M68K_N);
+    if (q < -32768 || q > 32767) m68k_div_overflow(m);
     else { m->d[reg] = (uint32_t)r << 16 | (uint16_t)q; m68k_logic(m, (uint32_t)q, 2); }
     return 1;
 }

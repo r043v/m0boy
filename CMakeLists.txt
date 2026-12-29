@@ -1216,6 +1216,11 @@ if(BUILD_TESTS)
     add_executable(m68k_runtime_test tests/m68k_runtime_test.c)
     add_test(NAME m68k_runtime COMMAND m68k_runtime_test)
     # all 65536 opcodes: the illegal ones take their exception, the legal ones none of those
+    # Independent reference: github.com/SingleStepTests/m68000, checked out outside the repository (skipped without).
+    set(M68K_VECTORS_DIR "" CACHE PATH "v1 directory of the SingleStepTests 68000 vectors")
+    add_executable(m68k_vectors_test tests/m68k_vectors_test.c)
+    add_test(NAME m68k_vectors COMMAND m68k_vectors_test ${M68K_VECTORS_DIR})
+    set_tests_properties(m68k_vectors PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(m68k_illegal_test tests/m68k_illegal_test.c)
     add_test(NAME m68k_illegal COMMAND m68k_illegal_test)
     add_executable(m68k_calls_test tests/m68k_calls_test.cpp)

@@ -103,6 +103,15 @@ static inline int m68k_legal(uint16_t op) {
     }
 }
 
+/* The supervisor's instructions: in user mode each is a privilege violation (vector 8).  MOVE from SR is not
+ * one on the MC68000. */
+static inline int m68k_privileged(uint16_t op) {
+    return (op & 0xf1ffu) == 0x007cu                       /* ORI/ANDI/EORI to SR */
+        || (op & 0xffc0u) == 0x46c0u                       /* MOVE to SR */
+        || op == 0x4e70u || op == 0x4e72u || op == 0x4e73u /* RESET, STOP, RTE */
+        || (op & 0xfff0u) == 0x4e60u;                      /* MOVE USP */
+}
+
 static inline unsigned m68k_cycles(uint16_t op) {
     const unsigned top = op >> 12, mode = (op >> 3) & 7u, reg = op & 7u;
     const unsigned size = (op >> 6) & 3u, lng = size == 2u;
@@ -138,13 +147,14 @@ static inline unsigned m68k_cycles(uint16_t op) {
 #endif
                 return cycles + (dynamic ? 0u : 4u);
             }
+            if (dynamic && !kind && m68k_is_imm(mode, reg)) return 10u;   /* BTST Dn,#imm */
             return (kind == 0u ? 4u : 8u) + (dynamic ? 0u : 4u) + m68k_ea(mode, reg, 0);
         }
         if ((op & 0x00ffu) == 0x003cu || (op & 0x00ffu) == 0x007cu) return 20;   /* to CCR/SR */
         const unsigned kind = (op >> 9) & 7u;
         if (kind == 6u)                              /* CMPI */
             return mode == 0u ? (lng ? 14u : 8u) : (lng ? 12u : 8u) + m68k_ea(mode, reg, lng);
-        if (mode == 0u) return lng ? (kind == 1u ? 14u : 16u) : 8u;
+        if (mode == 0u) return lng ? 16u : 8u;
         return (lng ? 20u : 12u) + m68k_ea(mode, reg, lng);
     }
     case 4: {

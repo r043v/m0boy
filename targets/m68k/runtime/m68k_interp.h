@@ -76,14 +76,17 @@ static uint32_t m68k_operand_address(M68kMachine *m, unsigned bits) {
 }
 
 /* What an opcode costs by itself, for all 65536 of them: one load instead of
- * the decode switch; M68K_NO_OPCODE for an illegal one (0 is a time: DIVU Dn
+ * the decode switch; M68K_NO_OPCODE for an illegal one or one of the
+ * supervisor's, which are looked at apart (0 is a time: DIVU Dn
  * pays all of its own with the data).  m68k_slow stays set while something is asked at each
  * instruction (diagnostics) and until the table is there; every thread would
  * write the same bytes, and it is only cleared after the last one. */
 enum { M68K_NO_OPCODE = 255 };
 static uint8_t m68k_times[65536];
 static int m68k_slow = 1;
-static unsigned m68k_op_time(uint16_t op) { return m68k_legal(op) ? M68K_OP_TIME(op) : (unsigned)M68K_NO_OPCODE; }
+static unsigned m68k_op_time(uint16_t op) {
+    return m68k_legal(op) && !m68k_privileged(op) ? M68K_OP_TIME(op) : (unsigned)M68K_NO_OPCODE;
+}
 static __attribute__((noinline, cold)) unsigned m68k_slow_time(M68kMachine *m, uint32_t pc, uint16_t op) {
     static int ready, wide;
     if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
@@ -91,7 +94,7 @@ static __attribute__((noinline, cold)) unsigned m68k_slow_time(M68kMachine *m, u
         for (unsigned i = 0; i < 65536u; ++i) {
             const unsigned time = m68k_op_time((uint16_t)i);
             m68k_times[i] = (uint8_t)time;
-            over |= time > 255u || (time == M68K_NO_OPCODE && m68k_legal((uint16_t)i));
+            over |= time > 255u || (time == M68K_NO_OPCODE && m68k_legal((uint16_t)i) && !m68k_privileged((uint16_t)i));
         }
         wide = over;
         __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
@@ -106,12 +109,17 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
     unsigned size;
     m->last_opcode = op;
     m->insn_cycles = m->cycles;
-    const unsigned time = __builtin_expect(__atomic_load_n(&m68k_slow, __ATOMIC_ACQUIRE), 0) ? m68k_slow_time(m, start, op) : m68k_times[op];
+    unsigned time = __builtin_expect(__atomic_load_n(&m68k_slow, __ATOMIC_ACQUIRE), 0) ? m68k_slow_time(m, start, op) : m68k_times[op];
     ++m->instructions;
-    if (__builtin_expect(time == M68K_NO_OPCODE, 0)) {   /* illegal: its own address is stacked; lines A and F have their vectors */
-        m68k_spend(m, 34u);
-        m68k_exception(m, top == 10u ? 10u : top == 15u ? 11u : 4u, start);
-        return;
+    if (__builtin_expect(time == M68K_NO_OPCODE, 0)) {
+        /* Illegal (lines A and F have their vectors), or the supervisor's in user mode: its own address is stacked. */
+        const int legal = m68k_legal(op);
+        if (!legal || !(m->sr & M68K_S)) {
+            m68k_spend(m, 34u);
+            m68k_exception(m, legal ? 8u : top == 10u ? 10u : top == 15u ? 11u : 4u, start);
+            return;
+        }
+        time = M68K_OP_TIME(op);
     }
     m68k_spend(m, M68K_ADJUST(m, op, time));
     switch (top) {
@@ -265,9 +273,9 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         if ((op & 0xf1c0u) == 0x41c0u) { m->a[reg] = m68k_operand_address(m, bits); return; }
         if ((op & 0xf1c0u) == 0x4180u) {                     /* CHK.W */
             const int16_t bound = (int16_t)m68k_operand_read(m, m68k_operand(m, bits, 2), 2), v = (int16_t)m->d[reg];
-            if (v < 0 || v > bound) {
-                m->sr = (uint16_t)((m->sr & ~M68K_N) | (v < 0 ? M68K_N : 0));
-                m68k_spend(m, 30);
+            const unsigned trap = m68k_chk(&m->sr, v, bound);
+            if (trap) {
+                m68k_spend(m, trap);
                 m68k_exception(m, 6, m->pc);
             }
             return;

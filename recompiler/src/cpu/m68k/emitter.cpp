@@ -440,8 +440,8 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (!parse(at, mode, ry, 2, s) || s.mode == 1) return false;
             std::string pre;
             const std::string v = load(s, 2, pre);
-            c = pre + "{ const int16_t b_ = (int16_t)" + v + ", x_ = (int16_t)m->d[" + R + "]; if (x_ < 0 || x_ > b_) { "
-                "m->sr = (uint16_t)((m->sr & ~M68K_N) | (x_ < 0 ? M68K_N : 0)); fc_ += 30u; M68K_FLUSH(); m68k_exception(m, 6, " + hx(at) + "); goto dyn; } }";
+            c = pre + "{ const int16_t b_ = (int16_t)" + v + ", x_ = (int16_t)m->d[" + R + "]; const unsigned t_ = m68k_chk(&m->sr, x_, b_); if (t_) { "
+                "fc_ += t_; M68K_FLUSH(); m68k_exception(m, 6, " + hx(at) + "); goto dyn; } }";
             return finish();
         }
         if ((op & 0xfff8u) == 0x4840u) {
@@ -842,7 +842,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
     for (size_t i = 0; i < addrs.size(); ++i) {
         Ins again;
         decode(addrs[i], again, &bodies[i]);
-        clocked[i] = reaches_clock(bodies[i]);
+        /* a privileged one owes the flags before it: it may leave by its exception */
+        clocked[i] = reaches_clock(bodies[i]) || m68k_privileged(again.op);
         bodies[i] = region_memory(bodies[i]);
         if (!clocked[i]) bodies[i] = region_flags(bodies[i]);
     }
@@ -928,6 +929,9 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         }
         /* MOVEM's per-register time is folded into its code */
         if (form.exact) o << "    at_ = fc_; ++count_; op_ = " << hx(in.op) << ";\n";
+        if (m68k_privileged(in.op))   /* user mode: privilege violation, the instruction's own address stacked; only the
+                                         opcode was fetched */
+            o << "    if (__builtin_expect(!(sr_ & M68K_S), 0)) { fc_ += " << 34u + form.wait << "u; M68K_FLUSH(); m->sr = sr_; m68k_privilege(m, " << hx(in.addr) << "); goto dyn; }\n";
         const std::string time = std::to_string(fixed_cycles(in, form.wait) + (form.fixed_bits && dn_bit(in.op) ? 2u : 0u)) + "u";
         /* Fixed ROM BRA.S -2 has no bus effects. MD schedules DMA and Z80
          * outside the slice. An already expired limit means one instruction

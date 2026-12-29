@@ -1,5 +1,6 @@
 /* The compiled sound 68000 (recompiler/src/saturn_sound.h) against the interpreter: every row of saturn_sound_rows.py
- * from several register states, one instruction at a time; registers, time and memory must agree.  Then a patched
+ * from several register states, supervisor and user, one instruction at a time and in longer slices; registers, time
+ * and memory must agree.  Then a patched
  * instruction must be refused, whether its opcode or an extension word changed, and two versions of a program that
  * differ in an extension word must each run their own code, a third one none. */
 #include "saturn_m68k_native.h"
@@ -42,13 +43,23 @@ static void reset(uint32_t pc, unsigned round) {
         m.a[i] = 0x50000 + 0x1000 * i + (rnd() & 0xffe);
     }
     m.usp = 0x60000;
-    m.sr = (uint16_t)(0x2700 | (rnd() & 31));
+    /* odd rounds in user mode: the privileged forms take their exception */
+    m.sr = (uint16_t)((round & 1u ? 0x0700 : 0x2700) | (rnd() & 31));
     m.pc = pc;
-    m.slice_limit = 1;
+    m.slice_limit = round < 8u ? 1u : round < 10u ? 40u : 200u;
     for (unsigned k = 0; k < 2; k++) {
         cpu[k] = m;
         cpu[k].user = &machine[k];
     }
+}
+
+/* Instructions start until the slice's end, compiled ones where there are some. */
+static void run(unsigned k) {
+    M68kCpu *m = &cpu[k];
+    do {
+        if (!k || !sat68k_native(m)) m68k_step_interp(m);
+        m->branch_at = 0;
+    } while (m->frame_cycles < m->slice_limit && !m->stopped && !m->fault);
 }
 
 static int differ(uint32_t pc, unsigned op) {
@@ -90,13 +101,13 @@ int main(void) {
         const uint32_t pc = at[r];
         const unsigned op = start[pc] << 8 | start[pc + 1];
         compiled += sat68k_holds(pc, start + pc);
-        for (unsigned round = 0; round < 8; round++) {
+        for (unsigned round = 0; round < 12; round++) {
             reset(pc, round);
             accesses = 0;
-            m68k_step_interp(&cpu[0]);
+            run(0);
             const uint64_t interpreted = accesses;
             accesses = 0;
-            if (!sat68k_native(&cpu[1])) m68k_step_interp(&cpu[1]);
+            run(1);
             if (interpreted != accesses) fprintf(stderr, "%05x op %04x: other bus accesses\n", pc, op);
             if (differ(pc, op) || interpreted != accesses) { bad++; memcpy(ram[0], start, RAM); memcpy(ram[1], start, RAM); break; }
         }

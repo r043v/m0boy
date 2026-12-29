@@ -138,6 +138,8 @@ static inline unsigned md_star_adjust(uint16_t op, unsigned c) {   /* diagnostic
 }
 static inline unsigned md_star_adjust0(uint16_t op, unsigned c) {
     const unsigned top = op >> 12, mode = (op >> 3) & 7u, size = (op >> 6) & 3u;
+    /* The Gens profile keeps the manual's times for ANDI.L #,Dn and BTST Dn,#imm, two under the chip's. */
+    if ((op & 0xfff8u) == 0x0280u || (op & 0xf1ffu) == 0x013cu) c -= 2u;
     if (top == 0u && ((op & 0x0100u) || (op & 0x0f00u) == 0x0800u) && (op & 0x0138u) != 0x0108u)
         return (mode == 0u && size && (md_star_time_mask() & 1u)) ? c + 2u : c;
     if ((op & 0xff00u) == 0x4200u && size != 3u) {
