@@ -5562,6 +5562,8 @@ static int boot_from_cart(NgMachine *m)
     int euro = !strcmp(hle_of(m)->v->name, "euro");
     unsigned entry = euro ? 188466 : 188332;
     ng_bios_hle_set_timeline(m, 280, 279ull * NG_FRAME_CYCLES + entry);
+    /* Cold SP-S2 executes JMP $122 at $C112CE after 6,750,135 instructions. */
+    if (euro) ng_bios_hle_work(m, 0, 6750136);
     cart_handoff(m, &roms, 1);
     if (euro && roms.sm1.size && !ng_bios_hle_euro_sound(m)) return 0;
 
