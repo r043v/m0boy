@@ -581,6 +581,17 @@ bool Generator::load_coverage(MetaTargetStats& stats, std::string& error) {
         all.push_back(std::move(in));
     }
 
+    /* A switched bank cannot be resolved statically from a call in bank 0 when several banks hold code at that
+     * address, so the dispatch table must hold the head of every covered run there, flagged as an entry or not. */
+    {
+        std::set<uint32_t> fallen;
+        for (const Ins& in : all)
+            if (in.flow != Flow::Jump && in.flow != Flow::Ret && in.flow != Flow::Bad)
+                fallen.insert(key(in.bank, static_cast<uint16_t>(in.addr + in.len)));
+        for (Ins& in : all)
+            if (in.bank != 0 && !is_ram_bank(in.bank) && !fallen.count(key(in.bank, in.addr))) in.entry = true;
+    }
+
     /* Flash budget: played code first, hottest first (execution counts from
      * the profile), then the most promising speculative code: loops (spans
      * closed by a backward branch) are likely hot, bank 0 holds the shared
@@ -786,13 +797,22 @@ bool Generator::load_rtcode(MetaTargetStats& stats, std::string& error) {
     }
     std::stable_sort(runs.begin(), runs.end(),
                      [](const Run& a, const Run& b) { return a.addr < b.addr; });
+    /* Lines at one address are alternative versions of the code there.  Every version takes the instructions that
+     * follow it while there is only one candidate: a tail shared by several rewritten heads belongs to each. */
+    std::map<unsigned, std::vector<size_t>> at;
+    for (size_t i = 0; i < runs.size(); i++) at[runs[i].addr].push_back(i);
+    std::vector<uint8_t> taken(runs.size(), 0);
     for (size_t i = 0; i < runs.size(); i++) {
-        Run run = std::move(runs[i]);
-        while (i + 1 < runs.size() && runs[i + 1].addr == run.addr + run.bytes.size()) {
-            run.bytes.insert(run.bytes.end(), runs[i + 1].bytes.begin(), runs[i + 1].bytes.end());
-            run.hits += runs[i + 1].hits;
-            for (uint16_t s : runs[i + 1].starts) run.starts.push_back(s);
-            i++;
+        if (taken[i]) continue;
+        Run run = runs[i];
+        for (;;) {
+            auto next = at.find(run.addr + static_cast<unsigned>(run.bytes.size()));
+            if (next == at.end() || next->second.size() != 1) break;
+            const Run& tail = runs[next->second[0]];
+            taken[next->second[0]] = 1;
+            run.bytes.insert(run.bytes.end(), tail.bytes.begin(), tail.bytes.end());
+            run.hits += tail.hits;
+            run.starts.insert(run.starts.end(), tail.starts.begin(), tail.starts.end());
         }
         RamVariant* same = nullptr;
         for (RamVariant& v : ram_)
