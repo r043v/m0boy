@@ -74,7 +74,7 @@ n'embarquent pas tous la même part de la machine : comparer les deux colonnes d
 | Saturn (SH-2) | 104 | 352 | × 3,4 |
 | Game Boy Advance | 32,2 | 393 | × 12,2 |
 | GP32 | 33,3 | 453 | × 13,6 |
-| DOS | 19,3 | 337 | × 17,5 |
+| DOS | 25,5 | 335 | × 13,2 |
 | META firmware (Cortex-M0+) | 12,4 | 219 | × 17,6 |
 | Pokitto firmware (Cortex-M0+) | 19,4 | 252 | × 13,0 |
 | PICO-8 (Lua) | 30,9 | — | — |

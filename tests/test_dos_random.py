@@ -64,7 +64,16 @@ def random_program(seed: int):
     def imm32(v: int) -> list[int]:
         return a.u32(v)
 
+    def patched():
+        """Only the immediate of the next instruction changes (a register is stored over it): code already
+        translated must not keep the old constant."""
+        source, target = r32(), r32()
+        a.e(0x89, 0x05 | (source << 3), a.u32(a.here() + 6 + 1))     # mov [imm of the next mov], source
+        a.e(0xB8 + target, imm32(rnd.getrandbits(32)))               # mov target, imm32 (rewritten)
+
     def simple(allow_control=False):
+        if rnd.random() < 0.06:
+            return patched()
         k = rnd.randrange(18)
         if k == 0:      # mov r32, imm32
             a.e(0xB8 + r32(), imm32(rnd.getrandbits(32)))
@@ -194,6 +203,7 @@ def random_program(seed: int):
     inner_regs = [r for r in outer_regs if r != 1]
     try:
         regs[:] = inner_regs
+        patched()       # at least once a lap, with a value that changes
         for _ in range(rnd.randrange(3, 12)):
             simple()
     finally:

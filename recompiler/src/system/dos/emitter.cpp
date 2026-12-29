@@ -7,6 +7,7 @@
 #include "m0boy/cpu/x86.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -553,24 +554,75 @@ std::string Emitter::run(EmitStats& stats) {
         o << "    int flat2_ = dos_gen_seg_flat(cpu, 2u), flat3_ = dos_gen_seg_flat(cpu, 3u);\n";
         o << "    int flat4_ = dos_gen_seg_flat(cpu, 4u), flat5_ = dos_gen_seg_flat(cpu, 5u);\n";
         o << "    (void)limit_; (void)executed;\n";
+        uint32_t end = 0;
+        for (uint32_t off : keys) end = std::max<uint32_t>(end, off + ins_.at(off).x.len);
+        o << "    const uint8_t *const ram_ = bus->direct && bus->direct_size >= " << hex32(end)
+          << " ? bus->direct : 0;\n";
         for (size_t id = 0; id < waits_.size(); ++id) {
             if (waits_[id].region != int(r)) continue;
             o << "    struct { uint32_t r[8]; uint32_t fl; uint32_t ticks; uint64_t n; int valid; } wl"
               << id << " = {{0,0,0,0,0,0,0,0},0,0,0,0};\n";
         }
+        std::vector<std::string> pres(keys.size()), bodies(keys.size());
+        for (size_t i = 0; i < keys.size(); ++i) {
+            std::ostringstream pre, body;
+            emit_ins(pre, body, ins_.at(keys[i]), int(r), i, keys);
+            pres[i] = pre.str();
+            bodies[i] = body.str();
+        }
+        /* The entry guard covers one instruction and the region chains past it, so
+         * each straight run checks its own bytes: a run starts at a jump target or
+         * after an instruction that may write memory (self-modifying code). */
+        auto writes = [&](size_t i) {
+            const std::string text = pres[i] + bodies[i];       /* a software interrupt service writes too */
+            return text.find("dos_gen_wr") != std::string::npos || text.find("dos_gen_int") != std::string::npos; };
+        std::set<int> targets;          /* instructions some other one jumps to inside the region */
+        for (size_t i = 0; i < keys.size(); ++i) {
+            const std::string text = pres[i] + bodies[i];
+            for (size_t at = text.find("goto L_"); at != std::string::npos; at = text.find("goto L_", at + 1))
+                targets.insert(std::atoi(text.c_str() + at + 7));
+        }
+        auto starts_run = [&](size_t i) {
+            return i == 0 || targets.count(ins_.at(keys[i]).index) || writes(i - 1) ||
+                   ins_.at(keys[i - 1]).next != keys[i];
+        };
+        /* the condition under which the run from instruction i no longer holds its translated bytes */
+        auto changed = [&](size_t i) {
+                const Ins& in = ins_.at(keys[i]);
+                std::ostringstream bytes;
+                unsigned count = 0;
+                for (size_t k = i; k < keys.size() && (k == i || !starts_run(k)); ++k)
+                    for (unsigned b = 0; b < ins_.at(keys[k]).x.len; ++b, ++count) {
+                        char hex[8];
+                        snprintf(hex, sizeof hex, "\\x%02X", keys[k] + b < opt_.memory.size() ? opt_.memory[keys[k] + b] : 0);
+                        bytes << hex;
+                    }
+                /* word compares: the last one overlaps the previous one, no byte loop */
+                const std::string lit = bytes.str();
+                std::ostringstream same;
+                const unsigned word = count >= 8 ? 8 : count >= 4 ? 4 : count >= 2 ? 2 : 1;
+                for (unsigned at = 0; at < count; at += word) {
+                    const unsigned from = at + word > count ? count - word : at;
+                    same << (at ? " && " : "") << "DOS_GEN_SAME(" << hex32(in.addr + from) << ", \""
+                         << lit.substr(4 * from, 4 * word) << "\", " << word << "u)";
+                }
+                return "ram_ ? !(" + same.str() + ")\n             : !dos_gen_bytes_match(bus, " + hex32(in.addr) +
+                       ", (const uint8_t *)\"" + lit + "\", " + std::to_string(count) + "u)";
+        };
         o << "    switch (entry) {\n";
-        for (uint32_t off : keys) {
-            const Ins& in = ins_.at(off);
-            if (in.label) o << "    case " << in.index << ": goto L_" << in.index << ";\n";
+        for (size_t i = 0; i < keys.size(); ++i) {
+            const Ins& in = ins_.at(keys[i]);
+            if (!in.label) continue;
+            if (starts_run(i)) o << "    case " << in.index << ": goto L_" << in.index << ";\n";
+            else o << "    case " << in.index << ": if (" << changed(i) << ") return 0; goto L_" << in.index << ";\n";
         }
         o << "    default: return 0;\n    }\n";
         for (size_t i = 0; i < keys.size(); ++i) {
             const Ins& in = ins_.at(keys[i]);
-            std::ostringstream pre, body;
-            emit_ins(pre, body, in, int(r), i, keys);
             o << "L_" << in.index << ":\n";
             o << "    ip_ = " << hex32(in.addr) << ";\n";
             o << "    if (n_ >= limit_) goto out;\n";
+            if (starts_run(i)) o << "    if (" << changed(i) << ") goto out;\n";
             auto wh = wait_heads_.find({int(r), in.index});
             if (wh != wait_heads_.end()) {
                 o << "    " << lazy_flush() << "\n";
@@ -582,10 +634,10 @@ std::string Emitter::run(EmitStats& stats) {
                       << ".ticks = ticks_; wl" << id << ".n = n_; wl" << id << ".valid = 1;\n";
                 }
             }
-            o << pre.str();
+            o << pres[i];
             o << "    ++n_;\n";
             o << "    repeated_ = 0;\n";
-            o << body.str();
+            o << bodies[i];
         }
         o << "out:\n";
         o << "    " << lazy_flush() << "\n";

@@ -59,8 +59,19 @@ static DOS_GEN_INLINE uint32_t dos_gen_seg_linear(const DosX86 *cpu, unsigned se
 
 /* Whether a byte string at a guest linear address still matches the bytes
  * the region was translated from. */
+/* `count` code bytes still equal the translated ones: word compares on flat RAM
+ * (`ram` cached by the region), the byte loop through the bus otherwise. */
+static DOS_GEN_INLINE uint64_t dos_gen_word(const uint8_t *at, unsigned size) {
+    uint64_t v = 0;
+    memcpy(&v, at, size);
+    return v;
+}
+#define DOS_GEN_SAME(at, lit, size) (dos_gen_word(ram_ + (at), size) == dos_gen_word((const uint8_t *)(lit), size))
+
 static DOS_GEN_INLINE int dos_gen_bytes_match(const DosX86Bus *bus, uint32_t linear,
                                       const uint8_t *bytes, unsigned count) {
+    if (bus->direct && linear < bus->direct_size && bus->direct_size - linear >= count)
+        return memcmp(bus->direct + linear, bytes, count) == 0;   /* a constant count: a load and a compare */
     for (unsigned i = 0; i < count; ++i)
         if (dos_gen_rd8(bus, linear + i) != bytes[i]) return 0;
     return 1;
