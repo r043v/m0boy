@@ -596,6 +596,47 @@ static const uint8_t menu_17e26[] = {
     0x00, 0xc1, 0x7e, 0xf0, 0x2b, 0x48, 0x0a, 0xbe, 0x53, 0x2d, 0x0a, 0xc2,
     0x4e, 0xba, 0x08, 0xa8,
 };
+/* Build two MESS_OUT lists for the synthetic BIOS. The logo uses three
+ * rows of FIX tiles and two groups of 18 sprites driven by work RAM. */
+static void menu_word(uint8_t **out, unsigned word)
+{
+    *(*out)++ = (uint8_t)(word >> 8);
+    *(*out)++ = (uint8_t)word;
+}
+
+static void build_menu_messages(uint8_t *bytes)
+{
+    uint8_t *out = bytes + 0x17ef0;
+    menu_word(&out, 0x0102); /* increment by one word */
+    menu_word(&out, 0x0301); /* fixed-length word transfers */
+    menu_word(&out, 36);
+    for (unsigned group = 0; group < 3; ++group) {
+        menu_word(&out, 3);
+        menu_word(&out, 0x8401 - group * 0x200);
+        menu_word(&out, 4); /* indirect source */
+        menu_word(&out, 0x10);
+        menu_word(&out, 0xfc00 + group * 72);
+    }
+    menu_word(&out, 0);
+
+    out = bytes + 0x1f30e;
+    menu_word(&out, 0x2002); /* FIX columns are 32 words apart */
+    menu_word(&out, 0x0101);
+    menu_word(&out, 0xf20a); /* palette 15, page 2, ten tiles */
+    for (unsigned row = 0; row < 3; ++row) {
+        menu_word(&out, 3);
+        menu_word(&out, 0x7000 + 15 * 32 + 22 + row);
+        menu_word(&out, 7); /* inline tile numbers */
+        for (unsigned col = 0; col < 10; ++col) {
+            unsigned tile = row * 10 + col;
+            if (tile >= 16) tile += 4;
+            if (row == 2 && col >= 8) tile = col == 8 ? 0x40 : 0x5e;
+            *out++ = (uint8_t)tile;
+        }
+    }
+    menu_word(&out, 0);
+}
+
 /* Direct launch fallback. The waiting menu intercepts this PC for request 1. */
 static const uint8_t launch_jmp[] = { 0x4e,0xf9,0x00,0x00,0x01,0x22 };
 
@@ -823,6 +864,7 @@ static void synth_rom(NgRom *rom)
     memcpy(bytes + 0x184ec, delay_184ec, sizeof delay_184ec);
     memcpy(bytes + 0x17e26, menu_17e26, sizeof menu_17e26);
     memcpy(bytes + 0x17e66, launch_jmp, sizeof launch_jmp);
+    build_menu_messages(bytes);
     /* JSR (d16,PC) to FIX_CLEAR and the sprite VRAM fill. */
     static const uint8_t logo_clear[] = {0x4e,0xba,0x03,0xfa, 0x4e,0xba,0x04,0x32};
     memcpy(bytes + 0x17f62, logo_clear, sizeof logo_clear);
@@ -2577,10 +2619,21 @@ static void logo_finish_setup(NgMachine *m)
     uint32_t d[8], a[8];
     ng_bios_hle_regs(m, d, a);
     ng_bios_hle_palette_write(m, 1, 0x0ddd);
+    /* Both strips become visible at the next VBlank. Use the cartridge's
+     * blank tile for unpopulated cells instead of exposing tile zero. */
+    unsigned blank = (mess_rd8(m, 0x115) << 8) | 0xff;
+    ng_bios_hle_video_write(m, 4, 1);
+    ng_bios_hle_video_write(m, 0, 64);
+    for (unsigned column = 0; column < 36; ++column) {
+        for (unsigned row = 0; row < 32; ++row) {
+            ng_bios_hle_video_write(m, 2, blank);
+            ng_bios_hle_video_write(m, 2, row < 4 ? (column < 18 ? 0xf01 : 0xf00) : 0);
+        }
+    }
     /* Initialize the sprite list without BIOS artwork. */
     ng_bios_hle_video_write(m, 0, 0);
     ng_bios_hle_video_write(m, 4, 2);
-    for (unsigned i = 0; i < 32; ++i) ng_bios_hle_video_write(m, 2, 0xe1ff);
+    for (unsigned i = 0; i < 32; ++i) ng_bios_hle_video_write(m, 2, blank);
     uint32_t cursor = wram_rd32(s, 0xfdbe);
     wram_wr32(s, cursor, 0xc1f30e);
     wram_wr32(s, 0xfdbe, cursor + 4);
@@ -2601,6 +2654,12 @@ static void logo_finish_setup(NgMachine *m)
     s->wram[0xfcd8] = 0;
     s->wram[0xfcd9] = 1;
     s->wram[0xfdc2]--;
+    /* Leave the upload and palette selection registers live for IRQ1. */
+    d[0] = wram_rd32(s, 0xfce8);
+    d[1] = 12;
+    d[2] = blank;
+    d[6] = 0xffff;
+    a[1] = 0x3c0002;
     /* The palette selection subroutine returns to the phase update. */
     wram_wr32(s, a[7] - 4, 0xc18000);
     a[7] += 4;
@@ -2627,6 +2686,13 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
                         ng_bios_hle_palette_write(m, 0xf1 + i, i < 2 ? 0 : 0xfff);
                     ng_bios_hle_palette_write(m, 0xfff, 0xfff);
                     s->wram[0xfce7] = 0;
+                }
+                /* The first (odd) tick only increments the phase timer.
+                 * Queue the sprite controls and wait for the next IRQ. */
+                if (s->wram[0xfcd9] == 1 && !s->wram[0xfcdc] && !s->wram[0xfcdd]) {
+                    s->wram[0xfcdd] = 1;
+                    ng_set_pc(m, 0xc17e4c);
+                    return 1;
                 }
                 h->menu_active = 1;
                 h->menu_last_frame = s->frame;
