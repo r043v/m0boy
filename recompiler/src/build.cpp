@@ -481,8 +481,8 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
                 }
             }
         args.insert(args.end(), extra.begin(), extra.end());
-        const bool scout = rq.scout && system == "saturn";
-        if (scout) args.push_back("--scout");
+        const bool scout = rq.scout && (system == "saturn" || system == "neogeo");
+        if (scout && system == "saturn") args.push_back("--scout");
         if (int rc = m0recomp_call(args)) die("m0recomp failed (" + std::to_string(rc) + ")");
         const fs::path build = project / "build";
         if (scout) {   // nothing to deliver: the program stays where it was built

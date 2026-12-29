@@ -199,6 +199,7 @@ void md_full_step_native(MdFull *m);
 void md_full_idle(MdFull *m, unsigned a, unsigned b, uint32_t test_pc, uint32_t branch_pc);
 uint32_t md_full_gens_dma_line(MdFull *m);
 void md_full_frame(MdFull *m, int native);
+void md_full_frame_from(MdFull *m, int native, int resume);
 void md_full_render(const MdFull *m, uint32_t *pixels, unsigned stride);
 void md_full_render_line(const MdFull *m, unsigned y, uint32_t *row);
 void md_full_render_line565(const MdFull *m, unsigned y, uint16_t *row);

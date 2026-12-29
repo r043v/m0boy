@@ -53,7 +53,7 @@ static inline uint8_t *m0_desync_le(uint8_t *p, uint64_t v, unsigned n) {
     while (n--) { *p++ = (uint8_t)v; v >>= 8; }
     return p;
 }
-enum { M0_DESYNC_M68K = 78, M0_DESYNC_Z80 = 37 };
+enum { M0_DESYNC_M68K = 78, M0_DESYNC_Z80 = 35 };
 /* `c` has d[8], a[8], pc, usp, sr, stopped and fault; `opcode` is 0 where the build does not keep the last one. */
 #define M0_DESYNC_M68K_REGS(out, c, opcode) do { \
         uint8_t *p_ = (out); \

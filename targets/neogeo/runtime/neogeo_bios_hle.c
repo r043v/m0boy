@@ -139,14 +139,18 @@ static void hle_menu_launch(NgMachine *m)
     s->wram[0xFDB2] = 0; s->wram[0xFDB3] = 0;
     s->wram[0xFDB4] = 0;
     s->wram[0xFDB5] = 0;
-    s->wram[0xFDDA] = 0; s->wram[0xFDDB] = 0;
+    /* The parked Euro menu skips the coin service's countdown reload. */
+    int euro = !strcmp(h->v->name, "euro");
+    s->wram[0xFDDA] = euro ? k[0x44] : 0;
+    s->wram[0xFDDB] = euro ? k[0x45] : 0;
     s->wram[0xFD94] = 0; s->wram[0xFD9A] = 0;
     /* The BIOS timers as the relaunch leaves them: SYSTEM_IO ignores credits
      * while $10FEE1 counts down, its frame counter ($10FE88) has just been
      * restarted, and the two controller records are mid-period. */
-    /* US hand-off enters the wait after the fourth VBlank. */
-    s->wram[0xFEE1] = separate ? 10 : 11; s->wram[0xFEE2] = 1;
-    wram_wr32(s, 0xFE88, separate ? 4 : 3);
+    /* Euro SP-S2 and separate-credit BIOSes enter after four VBlanks. */
+    unsigned elapsed = (separate || euro) ? 4 : 3;
+    s->wram[0xFEE1] = 14 - elapsed; s->wram[0xFEE2] = 1;
+    wram_wr32(s, 0xFE88, elapsed);
     /* US v2 has polled both controllers four times at hand-off. */
     s->wram[0xFD99] = s->wram[0xFD9F] = !strcmp(h->v->name, "us-v2") ? 5 : 6;
     hle_advance_clocks(k);

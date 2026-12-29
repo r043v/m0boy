@@ -57,6 +57,7 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         copy_template(o.targets_dir / "m68k/runtime" / n, src / n);
     copy_template(o.targets_dir / "common/runtime/m0_divide.h", src / "m0_divide.h");
     copy_template(o.targets_dir / "common/runtime/m0_state_io.h", src / "m0_state_io.h");
+    copy_template(o.targets_dir / "common/runtime/m0_train.h", src / "m0_train.h");
     copy_template(o.targets_dir / "common/runtime/m0_partial_cov.h", src / "m0_partial_cov.h");
     copy_template(o.targets_dir / "common/runtime/m0_desync.h", src / "m0_desync.h");
     if (o.target == TargetId::aka)

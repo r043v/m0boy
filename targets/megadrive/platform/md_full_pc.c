@@ -2,6 +2,8 @@
 #include "pc_frontend.h"
 #include "m0_explore_host.h"
 #include "m0_desync.h"
+#define M0_TRAIN_NO_TAIL
+#include "m0_train.h"
 #include <SDL.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -131,7 +133,7 @@ static void trace_frame(const MdFull *m) {
         {"cram", m->cram, sizeof m->cram}, {"zram", m->zram, sizeof m->zram}, {"sram", m->sram, sizeof m->sram},
         {"vdp_regs", m->vdp_reg, sizeof m->vdp_reg}, {"m68k_regs", regs, sizeof regs},
         {"z80_regs", sound, sizeof sound}, {"board", board, sizeof board}, {"clocks", clocks, sizeof clocks}};
-    m0_desync_frame(m->frames, blocks, sizeof blocks / sizeof *blocks);
+    m0_desync_frame(m0_training() ? (uint32_t)m0_train_frames : m->frames, blocks, sizeof blocks / sizeof *blocks);
 }
 /* --explore frames (m0_explore.h through m0_explore_host.h): the
  * coverage-guided player, from the start or from snapshots that reached
@@ -208,6 +210,7 @@ int main(int argc, char **argv) {
         else if (m0xh_arg(&xh, argc, argv, &i)) { /* --explore, --random */ }
         else { fprintf(stderr, "usage: md_pc [--frames N] [--input SCRIPT] [--ppm FILE] [--wav FILE] [--ym-log FILE] [--coverage FILE] [--explore FRAMES --random SEED] [--record-input FILE] [--save FILE] [--interp] [--no-render] [--video sdl|vulkan]\n"); return 2; }
     }
+    if (m0_training() && !limit) limit = UINT32_MAX;
     if (!limit) { const char *e = getenv("M0_FRAMES"); if (e) limit = (unsigned)strtoul(e, NULL, 10); }
     if (!ppm) ppm = getenv("M0_PPM");
     if (xh.total && !coverage) {
@@ -234,7 +237,7 @@ int main(int argc, char **argv) {
     char save_name[1024];
     if (save_arg) snprintf(save_name, sizeof save_name, "%s", save_arg);
     else default_save_name(save_name, sizeof save_name);
-    load_sram(save_name, m);
+    if (!m0_training()) load_sram(save_name, m);
     if (coverage) {
         m->coverage_bytes = (md_rom_size + 7u) / 8u;
         m->coverage = calloc(m->coverage_bytes, 1);
@@ -305,7 +308,28 @@ int main(int argc, char **argv) {
         }
         running = 0; /* the presentation loop does not follow the explorer */
     }
-    while (running && !m->fault && !xh.stop && (!limit || m->frames < limit)) {
+    uint64_t session = 0;
+    while (running && !m->fault && !xh.stop && (!limit || (m0_training() ? m0_train_frames : m->frames) < limit)) {
+        int resume = 0, draw = 0;
+        if (m0_training()) {
+            FILE *state = m0_train_frame();
+            if (state) {
+                const uint32_t hits = m->native_hits, misses = m->fallback_hits;
+                md_full_state_io(m, m0_train_read, state, 1);
+                m->native_hits = hits;
+                m->fallback_hits = misses;
+                if (fread(&session, sizeof session, 1, state) != 1) return 1;
+                m0_train_loaded(state);
+                resume = !(m->line == 261 && m->frame_cycles < 100000u);
+            } else if (m0_train_over) {
+                m0_train_over = 0;
+                md_full_reset(m);
+                if (!interp && !coverage) m->z80_native = z80_ram_run;
+                session = 0;
+            }
+            scripted = m0_train_udlrab() | ((m0_train_pad & 12) << 4);
+            draw = m0_train_draw();
+        }
         if (!limit) {
             pc_frontend_poll(&pc, 1);
             if (pc.quit) break;
@@ -321,7 +345,7 @@ int main(int argc, char **argv) {
         m->pad = (uint8_t)(scripted | live);
         /* The VDP draws into pixels line by line; without a window only
          * the last frame is needed. */
-        m->screen = !norender && (!limit || m->frames + 1u >= limit) ? pixels : NULL;
+        m->screen = !norender && (draw || !limit || m->frames + 1u >= limit) ? pixels : NULL;
 #if defined(MD_PERF)
         if (bench_render) m->screen = pixels;   /* bench what dry-run never pays */
 #endif
@@ -330,15 +354,25 @@ int main(int argc, char **argv) {
 #if defined(MD_PERF)
         {
             const uint64_t t0 = SDL_GetPerformanceCounter();
-            md_full_frame(m, !interp && !coverage);
+            md_full_frame_from(m, !interp && !coverage, resume);
             const double ms = 1000.0 * (double)(SDL_GetPerformanceCounter() - t0) / SDL_GetPerformanceFrequency();
             bench_total += ms;
             if (ms > bench_max) bench_max = ms;
         }
 #else
-        md_full_frame(m, !interp && !coverage);
+        md_full_frame_from(m, !interp && !coverage, resume);
 #endif
         trace_frame(m);
+        if (m0_training()) {
+            ++session;
+            if (draw) m0_train_screen(W, H, pixels);
+            FILE *out = m0_scout_due();
+            if (out) {
+                md_full_state_io(m, m0_train_write, out, 0);
+                fwrite(&session, sizeof session, 1, out);
+                m0_scout_saved(out);
+            }
+        }
 #ifdef M0BOY_PC_VULKAN
         if (md_gpu_on) {
             if (pc_frontend_present_gpu(&pc, &md_capture, W, H)) md_gpu_last = 1;
@@ -346,7 +380,7 @@ int main(int argc, char **argv) {
         }
 #endif
         /* the battery back every two seconds of play, and once at the end */
-        if (m->sram_dirty && m->frames - sram_flushed >= 120u) {
+        if (!m0_training() && m->sram_dirty && m->frames - sram_flushed >= 120u) {
             if (save_sram(save_name, m)) m->sram_dirty = 0;
             sram_flushed = m->frames;
         }
@@ -369,7 +403,7 @@ int main(int argc, char **argv) {
     }
 #endif
     okay = (!ppm || write_ppm(ppm, pixels)) && (!coverage || save_coverage(coverage, m));
-    if (m->sram_dirty) { /* the battery once more: everything the game wrote */
+    if (!m0_training() && m->sram_dirty) { /* the battery once more: everything the game wrote */
         if (save_sram(save_name, m)) m->sram_dirty = 0;
         else okay = 0;
     }

@@ -1,6 +1,7 @@
 #include "neogeo_rom.h"
 #include "neogeo_bios_hle.h"
 #include "m0_desync.h"
+#include "m0_train.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -808,6 +809,7 @@ int main(int argc, char **argv)
             frames = (unsigned)n;
         } else goto usage;
     }
+    if (m0_training() && !frames) frames = UINT32_MAX;
     if (!frames) { const char *e = getenv("M0_FRAMES"); if (e) frames = (unsigned)strtoul(e, NULL, 10); }
     if (!picture) picture = getenv("M0_PPM");
     if (!rtc_arg) rtc_arg = getenv("NG_RTC");
@@ -973,6 +975,44 @@ int main(int argc, char **argv)
         ng_pcm(m, wav_pcm, &wav_sink);
     }
     int ok;
+    if (m0_training()) {
+        static NgSnapshot boot, state;
+        static uint32_t pixels[NG_WIDTH * NG_HEIGHT];
+        ng_save(m, &boot);
+        while (f < frames) {
+            FILE *file = m0_train_frame();
+            if (file) {
+                if (fread(&state, sizeof state, 1, file) != 1) return 1;
+                ng_load(m, &state);
+                m0_train_loaded(file);
+                /* The explorer's RAM provenance cannot survive untraced writes. */
+                if (m0_train_tail_bytes) memset(m0_train_tail, 0, m0_train_tail_bytes);
+            } else if (m0_train_over) {
+                m0_train_over = 0;
+                ng_load(m, &boot);
+            }
+            NgInputs *in = &ng_state(m)->input;
+            in->p1 = m0_train_udlrab();
+            in->p2 = 0;
+            in->coins = !!(m0_train_pad & 4);
+            in->starts = !!(m0_train_pad & 8);
+            int draw = m0_train_draw();
+            ng_scanout(m, draw);
+            if (!host_frame(m)) break;
+            ++f;
+            if (draw) {
+                ng_render(m, pixels);
+                m0_train_screen(NG_WIDTH, NG_HEIGHT, pixels);
+            }
+            FILE *out = m0_scout_due();
+            if (out) {
+                ng_save(m, &state);
+                m0_train_write(&state, sizeof state, out);
+                m0_scout_saved(out);
+            }
+        }
+        ok = f == frames;
+    } else
 #ifdef NEOGEO_HOST_SDL
     if (interactive) ok = play(m, &f, frames, input_trace, video_arg);
     else

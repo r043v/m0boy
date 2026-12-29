@@ -144,6 +144,26 @@ static inline void m0_scout_saved(FILE *f) {
 #endif
 }
 
+/* The shared scout tile and the UDLRAB button layout of the 68000 hosts. */
+static inline unsigned m0_train_udlrab(void) {
+    unsigned p = m0_train_pad;
+    return (p >> 6) | ((p & 32) >> 3) | ((p & 16) >> 1) | ((p & 3) << 4);
+}
+
+static inline int m0_train_draw(void) {
+    static time_t last;
+    if (m0_scout_fd() < 0 || m0_train_frames % 64) return 0;
+    time_t now = time(NULL);
+    if (last == now) return 0;
+    last = now;
+    return 1;
+}
+
+static inline void m0_train_screen(unsigned w, unsigned h, const uint32_t *pixels) {
+    uint32_t head[5] = {w, h, (uint32_t)m0_train_frames, 0, 0};
+    m0_scout_send('F', head, sizeof head, pixels, w * h * sizeof *pixels);
+}
+
 static inline int m0_training(void) {
     static int on = -1;
     if (on < 0) on = getenv("M0_TRAIN_STATES") != NULL;

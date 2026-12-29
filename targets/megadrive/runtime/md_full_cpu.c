@@ -126,16 +126,10 @@ static void md_frame_wrap(MdFull *m) {
     m->frame_cycles = x / 7u; m->clock_off = (uint8_t)(x % 7u);
 }
 
-#ifdef MD_TRACE
 /* resume: go on from the line a snapshot or a budget cut stopped in, without doing that line's start again */
 void md_full_frame_from(MdFull *m, int native, int resume) {
     const unsigned first = resume ? m->line : 0;
 #define MD_LINE_STARTS(line) (!(resume && (line) == first))
-#else
-void md_full_frame(MdFull *m, int native) {
-    const unsigned first = 0;
-#define MD_LINE_STARTS(line) 1
-#endif
     /* the height is taken at the frame's start */
     const unsigned lines = md_frame_lines(m), vblank = md_blank_lines(m);
     for (unsigned line = first; line < lines && !m->fault; ++line) {
@@ -209,9 +203,7 @@ void md_full_frame(MdFull *m, int native) {
     ++m->frames;
     md_full_sound_frame(m);
 }
-#ifdef MD_TRACE
 void md_full_frame(MdFull *m, int native) { md_full_frame_from(m, native, 0); }
-#endif
 
 uint32_t md_full_hash(const MdFull *m) {
     uint32_t h = 2166136261u;
