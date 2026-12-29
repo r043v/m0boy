@@ -991,9 +991,9 @@ def counters(system, work, guest):
 
     frames = 600
     best = min(_timed(full, "--frames", str(frames)) for _ in range(3))
-    return {"lookups": per_mille(f"{system}_gen_lookup"), "entries": per_mille(f"{system}_gen_enter"),
-            "fallbacks": per_mille(f"{system}{'6502' if system == 'nes' else ''}_interp", "huc6280_interp",
-                                   "huc6280_step"),
+    lookups, entries = per_mille(f"{system}_gen_lookup"), per_mille(f"{system}_gen_enter")
+    # a lookup that found nothing is a fallback to the interpreter (whose own functions are inlined away)
+    return {"lookups": lookups, "entries": entries, "fallbacks": lookups - entries,
             "text_bytes": size, "frame_ms": 1000.0 * best / frames}
 
 
