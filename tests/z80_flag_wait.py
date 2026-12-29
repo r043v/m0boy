@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Waits on a RAM bit the interrupt handler changes: BIT n,(IY+d) / JR Z and BIT n,(HL) / JR NZ.
+"""Waits on a RAM byte the interrupt handler changes: BIT n,(IY+d) / JR Z, BIT n,(HL) / JR NZ, CP (HL) / JR Z.
 
 Synthetic SG-1000 cartridge.  The recompiled laps before the next event are spent at once; the state must stay the
 interpreter's at every frame count."""
@@ -36,7 +36,10 @@ def cartridge() -> bytes:
               "34 FD 34 01"                             # INC (HL); INC (IY+1)
               "CB CE"                                   # SET 1,(HL)
               "CB 4E 20 FC"                             # BIT 1,(HL); JR NZ,-4
-              "FD 34 03 18 E4")                         # INC (IY+3); JR loop
+              "FD 34 03"                                # INC (IY+3)
+              "21 02 C0 7E BE 28 FD 21 00 C0"           # CP (HL) on the handler's counter until it moves
+              "18 DD")                                  # JR loop
+    assert rom[0x110:0x112] == bytes([0xFD, 0xCB]) and rom[0x131:0x133] == bytes([0x18, 0xDD])
     return bytes(rom)
 
 
@@ -59,7 +62,7 @@ def main():
     run(seed, "--frames", "30", M0_COVERAGE=str(coverage))
     host, out = build("waits", "--coverage", coverage, "--meta-precise")
     code = "".join(f.read_text() for f in (out / "src").glob("sg_gen*.c"))
-    assert code.count("!!(Z.f & F_Z)) SG_IDLE") == 2, "both waits must be recognised"
+    assert code.count("!!(Z.f & F_Z)) SG_IDLE") == 3, "the three waits must be recognised"
     seen = set()
     for frames in ("1", "2", "3", "7", "30", "120"):
         def state(*extra):

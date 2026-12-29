@@ -810,9 +810,12 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
 std::string Emitter::poll_skip(const Ins& back) {
     const Ins* load = find(back.target_dest.loc);
     if (!load || load->addr != back.target) return "";
-    /* BIT n,(HL) or (IX/IY+d), then JR/JP Z or NZ back onto it: the test is one instruction.  The byte may be any
-     * address at run time, so the laps are spent only while it is RAM and still agrees with the flag. */
-    if (load->d.group == 1 && (load->d.opcode >> 6) == 1 && (load->d.index || (load->d.opcode & 7) == 6)) {
+    /* BIT n,(HL) or CP (HL), or their (IX/IY+d) forms, then JR/JP Z or NZ back onto it: the test is one
+     * instruction.  The byte may be any address at run time, so the laps are spent only while it is RAM and still
+     * agrees with the flag. */
+    const bool bit = load->d.group == 1 && (load->d.opcode >> 6) == 1 && (load->d.index || (load->d.opcode & 7) == 6);
+    const bool compare = load->d.group == 0 && load->d.opcode == 0xbe;
+    if (bit || compare) {
         const unsigned op = back.d.opcode, cc = back.d.group ? 8u
             : (op >> 6) == 0 ? ((op >> 3) & 7) - 4 : (op >> 3) & 7;
         if (back.flow != Flow::JumpCond || cc > 1 || load->next() != back.addr || !p_.polled_ram(0xc000)) return "";
@@ -821,8 +824,11 @@ std::string Emitter::poll_skip(const Ins& back) {
               std::to_string(int(int8_t(load->d.displacement))) + ")";
         stats_->idle++;
         if (opt_.port) return "";
-        return "    if (" + at + " >= 0xc000u && !(sg_rd(" + at + ") & " + hex(1u << ((load->d.opcode >> 3) & 7), 2) +
-               ") == !!(Z.f & F_Z)) SG_IDLE(" + std::to_string(load->cycles + back.taken) + ", " +
+        const std::string zero = bit
+            ? "!(sg_rd(" + at + ") & " + hex(1u << ((load->d.opcode >> 3) & 7), 2) + ")"
+            : "(sg_rd(" + at + ") == Z.a)";
+        return "    if (" + at + " >= 0xc000u && " + zero + " == !!(Z.f & F_Z)) SG_IDLE(" +
+               std::to_string(load->cycles + back.taken) + ", " +
                std::to_string(load->d.refresh + back.d.refresh) + ");\n";
     }
     if (load->d.group != 0 || load->d.opcode != 0x3a ||
