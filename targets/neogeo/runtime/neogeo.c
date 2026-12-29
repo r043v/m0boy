@@ -1146,6 +1146,7 @@ void ng_bios_hle_set_a5(NgMachine *m, uint32_t a5)
     m->main.cpu.a[5] = a5 & 0xffffff;
 }
 
+uint16_t ng_bios_hle_sr(const NgMachine *m) { return m->main.cpu.sr; }
 void ng_bios_hle_set_sr(NgMachine *m, uint16_t sr)
 {
     m68k_set_sr(&m->main.cpu, sr);

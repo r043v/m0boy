@@ -411,10 +411,6 @@ static const uint8_t handoff_11286[] = {
     0x13, 0xc0, 0x00, 0x3a, 0x00, 0x13, 0x13, 0xc0, 0x00, 0x3a, 0x00, 0x0d,
     0x4e, 0xf8, 0x01, 0x22,
 };
-static const uint8_t wait_code[] = {
-    0x13, 0xfc, 0x00, 0x01, 0x00, 0x10, 0xfe, 0x8c, 0x4a, 0x39, 0x00, 0x10,
-    0xfe, 0x8c, 0x66, 0xf8, 0x4e, 0x75,
-};
 /* $C13A3C: fill $500 VRAM words with $20 through the auto-increment port. */
 static const uint8_t vram_clear_code[] = {
     0x52, 0x2d, 0x0a, 0xc2, 0x2b, 0x7c, 0x00, 0x10, 0xff, 0x00, 0x0a, 0xbe,
@@ -572,12 +568,6 @@ static const uint8_t sound_11f94[] = {
     0xb2, 0x79, 0x00, 0x10, 0xfe, 0x8a, 0x66, 0xe8, 0x48, 0x41, 0x51, 0xc9,
     0xff, 0xd2, 0x22, 0x1f, 0x46, 0xdf, 0x61, 0x00, 0x64, 0xe4, 0x42, 0x39,
     0x00, 0x10, 0xfe, 0xdb, 0x4e, 0x75,
-};
-/* $C184EC..$C1850D */
-static const uint8_t delay_184ec[] = {
-    0x61, 0x00, 0x00, 0x0a, 0x61, 0x00, 0x00, 0x06, 0x61, 0x00, 0x00, 0x0a,
-    0x61, 0x00, 0x00, 0x06, 0x61, 0x00, 0x00, 0x02, 0x4e, 0x71, 0x4e, 0x71,
-    0x4e, 0x71, 0x4e, 0x71, 0x4e, 0x71, 0x4e, 0x71, 0x4e, 0x75,
 };
 /* $C17E26..$C17E65 */
 static const uint8_t menu_17e26[] = {
@@ -862,7 +852,6 @@ static void synth_rom(NgRom *rom)
      * addresses the game/BIOS call */
     memcpy(bytes + 0x11286, handoff_11286, sizeof handoff_11286);
     memcpy(bytes + 0x112d2, handoff_code, sizeof handoff_code);
-    memcpy(bytes + 0x1870c, wait_code, sizeof wait_code);
     /* the purge/VRAM tail it calls, at the same BIOS addresses */
     memcpy(bytes + 0x13a3c, vram_clear_code, sizeof vram_clear_code);
     memcpy(bytes + 0x1835e, fix_clear_code, sizeof fix_clear_code);
@@ -882,7 +871,6 @@ static void synth_rom(NgRom *rom)
     memcpy(bytes + 0x122d8, header_122d8, sizeof header_122d8);
     memcpy(bytes + 0x12322, header_12322, sizeof header_12322);
     memcpy(bytes + 0x11f94, sound_11f94, sizeof sound_11f94);
-    memcpy(bytes + 0x184ec, delay_184ec, sizeof delay_184ec);
     memcpy(bytes + 0x17e26, menu_17e26, sizeof menu_17e26);
     memcpy(bytes + 0x17e66, launch_jmp, sizeof launch_jmp);
     build_menu_messages(bytes);
@@ -2987,6 +2975,58 @@ static void logo_vertical_zoom(NgMachine *m, int growing)
     ng_bios_hle_work(m, cycles, instructions);
 }
 
+/* Two BIOS routines the guest code calls, served one instruction at a time so that interrupts land where they
+ * would, with the same stack contents and flags. Addresses and times are those of the 68000 code they stand for.
+ *   $C1870C  set the VBlank request $10FE8C and wait until SYSTEM_INT1 clears it
+ *   $C184EC  a fixed delay: five nested calls into a run of six idle steps */
+static int bios_routine(NgMachine *m, uint32_t pc)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    unsigned cycles = 0, instructions = 0;
+    switch (pc) {
+    case 0xc1870c:
+    case 0xc18714: {
+        const uint16_t sr = ng_bios_hle_sr(m) & ~0x0fu;
+        if (pc == 0xc1870c) {
+            s->wram[0xfe8c] = 1;
+            ng_bios_hle_set_sr(m, sr);
+            ng_set_pc(m, 0xc18714);
+            BR(20);
+        } else {
+            const uint8_t flag = s->wram[0xfe8c];
+            ng_bios_hle_set_sr(m, sr | (!flag ? 4u : flag & 0x80 ? 8u : 0u));
+            ng_set_pc(m, 0xc1871a);
+            BR(16);
+        }
+        break;
+    }
+    case 0xc1871a:
+        if (ng_bios_hle_sr(m) & 4u) { ng_set_pc(m, 0xc1871c); BR(8); }
+        else { ng_set_pc(m, 0xc18714); BR(10); }
+        break;
+    case 0xc1871c: case 0xc1850c:
+        ng_bios_hle_return(m);
+        BR(16);
+        break;
+    case 0xc184ec: case 0xc184f0: case 0xc184f4: case 0xc184f8: case 0xc184fc:
+        ng_bios_hle_regs(m, d, a);
+        a[7] -= 4;
+        wram_wr32(s, a[7] & 0xffff, pc + 4);
+        ng_bios_hle_set_regs(m, d, a);
+        ng_set_pc(m, pc < 0xc184f4 ? 0xc184f8 : 0xc18500);
+        BR(18);
+        break;
+    default:
+        if (pc < 0xc18500 || pc > 0xc1850a || (pc & 1)) return 0;
+        ng_set_pc(m, pc + 2);
+        BR(4);
+        break;
+    }
+    ng_bios_hle_work(m, cycles, instructions);
+    return 1;
+}
+
 int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
 {
     (void)op;
@@ -3072,6 +3112,7 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
         if (h->menu_active) return 0;   /* let the parked bra loop run */
         return 1;                       /* launched: PC is now $122 */
     }
+    if (!h->keep_rom && bios_routine(m, pc)) return 1;
     if (pc == 0xc18462 && !h->keep_rom) {
         controller_setup(m, 0, 0);
         ng_bios_hle_return(m);
