@@ -63,8 +63,11 @@ static inline void m68k_wr(M68kMachine *m, uint32_t a, unsigned size, uint32_t v
     else m68k_wr32(m, a, v);
 }
 /* Data register write of the low `size` bytes. */
+static inline void m68k_write_low(uint32_t *dst, uint32_t v, unsigned size) {
+    *dst = (*dst & ~m68k_mask(size)) | (v & m68k_mask(size));
+}
 static inline void m68k_setd(M68kMachine *m, unsigned r, uint32_t v, unsigned size) {
-    m->d[r] = (m->d[r] & ~m68k_mask(size)) | (v & m68k_mask(size));
+    m68k_write_low(&m->d[r], v, size);
 }
 
 /* ---- Flags ------------------------------------------------------------ */

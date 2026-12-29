@@ -8,7 +8,7 @@
  * address and over several files (banked(), the Neo Geo) or in RAM, each
  * instruction checking its words (ram(), the sound CPU of the Saturn).
  *
- * Every exit returns to the dispatcher: a known target in another region can
+ * Except for proved calls in port mode, exits return to the dispatcher: a known target in another region can
  * leave its entry as a hint for the lookup; RTS, RTE, JMP/JSR through a
  * register and exceptions leave m->pc to be looked up; what has no entry
  * (the rare instructions listed in decode(), what the walk did not reach)
@@ -79,6 +79,7 @@ struct Form {
     bool port = false;            /* true-port mode: direct C calls/returns, wait report */
     bool direct_calls = true;     /* Bounded C calls, including local subroutines. */
     const char *region_fn = "r_"; /* name prefix of a generated region function */
+    const char *result() const { return port && direct_calls ? "int" : "void"; }
     std::string depth_param() const { return port && direct_calls ? ", unsigned depth_" : ""; }
     const char *depth_init() const { return port && direct_calls ? ", 0u" : ""; }
     const char *hint = nullptr;   /* variable that receives the entry a region leaves for, for the dispatcher */
@@ -826,7 +827,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
                 "; pc_ = " + hx(in.target) + "; goto out; } ";
         return s + jump(in.target);
     };
-    const char *const done = form.guard ? "return 1;" : "return;";
+    const bool calls = form.port && form.direct_calls;
+    const char *const done = form.guard ? "return 1;" : calls ? "return 0;" : "return;";
     if (form.guard) o << "    const uint8_t *const code = M68K_CODE(m);\n";
     o << "    uint32_t pc_;\n    uint32_t fc_ = m->frame_cycles, st_ = fc_;\n"
       << "    uint32_t lim_ = m->slice_limit;\n    uint16_t sr_ = m->sr;\n";
@@ -858,6 +860,54 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         bodies[i] = mine;
         pending[i] = f.later;
     }
+    // Cache only straight runs with no bus, stack, control or machine helper.
+    // Every external entry reloads. Only fall-through may skip that reload.
+    std::vector<std::string> load(addrs.size()), save(addrs.size());
+    std::vector<bool> carry(addrs.size());
+    if (form.port) {
+        std::vector<unsigned> used(addrs.size());
+        for (size_t i = 0; i < addrs.size(); ++i) {
+            const auto &in = ins_.at(addrs[i]);
+            if (clocked[i] || !in.falls || in.has_target || (in.op >> 12) == 6) continue;
+            auto local = bodies[i];
+            unsigned mask = 0;
+            for (unsigned k = 0; k < 16; ++k) {
+                const auto n = std::to_string(k % 8);
+                const std::string reg = (k < 8 ? "m->d[" : "m->a[") + n + "]";
+                if (k < 8) replace_all(local, ("m68k_setd(m, " + n + ", ").c_str(), "m68k_write_low(&" + reg + ", ");
+                if (local.find(reg) == std::string::npos) continue;
+                mask |= 1u << k;
+                replace_all(local, reg.c_str(), "reg_" + std::to_string(k));
+            }
+            if (!mask || local.find("m->") != std::string::npos || local.find("(m,") != std::string::npos ||
+                local.find("(m)") != std::string::npos || local.find("goto") != std::string::npos ||
+                local.find("RD") != std::string::npos || local.find("WR") != std::string::npos ||
+                local.find("PUSH") != std::string::npos || local.find("POP") != std::string::npos) continue;
+            used[i] = mask;
+            bodies[i] = local;
+        }
+        unsigned declared = 0;
+        for (size_t i = 0; i < used.size();) {
+            if (!used[i]) { ++i; continue; }
+            size_t end = i + 1;
+            unsigned mask = used[i];
+            while (end < used.size() && used[end] && straight(end - 1)) mask |= used[end++];
+            std::string read, write;
+            for (unsigned k = 0; k < 16; ++k) if (mask & (1u << k)) {
+                const std::string name = "reg_" + std::to_string(k);
+                const std::string reg = (k < 8 ? "m->d[" : "m->a[") + std::to_string(k % 8) + "]";
+                if (!(declared & (1u << k))) o << "    uint32_t " << name << ";\n";
+                read += name + " = " + reg + "; ";
+                write += reg + " = " + name + "; ";
+            }
+            declared |= mask;
+            for (; i < end; ++i) {
+                load[i] = read;
+                save[i] = write;
+                carry[i] = i + 1 < end;
+            }
+        }
+    }
     const auto differs = [&](const Ins &in) {
         std::string s = "memcmp(code + " + hx(in.addr) + ", \"";
         for (uint32_t k = in.addr; k < in.next; ++k) { char b[8]; std::snprintf(b, sizeof b, "\\%03o", rom_[k]); s += b; }
@@ -870,7 +920,11 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         const bool flushes = clocked[i];
         o << lbl(in.addr) << ": /* " << hx(in.op) << " */\n";
         if (form.guard) o << "    if (" << differs(in) << ") { pc_ = " << hx(in.addr) << "; goto stale; }\n";
-        if (i && !pending[i - 1].empty()) o << "G_" << lbl(in.addr) << ":;\n";
+        if (i && carry[i - 1]) o << "    " << load[i] << "\nG_" << lbl(in.addr) << ":;\n";
+        else {
+            if (i && !pending[i - 1].empty()) o << "G_" << lbl(in.addr) << ":;\n";
+            if (!load[i].empty()) o << "    " << load[i] << "\n";
+        }
         /* MOVEM's per-register time is folded into its code */
         if (form.exact) o << "    at_ = fc_; ++count_; op_ = " << hx(in.op) << ";\n";
         const std::string time = std::to_string(fixed_cycles(in, form.wait) + (form.fixed_bits && dn_bit(in.op) ? 2u : 0u)) + "u";
@@ -880,15 +934,16 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         if (form.port && form.direct_calls && call && in.has_target) {
             const auto ti = ins_.find(in.target);
             if (ti != ins_.end() && same_view(in.addr, in.target)) {
-                o << " PUSH32(" << hx(in.next) << "); m->sr = sr_; M68K_FLUSH();\n"
+                o << " { const uint32_t sp_ = m->a[7]; PUSH32(" << hx(in.next) << "); m->sr = sr_; M68K_FLUSH();\n"
                   /* Yield with the guest return already stacked, even on recursive edges. */
                   << "    if (M68K_OVER || depth_ >= 16u) " << leave(in.target) << "\n"
+                  << (form.exact ? "    m->instructions += count_; count_ = 0; m->last_opcode = (uint16_t)op_;\n" : "")
                   << "    /* direct call to translated function */\n"
-                  << "    " << form.region_fn << ti->second.region << "(m, " << ti->second.local << ", depth_ + 1u);\n"
+                  << "    const int returned_ = " << form.region_fn << ti->second.region << "(m, " << ti->second.local << ", depth_ + 1u);\n"
                   << "    sr_ = m->sr; fc_ = st_ = m->frame_cycles; lim_ = m->slice_limit; pc_ = m->pc;\n";
-                if (form.exact) o << "    at_ = fc_;\n";
+                if (form.exact) o << "    at_ = fc_; op_ = m->last_opcode;\n";
                 /* the callee may have switched a bank or spent the slice: nothing more starts here */
-                o << "    if (pc_ != " << hx(in.next) << " || M68K_OVER) goto out;\n";
+                o << "    if (pc_ != " << hx(in.next) << " || M68K_OVER) goto out;\n    if (!returned_ || m->a[7] != sp_) goto out; }\n";
                 if (in.addr >= switched_ || i + 1 == addrs.size()) o << "    " << leave(in.next) << "\n";
                 continue;
             }
@@ -906,14 +961,18 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
             o << " " << body << (flushes ? " M68K_FLUSH(); sr_ = m->sr;" : "") << " " << jump(in.target) << "\n";
             continue;
         } else {
-            if (form.port && in.op == 0x4e75u) o << "    /* direct return */\n";
+            if (calls && in.op == 0x4e75u) {
+                o << "    /* direct return */ m->pc = POP32(); goto returned;\n";
+                continue;
+            }
             o << " " << body << "\n";
             if (flushes) o << "    M68K_FLUSH(); sr_ = m->sr;\n";
             if (!in.falls) continue;
         }
-        if (!pending[i].empty()) {
+        if (!carry[i] && !save[i].empty()) o << "    " << save[i] << "\n";
+        if (carry[i] || !pending[i].empty()) {
             /* the way on checks the next instruction itself, to compute the flags if it leaves */
-            o << "    if (M68K_OVER" << (form.guard ? " || " + differs(ins_.at(in.next)) : std::string()) << ") { " << pending[i]
+            o << "    if (M68K_OVER" << (form.guard ? " || " + differs(ins_.at(in.next)) : std::string()) << ") { " << pending[i] << (carry[i] ? save[i] : "")
               << " pc_ = " << hx(in.next) << "; goto out; }\n    goto G_" << lbl(in.next) << ";\n";
             continue;
         }
@@ -929,6 +988,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
     const char *const left = form.exact ? "m->instructions += count_; m->last_opcode = (uint16_t)op_; " : "";
     o << "out:\n    M68K_FLUSH(); m->sr = sr_; m->pc = pc_; " << left << done << "\ndyn_sr:\n    m->sr = sr_;\ndyn:\n    M68K_FLUSH(); " << left
       << done << "\n";
+    if (calls) o << "returned:\n    M68K_FLUSH(); m->sr = sr_; " << left << "return 1;\n";
     if (form.guard) o << "stale:\n    M68K_FLUSH(); m->sr = sr_; m->pc = pc_; return 0;\n";
     o << "}\n";
 }
@@ -988,9 +1048,9 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
          "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n\n"
          "static int md_gen_next = -1;   /* the entry a region left for the dispatcher */\n";
     for (size_t r = 0; r < regions_.size(); ++r)
-        o << "static void r_" << r << "(M68kMachine *m, unsigned entry" << form.depth_param() << ") __attribute__((noinline));\n";
+        o << "static " << form.result() << " r_" << r << "(M68kMachine *m, unsigned entry" << form.depth_param() << ") __attribute__((noinline));\n";
     for (size_t r = 0; r < regions_.size(); ++r) {
-        o << "\nstatic void r_" << r << "(M68kMachine *m, unsigned entry" << form.depth_param() << ") {\n";
+        o << "\nstatic " << form.result() << " r_" << r << "(M68kMachine *m, unsigned entry" << form.depth_param() << ") {\n";
         region(o, r, form, stats);
     }
     std::vector<const Ins *> entries;
@@ -999,7 +1059,7 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     stats.regions = regions_.size();
     stats.entries = entries.size();
     const size_t count = std::max<size_t>(entries.size(), 1);
-    o << "\ntypedef void (*md_region_fn)(M68kMachine *, unsigned" << form.depth_param() << ");\nstatic const md_region_fn region_fn["
+    o << "\ntypedef " << form.result() << " (*md_region_fn)(M68kMachine *, unsigned" << form.depth_param() << ");\nstatic const md_region_fn region_fn["
       << std::max<size_t>(regions_.size(), 1) << "] = {";
     for (size_t r = 0; r < regions_.size(); ++r) o << (r % 8 ? " " : "\n    ") << "r_" << r << ",";
     if (regions_.empty()) o << "0";
@@ -1110,7 +1170,7 @@ std::string Emitter::banked(std::vector<uint8_t> &image, const std::set<uint32_t
         }
         /* a region's code is written while its bytes are in the image */
         for (size_t r = regions_done; r < regions_.size(); ++r) {
-            chunk << "\nvoid ng68k_r" << r << "(M68kMachine *m, unsigned entry" << form.depth_param() << ") {\n";
+            chunk << "\n" << form.result() << " ng68k_r" << r << "(M68kMachine *m, unsigned entry" << form.depth_param() << ") {\n";
             region(chunk, r, form, stats);
             if ((held += regions_[r].size()) >= 6000) close();
         }
@@ -1161,11 +1221,11 @@ std::string Emitter::banked(std::vector<uint8_t> &image, const std::set<uint32_t
             "    m68k_flush(m, M68K_CLOCK_PASS); ng68k_bus_write(m, a, 2, (uint16_t)(v >> 16)); ng68k_bus_write(m, a + 2u, 2, (uint16_t)v); m68k_flush(m, M68K_CLOCK_PASS);\n}\n";
     }
     for (size_t r = 0; r < regions_.size(); ++r)
-        header += "void ng68k_r" + std::to_string(r) + "(M68kMachine *, unsigned" + form.depth_param() + ");\n";
+        header += std::string(form.result()) + " ng68k_r" + std::to_string(r) + "(M68kMachine *, unsigned" + form.depth_param() + ");\n";
     for (const auto &body : bodies) chunks.push_back(header + body);
 
     std::ostringstream o;
-    o << header << "\nstatic void (*const regions[])(M68kMachine *, unsigned" << form.depth_param() << ") = {";
+    o << header << "\nstatic " << form.result() << " (*const regions[])(M68kMachine *, unsigned" << form.depth_param() << ") = {";
     for (size_t r = 0; r < regions_.size(); ++r) o << (r % 8 ? " " : "\n    ") << "ng68k_r" << r << ",";
     o << " 0 };\n/* by page of 2 KiB, then by address / 2: 1 + (region << 8 | entry), 0 where nothing is compiled */\n"
       << tables.str();
