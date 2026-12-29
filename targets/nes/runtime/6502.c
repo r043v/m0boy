@@ -100,35 +100,64 @@ static void nes_cov_trace(const nes6502_t *cpu, uint16_t pc) {
 /* the partially fixed address an indexed access presents before the carry
  * is applied: reads on a page cross and indexed stores read it as a dummy */
 #define PARTIAL_ADDR(b, i) ((uint16_t)(((b) & 0xFF00u) | (((b) + (i)) & 0x00FFu)))
+/* A dummy read is observable only on the bus's side-effecting window (PPU,
+ * APU, open bus/WRAM).  RAM and cartridge reads are pure; tracing keeps
+ * every dummy access for the explorer. */
+#ifdef NES_TRACE
+#define NES_DUMMY_RD(addr) ((void)rd(cpu, (addr)))
+#else
+#define NES_DUMMY_RD(addr) do { \
+    const uint16_t dummy_a_ = (uint16_t)(addr); \
+    if (dummy_a_ >= 0x2000u && dummy_a_ < 0x8000u) (void)rd(cpu, dummy_a_); \
+} while (0)
+#endif
+#ifdef NES_TRACE
+#define NES_DUMMY_STORE(b_, i_) NES_DUMMY_RD(PARTIAL_ADDR(b_, i_))
+#else
+#define NES_DUMMY_STORE(b_, i_) do { \
+    if ((b_) >= 0x2000u && (b_) < 0x8000u) NES_DUMMY_RD(PARTIAL_ADDR(b_, i_)); \
+} while (0)
+#endif
 #define RD_ABS_IDX(base_expr, idx_expr) (__extension__({ \
     const uint16_t b_ = (base_expr), i_ = (uint16_t)(idx_expr); \
     const uint16_t t_ = (uint16_t)(b_ + i_); \
-    if (CROSS(b_, t_)) (void)rd(cpu, PARTIAL_ADDR(b_, i_)); \
+    if (CROSS(b_, t_)) NES_DUMMY_RD(PARTIAL_ADDR(b_, i_)); \
     rd(cpu, t_); }))
 #define WR_ABS_IDX(base_expr, idx_expr, val_expr) do { \
     const uint16_t b_ = (base_expr), i_ = (uint16_t)(idx_expr); \
     const uint16_t t_ = (uint16_t)(b_ + i_); \
     const uint8_t v_ = (uint8_t)(val_expr); \
-    (void)rd(cpu, PARTIAL_ADDR(b_, i_)); \
+    NES_DUMMY_STORE(b_, i_); \
     wr(cpu, t_, v_); } while (0)
 #define RD_IZY_IDX(idx_expr) (__extension__({ \
     const uint16_t b_ = A_IZY(), i_ = (uint16_t)(idx_expr); \
     const uint16_t t_ = (uint16_t)(b_ + i_); \
-    if (CROSS(b_, t_)) (void)rd(cpu, PARTIAL_ADDR(b_, i_)); \
+    if (CROSS(b_, t_)) NES_DUMMY_RD(PARTIAL_ADDR(b_, i_)); \
     rd(cpu, t_); }))
 #define WR_IZY_IDX(idx_expr, val_expr) do { \
     const uint16_t b_ = A_IZY(), i_ = (uint16_t)(idx_expr); \
     const uint16_t t_ = (uint16_t)(b_ + i_); \
     const uint8_t v_ = (uint8_t)(val_expr); \
-    (void)rd(cpu, PARTIAL_ADDR(b_, i_)); \
+    NES_DUMMY_STORE(b_, i_); \
     wr(cpu, t_, v_); } while (0)
 /* read-modify-write instructions present the old value on the bus before
- * the new one; $4014 starts one OAM DMA from the final write only */
+ * the new one; RAM has no side effect so only tracing keeps the old write,
+ * and $4014 starts one OAM DMA from the final write only */
+#ifdef NES_TRACE
+#define NES_RMW_OLD(at) ((at) != 0x4014u)
+#else
+#define NES_RMW_OLD(at) ((at) >= 0x2000u && (at) != 0x4014u) /* mapper registers too */
+#endif
 #define RMW_WRITE(cpu, at, oldv, newv) do { \
     const uint16_t rmw_at_ = (uint16_t)(at); \
     const uint8_t rmw_old_ = (uint8_t)(oldv), rmw_new_ = (uint8_t)(newv); \
-    if (rmw_at_ != 0x4014u) wr(cpu, rmw_at_, rmw_old_); \
+    if (NES_RMW_OLD(rmw_at_)) wr(cpu, rmw_at_, rmw_old_); \
     wr(cpu, rmw_at_, rmw_new_); } while (0)
+#ifdef NES_TRACE
+#define RMW_RAM(cpu, at, oldv, newv) RMW_WRITE(cpu, at, oldv, newv)
+#else
+#define RMW_RAM(cpu, at, oldv, newv) wr(cpu, at, newv)
+#endif
 #define ASL(m) ((P = (P & ~NES_P_C) | ((m) >> 7), (uint8_t)((m) << 1)))
 #define LSR(m) ((P = (P & ~NES_P_C) | ((m) & 1), (uint8_t)((m) >> 1)))
 #define ROL(m) nes_rol(cpu, m)
@@ -247,6 +276,7 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
 #ifndef NES_NATIVE
     const int to_transfer = 0;
 #endif
+    if (!cpu->irq_line) cpu->irq_poll = 0;
     while (budget > 0) {
         if (cpu->stall_pending) { /* the slice ends where the DMA bit */
             budget -= (int32_t)cpu->stall_pending;
@@ -265,12 +295,12 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
             if (to_transfer) break;
             continue;
         }
-        {
+        if (cpu->irq_line) {
             /* CLI/SEI/PLP poll with the I flag from before the instruction */
             const int irq_take = cpu->irq_poll == 1 ||
                 (cpu->irq_poll != 2 && !(P & NES_P_I));
             cpu->irq_poll = 0;
-            if (cpu->irq_line && irq_take) {
+            if (irq_take) {
                 INTERRUPT(cpu, 0xFFFE, 0);
                 COVER_DYNAMIC(pc_);
                 budget -= 7;
@@ -308,28 +338,28 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
         case 0xB5: A = rd(cpu, A_ZPX()); set_zn(cpu, A); pc_ += 2; left = 4; break;
         case 0xAD: A = rd(cpu, A_ABS()); set_zn(cpu, A); pc_ += 3; left = 4; break;
         case 0xBD: { const uint16_t b = A_ABS(), t = (uint16_t)(b + X);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, X));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, X));
             A = rd(cpu, t); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0xB9: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A = rd(cpu, t); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0xA1: A = rd(cpu, A_IZX()); set_zn(cpu, A); pc_ += 2; left = 6; break;
         case 0xB1: { const uint16_t b = A_IZY(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A = rd(cpu, t); set_zn(cpu, A); pc_ += 2; left = 5 + CROSS(b, t); break; }
         case 0xA2: X = rd(cpu, (uint16_t)(pc_ + 1)); set_zn(cpu, X); pc_ += 2; left = 2; break;
         case 0xA6: X = rd(cpu, A_ZP()); set_zn(cpu, X); pc_ += 2; left = 3; break;
         case 0xB6: X = rd(cpu, A_ZPY()); set_zn(cpu, X); pc_ += 2; left = 4; break;
         case 0xAE: X = rd(cpu, A_ABS()); set_zn(cpu, X); pc_ += 3; left = 4; break;
         case 0xBE: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             X = rd(cpu, t); set_zn(cpu, X); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0xA0: Y = rd(cpu, (uint16_t)(pc_ + 1)); set_zn(cpu, Y); pc_ += 2; left = 2; break;
         case 0xA4: Y = rd(cpu, A_ZP()); set_zn(cpu, Y); pc_ += 2; left = 3; break;
         case 0xB4: Y = rd(cpu, A_ZPX()); set_zn(cpu, Y); pc_ += 2; left = 4; break;
         case 0xAC: Y = rd(cpu, A_ABS()); set_zn(cpu, Y); pc_ += 3; left = 4; break;
         case 0xBC: { const uint16_t b = A_ABS(), t = (uint16_t)(b + X);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, X));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, X));
             Y = rd(cpu, t); set_zn(cpu, Y); pc_ += 3; left = 4 + CROSS(b, t); break; }
         /* stores */
         case 0x85: wr(cpu, A_ZP(), A); pc_ += 2; left = 3; break;
@@ -351,28 +381,28 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
         case 0x75: A = adc(cpu, rd(cpu, A_ZPX())); pc_ += 2; left = 4; break;
         case 0x6D: A = adc(cpu, rd(cpu, A_ABS())); pc_ += 3; left = 4; break;
         case 0x7D: { const uint16_t b = A_ABS(), t = (uint16_t)(b + X);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, X));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, X));
             A = adc(cpu, rd(cpu, t)); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0x79: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A = adc(cpu, rd(cpu, t)); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0x61: A = adc(cpu, rd(cpu, A_IZX())); pc_ += 2; left = 6; break;
         case 0x71: { const uint16_t b = A_IZY(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A = adc(cpu, rd(cpu, t)); pc_ += 2; left = 5 + CROSS(b, t); break; }
         case 0xE9: A = sbc(cpu, rd(cpu, (uint16_t)(pc_ + 1))); pc_ += 2; left = 2; break;
         case 0xE5: A = sbc(cpu, rd(cpu, A_ZP())); pc_ += 2; left = 3; break;
         case 0xF5: A = sbc(cpu, rd(cpu, A_ZPX())); pc_ += 2; left = 4; break;
         case 0xED: A = sbc(cpu, rd(cpu, A_ABS())); pc_ += 3; left = 4; break;
         case 0xFD: { const uint16_t b = A_ABS(), t = (uint16_t)(b + X);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, X));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, X));
             A = sbc(cpu, rd(cpu, t)); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0xF9: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A = sbc(cpu, rd(cpu, t)); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0xE1: A = sbc(cpu, rd(cpu, A_IZX())); pc_ += 2; left = 6; break;
         case 0xF1: { const uint16_t b = A_IZY(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A = sbc(cpu, rd(cpu, t)); pc_ += 2; left = 5 + CROSS(b, t); break; }
         /* logic */
         case 0x09: A |= rd(cpu, (uint16_t)(pc_ + 1)); set_zn(cpu, A); pc_ += 2; left = 2; break;
@@ -380,42 +410,42 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
         case 0x15: A |= rd(cpu, A_ZPX()); set_zn(cpu, A); pc_ += 2; left = 4; break;
         case 0x0D: A |= rd(cpu, A_ABS()); set_zn(cpu, A); pc_ += 3; left = 4; break;
         case 0x1D: { const uint16_t b = A_ABS(), t = (uint16_t)(b + X);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, X));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, X));
             A |= rd(cpu, t); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0x19: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A |= rd(cpu, t); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0x01: A |= rd(cpu, A_IZX()); set_zn(cpu, A); pc_ += 2; left = 6; break;
         case 0x11: { const uint16_t b = A_IZY(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A |= rd(cpu, t); set_zn(cpu, A); pc_ += 2; left = 5 + CROSS(b, t); break; }
         case 0x29: A &= rd(cpu, (uint16_t)(pc_ + 1)); set_zn(cpu, A); pc_ += 2; left = 2; break;
         case 0x25: A &= rd(cpu, A_ZP()); set_zn(cpu, A); pc_ += 2; left = 3; break;
         case 0x35: A &= rd(cpu, A_ZPX()); set_zn(cpu, A); pc_ += 2; left = 4; break;
         case 0x2D: A &= rd(cpu, A_ABS()); set_zn(cpu, A); pc_ += 3; left = 4; break;
         case 0x3D: { const uint16_t b = A_ABS(), t = (uint16_t)(b + X);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, X));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, X));
             A &= rd(cpu, t); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0x39: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A &= rd(cpu, t); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0x21: A &= rd(cpu, A_IZX()); set_zn(cpu, A); pc_ += 2; left = 6; break;
         case 0x31: { const uint16_t b = A_IZY(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A &= rd(cpu, t); set_zn(cpu, A); pc_ += 2; left = 5 + CROSS(b, t); break; }
         case 0x49: A ^= rd(cpu, (uint16_t)(pc_ + 1)); set_zn(cpu, A); pc_ += 2; left = 2; break;
         case 0x45: A ^= rd(cpu, A_ZP()); set_zn(cpu, A); pc_ += 2; left = 3; break;
         case 0x55: A ^= rd(cpu, A_ZPX()); set_zn(cpu, A); pc_ += 2; left = 4; break;
         case 0x4D: A ^= rd(cpu, A_ABS()); set_zn(cpu, A); pc_ += 3; left = 4; break;
         case 0x5D: { const uint16_t b = A_ABS(), t = (uint16_t)(b + X);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, X));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, X));
             A ^= rd(cpu, t); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0x59: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A ^= rd(cpu, t); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0x41: A ^= rd(cpu, A_IZX()); set_zn(cpu, A); pc_ += 2; left = 6; break;
         case 0x51: { const uint16_t b = A_IZY(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A ^= rd(cpu, t); set_zn(cpu, A); pc_ += 2; left = 5 + CROSS(b, t); break; }
         /* compares */
         case 0xC9: cmp(cpu, A, rd(cpu, (uint16_t)(pc_ + 1))); pc_ += 2; left = 2; break;
@@ -423,14 +453,14 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
         case 0xD5: cmp(cpu, A, rd(cpu, A_ZPX())); pc_ += 2; left = 4; break;
         case 0xCD: cmp(cpu, A, rd(cpu, A_ABS())); pc_ += 3; left = 4; break;
         case 0xDD: { const uint16_t b = A_ABS(), t = (uint16_t)(b + X);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, X));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, X));
             cmp(cpu, A, rd(cpu, t)); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0xD9: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             cmp(cpu, A, rd(cpu, t)); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0xC1: cmp(cpu, A, rd(cpu, A_IZX())); pc_ += 2; left = 6; break;
         case 0xD1: { const uint16_t b = A_IZY(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             cmp(cpu, A, rd(cpu, t)); pc_ += 2; left = 5 + CROSS(b, t); break; }
         case 0xE0: cmp(cpu, X, rd(cpu, (uint16_t)(pc_ + 1))); pc_ += 2; left = 2; break;
         case 0xE4: cmp(cpu, X, rd(cpu, A_ZP())); pc_ += 2; left = 3; break;
@@ -447,53 +477,53 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
         /* shifts */
         case 0x0A: A = ASL(A); set_zn(cpu, A); pc_ += 1; left = 2; break;
         case 0x06: { const uint16_t at = A_ZP(); const uint8_t m = rd(cpu, at); const uint8_t r = ASL(m);
-            RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 5; break; }
+            RMW_RAM(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 5; break; }
         case 0x16: { const uint16_t at = A_ZPX(); const uint8_t m = rd(cpu, at); const uint8_t r = ASL(m);
-            RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 6; break; }
+            RMW_RAM(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 6; break; }
         case 0x0E: { const uint16_t at = A_ABS(); const uint8_t m = rd(cpu, at); const uint8_t r = ASL(m);
             RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 3; left = 6; break; }
         case 0x1E: { const uint16_t b = A_ABS(), at = (uint16_t)(b + X); const uint8_t m = rd(cpu, at); const uint8_t r = ASL(m);
             RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 3; left = 7; break; }
         case 0x4A: A = LSR(A); set_zn(cpu, A); pc_ += 1; left = 2; break;
         case 0x46: { const uint16_t at = A_ZP(); const uint8_t m = rd(cpu, at); const uint8_t r = LSR(m);
-            RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 5; break; }
+            RMW_RAM(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 5; break; }
         case 0x56: { const uint16_t at = A_ZPX(); const uint8_t m = rd(cpu, at); const uint8_t r = LSR(m);
-            RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 6; break; }
+            RMW_RAM(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 6; break; }
         case 0x4E: { const uint16_t at = A_ABS(); const uint8_t m = rd(cpu, at); const uint8_t r = LSR(m);
             RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 3; left = 6; break; }
         case 0x5E: { const uint16_t b = A_ABS(), at = (uint16_t)(b + X); const uint8_t m = rd(cpu, at); const uint8_t r = LSR(m);
             RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 3; left = 7; break; }
         case 0x2A: A = ROL(A); pc_ += 1; left = 2; break;
         case 0x26: { const uint16_t at = A_ZP(); const uint8_t m = rd(cpu, at); const uint8_t r = ROL(m);
-            RMW_WRITE(cpu, at, m, r); pc_ += 2; left = 5; break; }
+            RMW_RAM(cpu, at, m, r); pc_ += 2; left = 5; break; }
         case 0x36: { const uint16_t at = A_ZPX(); const uint8_t m = rd(cpu, at); const uint8_t r = ROL(m);
-            RMW_WRITE(cpu, at, m, r); pc_ += 2; left = 6; break; }
+            RMW_RAM(cpu, at, m, r); pc_ += 2; left = 6; break; }
         case 0x2E: { const uint16_t at = A_ABS(); const uint8_t m = rd(cpu, at); const uint8_t r = ROL(m);
             RMW_WRITE(cpu, at, m, r); pc_ += 3; left = 6; break; }
         case 0x3E: { const uint16_t b = A_ABS(), at = (uint16_t)(b + X); const uint8_t m = rd(cpu, at); const uint8_t r = ROL(m);
             RMW_WRITE(cpu, at, m, r); pc_ += 3; left = 7; break; }
         case 0x6A: A = ROR(A); pc_ += 1; left = 2; break;
         case 0x66: { const uint16_t at = A_ZP(); const uint8_t m = rd(cpu, at); const uint8_t r = ROR(m);
-            RMW_WRITE(cpu, at, m, r); pc_ += 2; left = 5; break; }
+            RMW_RAM(cpu, at, m, r); pc_ += 2; left = 5; break; }
         case 0x76: { const uint16_t at = A_ZPX(); const uint8_t m = rd(cpu, at); const uint8_t r = ROR(m);
-            RMW_WRITE(cpu, at, m, r); pc_ += 2; left = 6; break; }
+            RMW_RAM(cpu, at, m, r); pc_ += 2; left = 6; break; }
         case 0x6E: { const uint16_t at = A_ABS(); const uint8_t m = rd(cpu, at); const uint8_t r = ROR(m);
             RMW_WRITE(cpu, at, m, r); pc_ += 3; left = 6; break; }
         case 0x7E: { const uint16_t b = A_ABS(), at = (uint16_t)(b + X); const uint8_t m = rd(cpu, at); const uint8_t r = ROR(m);
             RMW_WRITE(cpu, at, m, r); pc_ += 3; left = 7; break; }
         /* inc/dec */
         case 0xE6: { const uint16_t at = A_ZP(); const uint8_t m = rd(cpu, at); const uint8_t r = (uint8_t)(m + 1);
-            RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 5; break; }
+            RMW_RAM(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 5; break; }
         case 0xF6: { const uint16_t at = A_ZPX(); const uint8_t m = rd(cpu, at); const uint8_t r = (uint8_t)(m + 1);
-            RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 6; break; }
+            RMW_RAM(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 6; break; }
         case 0xEE: { const uint16_t at = A_ABS(); const uint8_t m = rd(cpu, at); const uint8_t r = (uint8_t)(m + 1);
             RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 3; left = 6; break; }
         case 0xFE: { const uint16_t b = A_ABS(), at = (uint16_t)(b + X); const uint8_t m = rd(cpu, at); const uint8_t r = (uint8_t)(m + 1);
             RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 3; left = 7; break; }
         case 0xC6: { const uint16_t at = A_ZP(); const uint8_t m = rd(cpu, at); const uint8_t r = (uint8_t)(m - 1);
-            RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 5; break; }
+            RMW_RAM(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 5; break; }
         case 0xD6: { const uint16_t at = A_ZPX(); const uint8_t m = rd(cpu, at); const uint8_t r = (uint8_t)(m - 1);
-            RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 6; break; }
+            RMW_RAM(cpu, at, m, r); set_zn(cpu, r); pc_ += 2; left = 6; break; }
         case 0xCE: { const uint16_t at = A_ABS(); const uint8_t m = rd(cpu, at); const uint8_t r = (uint8_t)(m - 1);
             RMW_WRITE(cpu, at, m, r); set_zn(cpu, r); pc_ += 3; left = 6; break; }
         case 0xDE: { const uint16_t b = A_ABS(), at = (uint16_t)(b + X); const uint8_t m = rd(cpu, at); const uint8_t r = (uint8_t)(m - 1);
@@ -533,9 +563,9 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
         case 0x18: P &= ~NES_P_C; pc_ += 1; left = 2; break;
         case 0x38: P |= NES_P_C; pc_ += 1; left = 2; break;
         case 0x58: { const uint8_t old_i = P & NES_P_I; P &= (uint8_t)~NES_P_I;
-            cpu->irq_poll = old_i ? 2 : 0; pc_ += 1; left = 2; break; }
+            cpu->irq_poll = (cpu->irq_line && old_i) ? 2 : 0; pc_ += 1; left = 2; break; }
         case 0x78: { const uint8_t old_i = P & NES_P_I; P |= NES_P_I;
-            cpu->irq_poll = old_i ? 0 : 1; pc_ += 1; left = 2; break; }
+            cpu->irq_poll = (cpu->irq_line && !old_i) ? 1 : 0; pc_ += 1; left = 2; break; }
         case 0xB8: P &= ~NES_P_V; pc_ += 1; left = 2; break;
         case 0xD8: P &= ~NES_P_D; pc_ += 1; left = 2; break;
         case 0xF8: P |= NES_P_D; pc_ += 1; left = 2; break;
@@ -552,7 +582,7 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
         case 0x28: { const uint8_t old_i = P & NES_P_I;
             P = (uint8_t)((pop(cpu) & ~NES_P_B) | NES_P_U);
             const uint8_t new_i = P & NES_P_I;
-            cpu->irq_poll = old_i == new_i ? 0 : (old_i ? 2 : 1);
+            cpu->irq_poll = (cpu->irq_line && old_i != new_i) ? (old_i ? 2 : 1) : 0;
             pc_ += 1; left = 4; break; }
         /* unofficial: the official pairs run together */
         case 0x83: wr(cpu, A_IZX(), A & X); pc_ += 2; left = 6; break;
@@ -563,15 +593,15 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
         case 0xA7: A = X = rd(cpu, A_ZP()); set_zn(cpu, A); pc_ += 2; left = 3; break;
         case 0xAF: A = X = rd(cpu, A_ABS()); set_zn(cpu, A); pc_ += 3; left = 4; break;
         case 0xB3: { const uint16_t b = A_IZY(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A = X = rd(cpu, t); set_zn(cpu, A); pc_ += 2; left = 5 + CROSS(b, t); break; }
         case 0xB7: A = X = rd(cpu, A_ZPY()); set_zn(cpu, A); pc_ += 2; left = 4; break;
         case 0xBF: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A = X = rd(cpu, t); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0xAB: A = X = rd(cpu, (uint16_t)(pc_ + 1)); set_zn(cpu, A); pc_ += 2; left = 2; break;
         case 0xBB: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
-            if (CROSS(b, t)) (void)rd(cpu, PARTIAL_ADDR(b, Y));
+            if (CROSS(b, t)) NES_DUMMY_RD(PARTIAL_ADDR(b, Y));
             A = X = s_ = (uint8_t)(rd(cpu, t) & s_); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
         case 0x0B: case 0x2B: /* ANC */
             A &= rd(cpu, (uint16_t)(pc_ + 1)); set_zn(cpu, A);
@@ -689,11 +719,11 @@ void nes6502_run(nes6502_t *cpu, uint32_t until) {
             budget -= 7;
             continue;
         }
-        {
+        if (cpu->irq_line) {
             const int irq_take = cpu->irq_poll == 1 ||
                 (cpu->irq_poll != 2 && !(cpu->p & NES_P_I));
             cpu->irq_poll = 0;
-            if (cpu->irq_line && irq_take) {
+            if (irq_take) {
                 nes_push(cpu, (uint8_t)(cpu->pc >> 8));
                 nes_push(cpu, (uint8_t)cpu->pc);
                 nes_push(cpu, (uint8_t)(cpu->p | NES_P_U));
