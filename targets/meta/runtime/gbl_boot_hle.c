@@ -90,6 +90,7 @@ typedef struct {
     uint32_t cyc;   /* start of the next instruction */
     uint32_t polls;
     uint8_t frozen;
+    uint8_t mgb;            /* DMG program of the Game Boy Pocket: A = $FF at the hand-off */
     uint8_t dmg;            /* AGB boot only: the cartridge is DMG-only */ /* 1: the bus effects no longer bring the devices along
                      * (gbl_sync): the real boot's remaining instructions (logo
                      * check, checksum, the $FF50 write) touch nothing the
@@ -480,8 +481,10 @@ static int boot_dmg(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     }
     /* $00FC: ld a,1 ; ldh ($ff50),a: the boot ROM leaves, the PC runs on into
      * $0100 with A=1 and the flags of the last ADD. */
-    ins(b, 0x00fc, LD_R_N); gbr.a = 1;
-    st(b, 0x00fe, 0xff50, 1, LDH_N_A);
+    /* MGB: the one byte that differs from DMG (public documentation; not measured here) */
+    const uint8_t unit = b->mgb ? 0xff : 1;
+    ins(b, 0x00fc, LD_R_N); gbr.a = unit;
+    st(b, 0x00fe, 0xff50, unit, LDH_N_A);
     gbr.bc = 0x0013; gbr.de = 0x00d8; gbr.hl = 0x014d; gbr.sp = 0xfffe; gbr.pc = 0x0100; gbr.ime = 0;
     /* The hand-off itself is not a device access: the devices keep the frozen
      * view, only the clock lands on the hand-off cycle. */
@@ -1918,6 +1921,19 @@ static void colour_console_power_on(Boot *b) {
     b->cyc = gbr.cyc;
 }
 
+const char *gbl_boot_hle_reason(int variant) {
+    switch (variant) {
+    case GBL_BOOT_DMG1: case GBL_BOOT_MGB: case GBL_BOOT_AGB:
+    case GBL_BOOT_DMG_NOANIM: case GBL_BOOT_CGB_NOANIM: return 0;
+    case GBL_BOOT_CGB1: return GBL_CGB ? 0 : "this build has no colour hardware";
+    case GBL_BOOT_DMG0: return "the early DMG program is not rewritten: no image or measure to check it against";
+    case GBL_BOOT_CGB0: return "the early CGB program is not rewritten: no image or measure to check it against";
+    case GBL_BOOT_SAMEBOY_DMG: case GBL_BOOT_SAMEBOY_CGB: case GBL_BOOT_SAMEBOY_AGB:
+        return "SameBoy's boot programs are free software, not console hardware: give the file to use them";
+    default: return "unknown boot variant";
+    }
+}
+
 int gbl_boot_hle(int variant, const GblBootInput *in, GblBootInfo *out) {
     Boot b;
     memset(&b, 0, sizeof b);
@@ -1944,13 +1960,14 @@ int gbl_boot_hle(int variant, const GblBootInput *in, GblBootInfo *out) {
 #endif
     switch (variant) {
     case GBL_BOOT_DMG1: rc = boot_dmg(&b, in, out); break;
+    case GBL_BOOT_MGB: b.mgb = 1; rc = boot_dmg(&b, in, out); break;
 #if GBL_CGB
     case GBL_BOOT_CGB1: rc = boot_cgb(&b, in, out); break;
 #endif
     case GBL_BOOT_AGB: rc = boot_agb(&b, in, out); break;
     case GBL_BOOT_DMG_NOANIM: rc = boot_dmg_noanim(&b, in, out); break;
     case GBL_BOOT_CGB_NOANIM: rc = boot_cgb_noanim(&b, in, out); break;
-    default: (void)in; (void)out; break;   /* not run by this build yet */
+    default: (void)in; (void)out; break;   /* gbl_boot_hle_reason() says why */
     }
 #if GBL_CGB
     gbl_cgb = cart_mode;

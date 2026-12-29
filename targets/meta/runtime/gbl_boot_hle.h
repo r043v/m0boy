@@ -42,4 +42,7 @@ typedef struct {
  * this variant.  `out` may be NULL. */
 int gbl_boot_hle(int variant, const GblBootInput *in, GblBootInfo *out);
 
+/* 0 when this build runs `variant`, else why it does not. */
+const char *gbl_boot_hle_reason(int variant);
+
 #endif
