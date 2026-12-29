@@ -2747,12 +2747,18 @@ static void logo_expand(NgMachine *m)
     ng_bios_hle_work(m, cycles, instructions);
 }
 
-/* Phases 2 and 6 hold the current logo until the timer expires. */
+static void logo_highlight_palette(NgMachine *m);
+
+/* Phases 2, 6 and 8 hold the current logo until the timer expires. */
 static void logo_hold(NgMachine *m)
 {
     NgState *s = ng_state(m);
     uint32_t d[8], a[8];
     ng_bios_hle_regs(m, d, a);
+    if (s->wram[0xfcd9] == 8 && s->wram[0xfce7]) {
+        logo_highlight_palette(m);
+        ng_bios_hle_work(m, 184, 15);
+    }
     /* The dispatch table index remains live until the next IRQ. */
     d[0] = (d[0] & 0xffff0000u) | (s->wram[0xfcd9] << 2);
     ng_bios_hle_set_regs(m, d, a);
@@ -2761,6 +2767,15 @@ static void logo_hold(NgMachine *m)
     s->wram[0xfcdd] = remaining;
     if (remaining) {
         ng_bios_hle_work(m, 188, 15);
+    } else if (s->wram[0xfcd9] == 8) {
+        /* The final hold exits directly to SYSTEM_RETURN via the dispatch JSR. */
+        a[0] = 0xc18208;
+        a[7] -= 4;
+        wram_wr32(s, a[7] & 0xffff, 0xc17ec6);
+        ng_bios_hle_set_regs(m, d, a);
+        ng_bios_hle_work(m, 240, 20);
+        ng_set_pc(m, 0xc112d2);
+        return;
     } else if (++s->wram[0xfcd9] == 7) {
         /* Reset both the palette index and the timer for the next ramp. */
         wram_wr32(s, 0xfcda, 0);
@@ -2768,6 +2783,7 @@ static void logo_hold(NgMachine *m)
     } else {
         ng_bios_hle_work(m, 202, 16);
     }
+    ng_set_pc(m, 0xc17e4c);
 }
 
 /* Apply the queued grayscale ramp one VBlank after each vertical zoom step. */
@@ -2812,6 +2828,24 @@ static uint16_t logo_rgb(unsigned r, unsigned g, unsigned b)
            ((r >> 1) << 8) | ((g >> 1) << 4) | (b >> 1);
 }
 
+static void logo_highlight_palette(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    unsigned n = s->wram[0xfcdb];
+    unsigned flash = n < 8 || n > 12 ? 0 : n <= 10 ? n - 7 : 13 - n;
+    unsigned blue = n <= 5 ? 2 + 3*n : n <= 7 ? 5*n - 8 :
+                    n <= 13 ? 31 : n == 16 ? 29 : 30;
+    unsigned green = n < 8 ? 0 : n == 8 ? 5 : n == 9 ? 8 : n == 10 ? 18 :
+                     n == 11 ? 30 : n == 16 ? 13 : 44 - 2*n;
+    ng_bios_hle_palette_write(m, 0xf1, logo_rgb(flash == 3 ? 26 : flash == 2 ? 29 : 30, 30, flash ? 31 : 30));
+    ng_bios_hle_palette_write(m, 0xf2, logo_rgb(26 - flash, 26, 26 + flash));
+    ng_bios_hle_palette_write(m, 0xf3, flash == 3 ? logo_rgb(17, 20, 23) : logo_rgb(20, 20, 20));
+    ng_bios_hle_palette_write(m, 0xf4, flash == 3 ? logo_rgb(8, 11, 14) : logo_rgb(11, 11, 11));
+    ng_bios_hle_palette_write(m, 0xf5, logo_rgb(0, green, blue));
+    ng_bios_hle_palette_write(m, 0xfff, 0);
+    s->wram[0xfce7] = 0;
+}
+
 /* Sweep a blue highlight across the grayscale logo, keeping the backdrop black. */
 static void logo_highlight(NgMachine *m)
 {
@@ -2822,19 +2856,7 @@ static void logo_highlight(NgMachine *m)
     unsigned cycles = 208, instructions = 18;
     unsigned result = tick & 1;
     if (s->wram[0xfce7]) {
-        unsigned n = s->wram[0xfcdb];
-        unsigned flash = n < 8 || n > 12 ? 0 : n <= 10 ? n - 7 : 13 - n;
-        unsigned blue = n <= 5 ? 2 + 3*n : n <= 7 ? 5*n - 8 :
-                        n <= 13 ? 31 : n == 16 ? 29 : 30;
-        unsigned green = n < 8 ? 0 : n == 8 ? 5 : n == 9 ? 8 : n == 10 ? 18 :
-                         n == 11 ? 30 : n == 16 ? 13 : 44 - 2*n;
-        ng_bios_hle_palette_write(m, 0xf1, logo_rgb(flash == 3 ? 26 : flash == 2 ? 29 : 30, 30, flash ? 31 : 30));
-        ng_bios_hle_palette_write(m, 0xf2, logo_rgb(26 - flash, 26, 26 + flash));
-        ng_bios_hle_palette_write(m, 0xf3, flash == 3 ? logo_rgb(17, 20, 23) : logo_rgb(20, 20, 20));
-        ng_bios_hle_palette_write(m, 0xf4, flash == 3 ? logo_rgb(8, 11, 14) : logo_rgb(11, 11, 11));
-        ng_bios_hle_palette_write(m, 0xf5, logo_rgb(0, green, blue));
-        ng_bios_hle_palette_write(m, 0xfff, 0);
-        s->wram[0xfce7] = 0;
+        logo_highlight_palette(m);
         cycles += 184;
         instructions += 15;
     }
@@ -3000,9 +3022,8 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
                     ng_set_pc(m, 0xc17e4c);
                     return 1;
                 }
-                if (!s->wram[0xfcd8] && (s->wram[0xfcd9] == 2 || s->wram[0xfcd9] == 6)) {
+                if (!s->wram[0xfcd8] && (s->wram[0xfcd9] == 2 || s->wram[0xfcd9] == 6 || s->wram[0xfcd9] == 8)) {
                     logo_hold(m);
-                    ng_set_pc(m, 0xc17e4c);
                     return 1;
                 }
                 h->menu_active = 1;
