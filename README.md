@@ -10,68 +10,13 @@ what its code is; m0boy compiles that coverage to C and links it with a compact 
 original hardware; what was never proven or seen runs in a small interpreter, so the game still starts. The
 coverage is the contract: m0boy looks for no code by itself.
 
-## Level by platform
+## Recompilation: level and cost per platform
 
 <!-- levels:begin (tools/readme_levels.py in deepeel) -->
 
 These percentages are a **maturity grid**, not the share of a game's code that is found or compiled: that total is unknown and differs from game to game. Each criterion weighs the same. ● done, with a test or a documented replay · ◐ partial · ○ missing · — does not apply (left out).
 
-| Source platform | Coverage | Recompilation |
-|---|---:|---:|
-| Game Boy | 90 % | 100 % |
-| Game Boy Color | 100 % | 70 % |
-| NES | 90 % | 100 % |
-| SNES | 70 % | 80 % |
-| SG-1000 | 60 % | 100 % |
-| Master System | 80 % | 100 % |
-| Game Gear | 80 % | 100 % |
-| MSX1 | 60 % | 100 % |
-| PC Engine | 70 % | 100 % |
-| PC Engine CD | 60 % | 60 % |
-| Mega Drive | 90 % | 100 % |
-| Neo Geo MVS | 100 % | 80 % |
-| Neo Geo Pocket | 80 % | 80 % |
-| WonderSwan | 90 % | 80 % |
-| Vectrex | 67 % | 60 % |
-| Saturn | 80 % | 70 % |
-| Game Boy Advance | 80 % | 60 % |
-| GP32 | 50 % | 50 % |
-| DOS | 67 % | 40 % |
-| META firmware (Cortex-M0+) | 67 % | 60 % |
-| Pokitto firmware (Cortex-M0+) | 67 % | 40 % |
-| PICO-8 (Lua) | — | 62 % |
-| **All platforms** | **76 %** | **77 %** |
-
-### Coverage
-
-| Source platform | Explored | Map reused with no miss | Native scout | TAS films | Film in sync | % |
-|---|:---:|:---:|:---:|:---:|:---:|---:|
-| Game Boy | ● | ● | ● | ● | ◐ | 90 % |
-| Game Boy Color | ● | ● | ● | ● | ● | 100 % |
-| NES | ● | ● | ● | ● | ◐ | 90 % |
-| SNES | ● | ● | ○ | ● | ◐ | 70 % |
-| SG-1000 | ● | ● | ○ | ● | ○ | 60 % |
-| Master System | ● | ● | ● | ● | ○ | 80 % |
-| Game Gear | ● | ● | ● | ● | ○ | 80 % |
-| MSX1 | ● | ● | ○ | ● | ○ | 60 % |
-| PC Engine | ● | ● | ○ | ● | ◐ | 70 % |
-| PC Engine CD | ● | ● | ○ | ● | ○ | 60 % |
-| Mega Drive | ● | ● | ● | ● | ◐ | 90 % |
-| Neo Geo MVS | ● | ● | ● | ● | ● | 100 % |
-| Neo Geo Pocket | ● | ● | ● | ● | ○ | 80 % |
-| WonderSwan | ● | ● | ● | ● | ◐ | 90 % |
-| Vectrex | ● | ● | ○ | — | — | 67 % |
-| Saturn | ● | ○ | ● | ● | ● | 80 % |
-| Game Boy Advance | ● | ○ | ● | ● | ● | 80 % |
-| GP32 | ● | ◐ | ○ | — | — | 50 % |
-| DOS | ● | ● | ○ | — | — | 67 % |
-| META firmware (Cortex-M0+) | ● | ● | ○ | — | — | 67 % |
-| Pokitto firmware (Cortex-M0+) | ● | ● | ○ | — | — | 67 % |
-| PICO-8 (Lua) | — | — | — | — | — | — |
-
-### Recompilation
-
-| Source platform | Checked native code | Port mode | Watched cost | Vulkan | Handheld | % |
+| Source platform | Checked native code | Port mode | Watched cost | Vulkan | Handheld project | Recompilation |
 |---|:---:|:---:|:---:|:---:|:---:|---:|
 | Game Boy | ● | ● | ● | ● | ● | 100 % |
 | Game Boy Color | ● | ◐ | ● | ● | ○ | 70 % |
@@ -83,26 +28,57 @@ These percentages are a **maturity grid**, not the share of a game's code that i
 | MSX1 | ● | ● | ● | ● | ● | 100 % |
 | PC Engine | ● | ● | ● | ● | ● | 100 % |
 | PC Engine CD | ● | ○ | ● | ● | ○ | 60 % |
-| Mega Drive | ● | ● | ● | ● | ● | 100 % |
-| Neo Geo MVS | ● | ● | ● | ● | ○ | 80 % |
+| Mega Drive (68000) | ● | ● | ● | ● | ● | 100 % |
+| Neo Geo MVS (68000) | ● | ● | ● | ● | ○ | 80 % |
 | Neo Geo Pocket | ● | ● | ● | ● | ○ | 80 % |
 | WonderSwan | ● | ● | ● | ● | ○ | 80 % |
 | Vectrex | ● | ○ | ● | ○ | ● | 60 % |
-| Saturn | ● | ● | ◐ | ● | ○ | 70 % |
-| Game Boy Advance | ● | ◐ | ◐ | ● | ○ | 60 % |
-| GP32 | ● | ◐ | ◐ | ○ | ◐ | 50 % |
+| Saturn (SH-2) | ● | ● | ◐ | ● | ○ | 70 % |
+| Game Boy Advance | ● | ◐ | ○ | ● | ○ | 50 % |
+| GP32 | ● | ◐ | ○ | ○ | ◐ | 40 % |
 | DOS | ● | ○ | ● | ○ | ○ | 40 % |
 | META firmware (Cortex-M0+) | ● | ○ | ● | ○ | ● | 60 % |
 | Pokitto firmware (Cortex-M0+) | ● | ○ | ● | ○ | ○ | 40 % |
 | PICO-8 (Lua) | ◐ | — | ● | ○ | ● | 62 % |
+| **All platforms** | | | | | | **76 %** |
 
-**Coverage** (deepeel): the machine runs and is explored by forks; the recompiler reads the exported map and no instruction is left to
-interpret on the test fixtures; campaigns recompile the game and let it explore; TAS films of the platform
-open; a reference film replays in sync (● to the end, ◐ over part of it).
+**Checked native code**: compared with the interpreter or a reference machine. **Port mode**: the game as a C program
+rather than an emulated machine (◐: partial). **Watched cost**: a CTest (`bench_*`) fails when the cost rises.
+**Handheld project**: the recompiler writes a project for a handheld; that does not say that every game fits, or that
+it was tried on the console.
 
-**Recompilation** (m0boy): native code compared with the interpreter or a reference machine; a tested port
-mode (the game as a C program rather than an emulated machine); host instructions per guest instruction
-watched by CTest; a Vulkan renderer; a handheld target besides the PC.
+### Host instructions per source instruction
+
+x86-64 instructions executed for one instruction of the original processor, measured on 29 December 2026 on small
+generated loops, not on games (Saturn: 28 December, no CTest). Lower is better. The harnesses do not all include the
+same share of the machine: compare the two columns of a row rather than two rows. — not measured.
+
+| Source platform | Native | Interpreted | Gain |
+|---|---:|---:|---:|
+| Game Boy | 12.9 | 86.8 | × 6.7 |
+| Game Boy Color | 53.2 | 158 | × 3.0 |
+| NES | 8.6 | 64.2 | × 7.5 |
+| SNES | 59.4 | 832 | × 14.0 |
+| SG-1000 | 13.5 | 79.6 | × 5.9 |
+| Master System | 16.2 | 86.5 | × 5.3 |
+| Game Gear | 16.2 | 87.4 | × 5.4 |
+| MSX1 | 17.6 | 81.5 | × 4.6 |
+| PC Engine | 21.2 | 55.5 | × 2.6 |
+| PC Engine CD | 14.5 | 58.8 | × 4.0 |
+| Mega Drive (68000) | 29.5 | 275 | × 9.3 |
+| Neo Geo MVS (68000) | 21.5 | 493 | × 23.0 |
+| Neo Geo Pocket | 26.2 | 294 | × 11.2 |
+| WonderSwan | 47.3 | 283 | × 6.0 |
+| Vectrex | 18.2 | 143 | × 7.9 |
+| Saturn (SH-2) | 104 | 352 | × 3.4 |
+| Game Boy Advance | — | — | — |
+| GP32 | — | — | — |
+| DOS | 19.3 | 337 | × 17.5 |
+| META firmware (Cortex-M0+) | 12.4 | 219 | × 17.6 |
+| Pokitto firmware (Cortex-M0+) | 19.4 | 252 | × 13.0 |
+| PICO-8 (Lua) | 30.9 | — | — |
+
+How much of a game can be found: [coverage levels in deepeel](https://github.com/r043v/deepeel#readme).
 
 <!-- levels:end -->
 
