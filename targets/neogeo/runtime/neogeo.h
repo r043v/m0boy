@@ -131,6 +131,7 @@ void ng_bios_hle_set_a5(NgMachine *m, uint32_t a5);
  * machine on a given frame/cycle timeline (board and CPU counters together). */
 uint16_t ng_bios_hle_sr(const NgMachine *m);
 void ng_bios_hle_set_sr(NgMachine *m, uint16_t sr);
+int ng_bios_hle_euro_sound(NgMachine *m);
 void ng_bios_hle_set_timeline(NgMachine *m, uint64_t frame, uint64_t cycle);
 /* RTC epoch in seconds since 1970 (uPD4990A calendar). */
 void ng_set_rtc_epoch(NgMachine *m, uint32_t seconds);

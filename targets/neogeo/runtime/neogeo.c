@@ -877,6 +877,31 @@ static void sound_step(NgMachine *m)
     s->zcycle += cycles;
 }
 
+/* SP-S2 cold boot, in 68000 cycles. Run the actual sound program across
+ * the board/cart mapping transitions up to the cartridge handoff. */
+int ng_bios_hle_euro_sound(NgMachine *m)
+{
+    NgState *s = &m->state;
+    static const unsigned at[] = {2720, 56036654, 56067138, 56072520, 56687054, 56688166};
+    s->zcycle = 0;
+    s->ym_at[0] = s->ym_at[1] = 0;
+    s->nmi_enable = 0;
+    for (unsigned i = 0; i <= 6; ++i) {
+        uint64_t end = i == 6 ? s->cycle : at[i];
+        while (s->zcycle * 3 < end) {
+            sound_step(m);
+            if (m->sound.fault) return 0;
+        }
+        switch (i) {
+        case 0: case 3: s->sys &= ~0x20; break;
+        case 2: case 4: s->sys |= 0x20; break;
+        case 1: sound_latch(m, 1); break;
+        case 5: sound_latch(m, 3); break;
+        }
+    }
+    return 1;
+}
+
 void ng_reset(NgMachine *m)
 {
     NgState *s = &m->state;

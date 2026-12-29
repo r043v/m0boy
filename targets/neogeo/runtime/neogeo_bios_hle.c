@@ -5545,6 +5545,7 @@ static int boot_from_cart(NgMachine *m)
     unsigned entry = euro ? 188466 : 188332;
     ng_bios_hle_set_timeline(m, 280, 279ull * NG_FRAME_CYCLES + entry);
     cart_handoff(m, &roms, 1);
+    if (euro && roms.sm1.size && !ng_bios_hle_euro_sound(m)) return 0;
 
     /* battery-backed RAM: virgin battery initialised the way the BIOS does it */
     uint32_t title;
