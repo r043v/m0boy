@@ -80,6 +80,7 @@ void nes_ppu_set_rows(nes_ppu_t *ppu, unsigned rows) {
 
 void nes_ppu_reset(nes_ppu_t *ppu) {
     ppu->ctrl = ppu->mask = 0; ppu->status = getenv("DP_NES_PWR_VBL") ? 0x80 : 0;   /* recorder power-on state (profiles/compat) */
+    ppu->oam_addr = 0;
     ppu->v = ppu->t = 0;
     ppu->x = ppu->w = 0;
     ppu->buffer = 0;

@@ -16,6 +16,7 @@ typedef struct {
     uint16_t pc;
     uint8_t nmi_edge;   /* the host sets it; the core takes the NMI once */
     uint8_t irq_line;   /* level: sampled before each instruction */
+    uint8_t irq_poll;   /* one-instruction I override: 0 normal, 1 allow, 2 deny */
     uint32_t stall_pending; /* OAM DMA: master cycles the core must burn */
     uint32_t cycles;    /* master cycles consumed since reset */
     /* the bus's fast paths: RAM at $0000-$1FFF and the cartridge at

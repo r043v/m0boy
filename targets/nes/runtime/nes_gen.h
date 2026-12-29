@@ -71,7 +71,8 @@ static inline __attribute__((always_inline)) void nes_gen_wr(uint16_t at, uint8_
 
 /* after a host call (m0boy/call.h): the registers again, and what the dispatcher takes before any code */
 #define NES_RELOAD() do { a = NES_C.a; x = NES_C.x; y = NES_C.y; s = NES_C.s; NES_SETP(NES_C.p); } while (0)
-#define NES_PENDING(p_) (NES_C.stall_pending || NES_C.nmi_edge || (NES_C.irq_line && !((p_) & NES_P_I)))
+#define NES_PENDING(p_) (NES_C.stall_pending || NES_C.nmi_edge || \
+    (NES_C.irq_line && (NES_C.irq_poll == 1 || (NES_C.irq_poll != 2 && !((p_) & NES_P_I)))))
 
 #define NES_PUSH(v_) do { ram_[0x100u | s] = (v_); s--; } while (0)
 #define NES_POP() (s++, ram_[0x100u | s])

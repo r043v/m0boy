@@ -7,6 +7,7 @@
 #include <string.h>
 #include "nes.h"
 #include "nes_native.h" /* the bus */
+#include "nes_trace.h"
 
 static int failures;
 #define CHECK(what, got, want) check(what, (unsigned long)(got), (unsigned long)(want), __LINE__)
@@ -17,6 +18,59 @@ static void check(const char *what, unsigned long got, unsigned long want, int l
 }
 
 static uint8_t prg[32768];
+static uint8_t prg64[65536];
+
+/* trace hooks used by the hardware cases below */
+static unsigned rec_rd_n, rec_wr_n;
+static unsigned rec_rd_a[64], rec_rd_v[64], rec_wr_a[64], rec_wr_v[64];
+static int hook_irq_pc = -1, hook_hijack_nmi;
+static void tr_step(void *u, unsigned pc, unsigned op) {
+    (void)u; (void)op;
+    if (hook_irq_pc >= 0 && pc == (unsigned)hook_irq_pc) {
+        machine.cpu.irq_line = 1;
+        hook_irq_pc = -1;
+    }
+}
+static void tr_rd(void *u, unsigned a, unsigned v) {
+    (void)u;
+    if (rec_rd_n < 64) { rec_rd_a[rec_rd_n] = a; rec_rd_v[rec_rd_n] = v; rec_rd_n++; }
+}
+static void tr_wr(void *u, unsigned a, unsigned v) {
+    (void)u;
+    if (rec_wr_n < 64) { rec_wr_a[rec_wr_n] = a; rec_wr_v[rec_wr_n] = v; rec_wr_n++; }
+}
+static void tr_interrupt(void *u, unsigned vector) {
+    (void)u; (void)vector;
+    if (hook_hijack_nmi) { machine.cpu.nmi_edge = 1; hook_hijack_nmi = 0; }
+}
+static void trace_reset(void) {
+    memset(&nes_trace, 0, sizeof nes_trace);
+    nes_trace.step = tr_step;
+    nes_trace.rd = tr_rd;
+    nes_trace.wr = tr_wr;
+    nes_trace.interrupt = tr_interrupt;
+    rec_rd_n = rec_wr_n = 0;
+    hook_irq_pc = -1;
+    hook_hijack_nmi = 0;
+}
+static void put_code(uint16_t addr, const uint8_t *bytes, unsigned n) {
+    if (addr >= 0x8000u) memcpy(prg + (addr - 0x8000u), bytes, n);
+}
+static void set_vec(uint16_t at, uint16_t target) {
+    const unsigned off = at - 0x8000u;
+    prg[off] = (uint8_t)target;
+    prg[off + 1] = (uint8_t)(target >> 8);
+}
+static int seen_write(unsigned addr, unsigned value) {
+    for (unsigned i = 0; i < rec_wr_n; i++)
+        if (rec_wr_a[i] == addr && rec_wr_v[i] == value) return 1;
+    return 0;
+}
+static int seen_read(unsigned addr, unsigned value) {
+    for (unsigned i = 0; i < rec_rd_n; i++)
+        if (rec_rd_a[i] == addr && rec_rd_v[i] == value) return 1;
+    return 0;
+}
 
 /* a fresh machine with CHR-RAM, `code` at $8000 (reset and IRQ/BRK vectors) */
 static void boot(const uint8_t *code, unsigned n) {
@@ -396,6 +450,238 @@ static void test_mixer(void) {
     CHECK("the triangle adds on top", peak(1, 1) > peak(1, 0), 1);
 }
 
+/* --- interrupt polling, indexed dummy reads and RMW writes ------------ */
+static void boot_irq_handler(void) {
+    const uint8_t inc[] = { 0xE6, 0x10, 0x40 }; /* INC $10; RTI */
+    put_code(0x9000, inc, sizeof inc);
+}
+static void test_irq_i_timing(void) {
+    const uint8_t cli_code[] = { 0x58, 0xEA, 0xEA };
+    boot(cli_code, sizeof cli_code);
+    boot_irq_handler();
+    trace_reset();
+    machine.cpu.p = NES_P_I | NES_P_U;
+    machine.cpu.pc = 0x8000;
+    machine.cpu.irq_line = 1;
+    step();
+    CHECK("CLI executes", machine.cpu.pc, 0x8001);
+    CHECK("CLI does not take IRQ immediately", machine.ram[0x10], 0);
+    step();
+    CHECK("CLI runs one instruction before IRQ", machine.cpu.pc, 0x8002);
+    CHECK("CLI IRQ still pending", machine.ram[0x10], 0);
+    step();
+    CHECK("CLI takes IRQ after next instruction", machine.cpu.pc, 0x9000);
+    step();
+    CHECK("CLI IRQ handler runs", machine.ram[0x10], 1);
+    CHECK("CLI IRQ handler entered", machine.cpu.pc, 0x9002);
+
+    const uint8_t sei_code[] = { 0x78, 0xEA, 0xEA };
+    boot(sei_code, sizeof sei_code);
+    boot_irq_handler();
+    trace_reset();
+    machine.cpu.p = NES_P_U;
+    machine.cpu.pc = 0x8000;
+    machine.cpu.irq_line = 0;
+    hook_irq_pc = 0x8000; /* IRQ line arrives during SEI */
+    step();
+    CHECK("SEI executes", machine.cpu.pc, 0x8001);
+    CHECK("SEI sets I", (machine.cpu.p & NES_P_I) != 0, 1);
+    step();
+    CHECK("SEI takes IRQ with old I clear", machine.cpu.pc, 0x9000);
+    step();
+    CHECK("SEI IRQ handler runs", machine.ram[0x10], 1);
+
+    const uint8_t plp_code[] = { 0x28, 0xEA, 0xEA };
+    boot(plp_code, sizeof plp_code);
+    boot_irq_handler();
+    trace_reset();
+    machine.cpu.p = NES_P_I | NES_P_U;
+    machine.cpu.s = 0xFC;
+    machine.ram[0x1FD] = NES_P_U; /* PLP clears I */
+    machine.cpu.pc = 0x8000;
+    machine.cpu.irq_line = 1;
+    step();
+    CHECK("PLP executes", machine.cpu.pc, 0x8001);
+    step();
+    CHECK("PLP runs one instruction before IRQ", machine.cpu.pc, 0x8002);
+    step();
+    CHECK("PLP takes IRQ after next instruction", machine.cpu.pc, 0x9000);
+
+    boot(plp_code, sizeof plp_code);
+    boot_irq_handler();
+    trace_reset();
+    machine.cpu.p = NES_P_U;
+    machine.cpu.s = 0xFC;
+    machine.ram[0x1FD] = NES_P_I | NES_P_U; /* PLP sets I */
+    machine.cpu.pc = 0x8000;
+    machine.cpu.irq_line = 0;
+    hook_irq_pc = 0x8000; /* line arrives during PLP while old I is clear */
+    step();
+    CHECK("PLP sets I", (machine.cpu.p & NES_P_I) != 0, 1);
+    step();
+    CHECK("PLP takes IRQ with old I clear", machine.cpu.pc, 0x9000);
+}
+
+static void test_interrupt_hijack(void) {
+    const uint8_t brk_code[] = { 0x00, 0xFF };
+    boot(brk_code, sizeof brk_code);
+    set_vec(0xFFFA, 0x9100);
+    set_vec(0xFFFE, 0x9000);
+    put_code(0x9100, (const uint8_t[]){ 0x40 }, 1);
+    trace_reset();
+    machine.cpu.p = NES_P_U;
+    machine.cpu.s = 0xFD;
+    machine.cpu.pc = 0x8000;
+    hook_hijack_nmi = 1;
+    step();
+    CHECK("NMI hijacks BRK vector", machine.cpu.pc, 0x9100);
+    CHECK("BRK hijack keeps B set", machine.ram[0x1FB] & 0x30, 0x30);
+    CHECK("BRK hijack consumes NMI", machine.cpu.nmi_edge, 0);
+    CHECK("BRK hijack sets I", (machine.cpu.p & NES_P_I) != 0, 1);
+
+    const uint8_t nop_code[] = { 0xEA };
+    boot(nop_code, sizeof nop_code);
+    set_vec(0xFFFA, 0x9100);
+    set_vec(0xFFFE, 0x9000);
+    put_code(0x9100, (const uint8_t[]){ 0x40 }, 1);
+    trace_reset();
+    machine.cpu.p = NES_P_U;
+    machine.cpu.s = 0xFD;
+    machine.cpu.pc = 0x8000;
+    machine.cpu.irq_line = 1;
+    hook_hijack_nmi = 1;
+    step();
+    CHECK("NMI hijacks IRQ vector", machine.cpu.pc, 0x9100);
+    CHECK("IRQ hijack keeps B clear", machine.ram[0x1FB] & 0x10, 0);
+    CHECK("IRQ hijack consumes NMI", machine.cpu.nmi_edge, 0);
+}
+
+static void test_dummy_indexed_reads(void) {
+    /* LDA $3FFE,X with X=4: dummy read at $3F02 ($2002 mirror) then $4002 */
+    const uint8_t absx[] = { 0xBD, 0xFE, 0x3F };
+    boot(absx, sizeof absx);
+    trace_reset();
+    machine.ppu.status = 0x80;
+    machine.ppu.w = 1;
+    machine.ppu.open_bus = 0;
+    machine.cpu.x = 4;
+    machine.cpu.pc = 0x8000;
+    step();
+    CHECK("dummy read clears $2002 vblank", machine.ppu.status & 0x80, 0);
+    CHECK("dummy read resets $2002 latch", machine.ppu.w, 0);
+
+    boot(absx, sizeof absx);
+    trace_reset();
+    memset(machine.ppu.nametable, 0, 2048);
+    machine.ppu.nametable[0] = 0x77;
+    machine.ppu.v = 0x2000;
+    machine.ppu.ctrl = 0;
+    machine.ppu.buffer = 0;
+    machine.cpu.x = 9; /* dummy $3F07 -> $2007 mirror, actual $4007 */
+    machine.cpu.pc = 0x8000;
+    step();
+    CHECK("dummy read increments $2007 v", machine.ppu.v, 0x2001);
+    CHECK("dummy read fills $2007 buffer", machine.ppu.buffer, 0x77);
+    CHECK("actual indexed read result", machine.cpu.a, 0);
+
+    /* STA $3FFE,X with X=4: indexed stores always dummy-read the partial address */
+    const uint8_t stax[] = { 0x9D, 0xFE, 0x3F };
+    boot(stax, sizeof stax);
+    trace_reset();
+    machine.ppu.status = 0x80;
+    machine.ppu.w = 1;
+    machine.cpu.x = 4;
+    machine.cpu.a = 0;
+    machine.cpu.pc = 0x8000;
+    step();
+    CHECK("store dummy read clears $2002 vblank", machine.ppu.status & 0x80, 0);
+    CHECK("store dummy read resets $2002 latch", machine.ppu.w, 0);
+
+    /* LDA ($F0),Y: pointer $40F4 + Y=$21 -> dummy $4015, actual $4115 */
+    const uint8_t izy[] = { 0xB1, 0xF0 };
+    boot(izy, sizeof izy);
+    trace_reset();
+    machine.ram[0xF0] = 0xF4;
+    machine.ram[0xF1] = 0x40;
+    machine.cpu.y = 0x21;
+    machine.cpu.pc = 0x8000;
+    machine.apu.length[0] = 1;
+    step();
+    CHECK("dummy read reaches $4015", seen_read(0x4015, 1), 1);
+    CHECK("dummy $4015 result is discarded", machine.cpu.a, 0);
+}
+
+static void test_rmw_double_write(void) {
+    /* INC $2004: OAMDATA read, write old, write new -> OAMADDR advances twice */
+    const uint8_t code[] = { 0xEE, 0x04, 0x20 };
+    boot(code, sizeof code);
+    trace_reset();
+    machine.ppu.oam_addr = 0;
+    machine.oam[0] = 0x10;
+    machine.oam[1] = 0x00;
+    machine.cpu.pc = 0x8000;
+    step();
+    CHECK("RMW register old write", machine.oam[0], 0x10);
+    CHECK("RMW register new write", machine.oam[1], 0x11);
+    CHECK("RMW register two OAM writes", machine.ppu.oam_addr, 2);
+    CHECK("RMW trace old value write", seen_write(0x2004, 0x10), 1);
+    CHECK("RMW trace new value write", seen_write(0x2004, 0x11), 1);
+
+    /* INC $8000 on a UxROM board: old then new both reach the mapper */
+    memset(prg64, 0xEA, sizeof prg64);
+    prg64[0x0000] = 0x02; /* bank 0 byte at $8000 */
+    prg64[0xC000] = 0xEE; prg64[0xC001] = 0x00; prg64[0xC002] = 0x80;
+    nes_init(prg64, sizeof prg64, 0, 0, 0);
+    trace_reset();
+    machine.cpu.p = NES_P_U;
+    machine.cpu.pc = 0xC000;
+    step();
+    CHECK("RMW mapper final bank is new value", machine.cpu.bank, 3);
+    CHECK("RMW mapper bank base is new value", machine.cpu.bank_base, 0xC000);
+    {
+        int old_seen = 0, new_seen = 0;
+        for (unsigned i = 0; i < rec_wr_n; i++) {
+            if (rec_wr_a[i] != 0x8000) continue;
+            if (rec_wr_v[i] == 0x02) old_seen = 1;
+            if (rec_wr_v[i] == 0x03) new_seen = 1;
+        }
+        CHECK("RMW mapper old bank write", old_seen, 1);
+        CHECK("RMW mapper new bank write", new_seen, 1);
+    }
+}
+
+static unsigned oam_dma_stall_cycles(int with_dmc) {
+    const uint8_t code[] = {
+        0xA9, 0x02, 0x8D, 0x14, 0x40, 0xEA /* LDA #2; STA $4014; NOP */
+    };
+    boot(code, sizeof code);
+    trace_reset();
+    for (unsigned i = 0; i < 256; i++) machine.ram[0x200 + i] = (uint8_t)(i ^ 0x5A);
+    if (with_dmc) {
+        /* fastest DMC rate (15), sample at $C000, 255 pages of bytes (~4081),
+         * no loop/IRQ: at least one DMC get lands inside the 513-cycle OAM
+         * DMA and each get costs 2 extra cycles (NESdev DMA page). */
+        nes_bus_write(0x4010, 0x0F);
+        nes_bus_write(0x4012, 0x00);
+        nes_bus_write(0x4013, 0xFF);
+        nes_bus_write(0x4015, 0x10);
+    }
+    machine.cpu.pc = 0x8000;
+    step();                         /* LDA #2 */
+    step();                         /* STA $4014 starts the DMA */
+    const unsigned stall = step();  /* the next step pays the DMA stall */
+    CHECK("OAM DMA copied page 2", machine.oam[0] == (uint8_t)(0x00 ^ 0x5A), 1);
+    return stall;
+}
+static void test_dmc_oam_cycle_steal(void) {
+    const unsigned plain = oam_dma_stall_cycles(0);
+    const unsigned with_dmc = oam_dma_stall_cycles(1);
+    CHECK("OAM DMA base stall is 513/514", plain == 513 || plain == 514, 1);
+    CHECK("DMC steals cycles during OAM DMA", with_dmc > plain, 1);
+    CHECK("DMC steal is whole 2-cycle gets", (with_dmc - plain) % 2, 0);
+    CHECK("DMC steal at least one get", with_dmc - plain >= 2, 1);
+}
+
 int main(void) {
     test_brk();
     test_unofficial();
@@ -409,6 +695,11 @@ int main(void) {
     test_sweep();
     test_triangle();
     test_mixer();
+    test_irq_i_timing();
+    test_interrupt_hijack();
+    test_dummy_indexed_reads();
+    test_rmw_double_write();
+    test_dmc_oam_cycle_steal();
     printf("nes_fidelity: %d failure(s)\n", failures);
     return failures != 0;
 }

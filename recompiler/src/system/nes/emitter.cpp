@@ -331,12 +331,18 @@ std::string NesPlatform::read(const Ins& in, std::string& pre, std::string& cros
             if (w >= 0xC000u) /* the whole operand stays in the fixed window */
                 return "nes_prg[NES_C.fixed_base + " + hex(w & 0x3FFFu) + "u + " + r + "]";
         }
+        if (in.info.cross && (w & 0xFFu))
+            pre += "if (" + cross + ") (void)nes_gen_rd((uint16_t)(" + hex(w & 0xFF00u) +
+                   "u | ((" + hex(w) + "u + " + r + ") & 0xFFu))); ";
         return "nes_gen_rd((uint16_t)(" + hex(w) + " + " + r + "))";
     }
     case Mode::izx: case Mode::izy: {
         bool ram, dma;
         const std::string at = address(in, pre, ram, dma);
-        if (in.info.mode == Mode::izy && in.info.cross) cross = "(((p_ & 0xFFu) + y) >> 8)";
+        if (in.info.mode == Mode::izy && in.info.cross) {
+            cross = "(((p_ & 0xFFu) + y) >> 8)";
+            pre += "if (" + cross + ") (void)nes_gen_rd((uint16_t)((p_ & 0xFF00u) | ((p_ + y) & 0xFFu))); ";
+        }
         return "nes_gen_rd(" + at + ")";
     }
     default: return "0";
@@ -358,6 +364,16 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
             if (m == Mode::zp || m == Mode::zpx || m == Mode::zpy) return "ram_[" + at + "] = " + value + ";";
             if (m == Mode::abs) return "ram_[" + hex(w & 0x7FFu, 3) + "] = " + value + ";";
             return "ram_[" + at + " & 0x7FFu] = " + value + ";";
+        }
+        if ((m == Mode::absx || m == Mode::absy) && (w < 0x8000u)) {
+            const std::string r = m == Mode::absx ? "x" : "y";
+            const std::string dummy = "(void)nes_gen_rd((uint16_t)(" + hex(w & 0xFF00u) +
+                "u | ((" + hex(w) + "u + " + r + ") & 0xFFu))); ";
+            return dummy + "nes_gen_wr(" + at + ", " + value + ");";
+        }
+        if (m == Mode::izy) {
+            const std::string dummy = "(void)nes_gen_rd((uint16_t)((p_ & 0xFF00u) | ((p_ + y) & 0xFFu))); ";
+            return dummy + "nes_gen_wr(" + at + ", " + value + ");";
         }
         if (m == Mode::abs && w >= 0x8000u) {
             if (banked()) {
@@ -408,7 +424,7 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
             rmw_wr = "ram_[" + at + idx + "] = r_;";
         } else {
             rmw_rd = "nes_gen_rd(" + at + ")";
-            rmw_wr = "nes_gen_wr(" + at + ", r_);";
+            rmw_wr = "nes_gen_wr(" + at + ", m__); nes_gen_wr(" + at + ", r_);";
         }
         /* $4014 may hide behind an indexed address (precise mode stalls) */
         if (rmw_dma && opt_.precise)
@@ -429,21 +445,25 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
         if (m == Mode::acc) return "{ const uint8_t m__ = a; " + shift_core(kind) + "a = r_; }";
         if (m == Mode::abs) {
             /* a constant address: the ROM folds, $4014 keeps its bus path */
+            const unsigned w = in.o[0] | (in.o[1] << 8);
             const std::string value = read(in, pre, cross);
             cross.clear(); /* the read-modify-writes pay no page penalty: their count holds it */
-            return "{ const uint8_t m__ = " + value + "; " + shift_core(kind) + store("r_") + " }";
+            const std::string wr_old = (w >= 0x2000u && w != 0x4014u) ? store("m__") + " " : "";
+            return "{ const uint8_t m__ = " + value + "; " + shift_core(kind) + wr_old + store("r_") + " }";
         }
         cross.clear();
         return "{ const uint8_t m__ = " + rmw_rd + "; " + shift_core(kind) + rmw_wr + " }";
     };
     auto step = [&](const std::string& f) {
         if (m == Mode::abs) {
+            const unsigned w = in.o[0] | (in.o[1] << 8);
             const std::string value = read(in, pre, cross);
             cross.clear();
-            return "{ const uint8_t r_ = (uint8_t)(" + value + " " + f + "); " +
-                   (nz ? "NES_ZN(r_); " : "") + store("r_") + " }";
+            const std::string wr_old = (w >= 0x2000u && w != 0x4014u) ? store("m__") + " " : "";
+            return "{ const uint8_t m__ = " + value + "; const uint8_t r_ = (uint8_t)(m__ " + f + "); " +
+                   (nz ? "NES_ZN(r_); " : "") + wr_old + store("r_") + " }";
         }
-        return "{ const uint8_t r_ = (uint8_t)(" + rmw_rd + " " + f + "); " +
+        return "{ const uint8_t m__ = " + rmw_rd + "; const uint8_t r_ = (uint8_t)(m__ " + f + "); " +
                (nz ? "NES_ZN(r_); " : "") + rmw_wr + " }";
     };
     const std::string zn_a = nz ? " NES_ZN(a);" : "", zn_x = nz ? " NES_ZN(x);" : "",
@@ -507,16 +527,22 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
     case Op::php: body = "NES_PUSH((uint8_t)(NES_P() | NES_P_B));"; break;
     case Op::pla: body = nz ? "a = NES_POP(); NES_ZN(a);" : "a = NES_POP();"; break;
     case Op::plp:
-        body = "NES_SETP(NES_POP());";
-        after = "if (NES_C.irq_line && !(id & NES_P_I)) { pc_ = " + hex(in.next) + "; goto out; }";
+        body = "{ const uint8_t old_i_ = id & NES_P_I; NES_SETP(NES_POP()); "
+               "NES_C.irq_poll = old_i_ == (id & NES_P_I) ? 0 : (old_i_ ? 2 : 1); }";
+        after = "{ pc_ = " + hex(in.next) + "; goto out; }";
         break;
     case Op::clc: body = "c = 0;"; break;
     case Op::sec: body = "c = 1;"; break;
     case Op::cli:
-        body = "id &= (uint8_t)~NES_P_I;";
-        after = "if (NES_C.irq_line) { pc_ = " + hex(in.next) + "; goto out; }";
+        body = "{ const uint8_t old_i_ = id & NES_P_I; id &= (uint8_t)~NES_P_I; "
+               "NES_C.irq_poll = old_i_ ? 2 : 0; }";
+        after = "{ pc_ = " + hex(in.next) + "; goto out; }";
         break;
-    case Op::sei: body = "id |= NES_P_I;"; break;
+    case Op::sei:
+        body = "{ const uint8_t old_i_ = id & NES_P_I; id |= NES_P_I; "
+               "NES_C.irq_poll = old_i_ ? 0 : 1; }";
+        after = "{ pc_ = " + hex(in.next) + "; goto out; }";
+        break;
     case Op::clv: body = "v = 0;"; break;
     case Op::cld: body = "id &= (uint8_t)~NES_P_D;"; break;
     case Op::sed: body = "id |= NES_P_D;"; break;

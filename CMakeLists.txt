@@ -275,7 +275,7 @@ if(BUILD_TESTS) # ctest entries below
     add_executable(nes_fidelity_test targets/nes/tests/nes_fidelity_test.c targets/nes/runtime/nes.c
         targets/nes/runtime/6502.c targets/nes/runtime/ppu.c targets/nes/runtime/apu.c)
     target_include_directories(nes_fidelity_test PRIVATE targets/nes/runtime targets/common/runtime)
-    target_compile_definitions(nes_fidelity_test PRIVATE NES_PPU_REFERENCE=1)
+    target_compile_definitions(nes_fidelity_test PRIVATE NES_PPU_REFERENCE=1 NES_TRACE=1)
     add_test(NAME nes_fidelity COMMAND nes_fidelity_test)
     add_executable(test_nes_port_io tests/test_nes_port_io.c targets/nes/runtime/nes.c
         targets/nes/runtime/6502.c targets/nes/runtime/ppu.c targets/nes/runtime/apu.c)

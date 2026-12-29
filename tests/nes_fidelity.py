@@ -276,12 +276,67 @@ def validate_ram_code(ram, oam, st):
     assert ram[0x300] == 0xCE, f"RAM copy not modified: {ram[0x300]:02x}"
 
 
+def rom_hardware_io():
+    a, data = fresh_rom()
+    reset_head(a)
+    # $2002 dummy read through an indexed page cross resets the $2006 latch
+    la(a, 0x21)
+    a.raw(OPS["sta"]["abs"], 0x06, 0x20)   # w = 1
+    lx(a, 4)
+    a.raw(OPS["lda"]["absx"], 0xFE, 0x3F)  # dummy $3F02 -> $2002, actual $4002
+    la(a, 0x3F); a.raw(OPS["sta"]["abs"], 0x06, 0x20)
+    la(a, 0x00); a.raw(OPS["sta"]["abs"], 0x06, 0x20)
+    la(a, 0x2A); a.raw(OPS["sta"]["abs"], 0x07, 0x20)
+    la(a, 0x3F); a.raw(OPS["sta"]["abs"], 0x06, 0x20)
+    la(a, 0x00); a.raw(OPS["sta"]["abs"], 0x06, 0x20)
+    a.raw(OPS["lda"]["abs"], 0x07, 0x20)
+    sa(a, 0x0600)
+    # $2007 dummy read through an indexed page cross advances PPUADDR
+    la(a, 0x20); a.raw(OPS["sta"]["abs"], 0x06, 0x20)
+    la(a, 0x00); a.raw(OPS["sta"]["abs"], 0x06, 0x20)
+    lx(a, 9)
+    a.raw(OPS["lda"]["absx"], 0xFE, 0x3F)  # dummy $3F07 -> $2007, actual $4007
+    la(a, 0x5A); a.raw(OPS["sta"]["abs"], 0x07, 0x20)  # writes nt[$2001]
+    la(a, 0x20); a.raw(OPS["sta"]["abs"], 0x06, 0x20)
+    la(a, 0x01); a.raw(OPS["sta"]["abs"], 0x06, 0x20)
+    a.raw(OPS["lda"]["abs"], 0x07, 0x20)   # fills the read buffer
+    a.raw(OPS["lda"]["abs"], 0x07, 0x20)   # returns nt[$2001]
+    sa(a, 0x0601)
+    # INC $2004 writes old then new: OAM[0]=$10, OAM[1]=$11, OAMADDR=2
+    la(a, 0x00); a.raw(OPS["sta"]["abs"], 0x03, 0x20)
+    la(a, 0x10); a.raw(OPS["sta"]["abs"], 0x04, 0x20)
+    la(a, 0x00); a.raw(OPS["sta"]["abs"], 0x03, 0x20)
+    a.raw(OPS["inc"]["abs"], 0x04, 0x20)
+    la(a, 0x01); a.raw(OPS["sta"]["abs"], 0x03, 0x20)
+    a.raw(OPS["lda"]["abs"], 0x04, 0x20)
+    sa(a, 0x0602)
+    la(a, 0x00); a.raw(OPS["sta"]["abs"], 0x03, 0x20)
+    a.raw(OPS["lda"]["abs"], 0x04, 0x20)
+    sa(a, 0x0603)
+    a.label("idle")
+    jmp(a, "idle")
+    a.label("irq")
+    a.raw(IMPLIED["rti"])
+    a.label("nmi")
+    a.raw(IMPLIED["rti"])
+    return rom_from_code(a, data), 1
+
+
+def validate_hardware_io(ram, oam, st):
+    assert ram[0x600] == 0x2A, f"$2002 dummy read did not reset latch: {ram[0x600]:02x}"
+    assert ram[0x601] == 0x5A, f"$2007 dummy read did not advance v: {ram[0x601]:02x}"
+    assert ram[0x602] == 0x11, f"RMW register new write missing: {ram[0x602]:02x}"
+    assert ram[0x603] == 0x10, f"RMW register old write missing: {ram[0x603]:02x}"
+    assert oam[0] == 0x10 and oam[1] == 0x11, "RMW OAM bytes"
+
+
 CASES = {
     "reg2002": (rom_2002, validate_2002),
     "sprite0": (rom_sprite0, validate_sprite0),
     "nmi": (rom_nmi, validate_nmi),
     "dma": (rom_dma, validate_dma),
     "ram_code": (rom_ram_code, validate_ram_code),
+    "hardware_io": (rom_hardware_io, validate_hardware_io),
 }
 
 

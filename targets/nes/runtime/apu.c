@@ -38,6 +38,9 @@ void nes_apu_reset(nes_apu_t *apu) {
         apu->timer[i] = apu->counter[i] = 0;
         apu->length[i] = apu->seq[i] = 0;
     }
+    apu->dmc_flags = apu->dmc_addr = apu->dmc_len = apu->dmc_sample = 0;
+    apu->dmc_enable = apu->dmc_buffered = apu->dmc_bits = 0;
+    apu->dmc_bytes_left = apu->dmc_cur_addr = apu->dmc_timer = 0;
     for (unsigned i = 0; i < 2; i++) {
         apu->duty[i] = apu->envelope[i] = apu->envelope_vol[i] = 0;
         apu->envelope_const[i] = apu->envelope_halt[i] = 0;
@@ -59,10 +62,26 @@ void nes_apu_reset(nes_apu_t *apu) {
 void nes_apu_write(nes_apu_t *apu, unsigned reg, uint8_t value) {
     const unsigned voice = reg >> 2;
     if (voice > 3) {
-        if (reg == 0x15) {
+        if (reg == 0x10) { apu->dmc_flags = value; }
+        else if (reg == 0x11) { apu->dmc_sample = value; }
+        else if (reg == 0x12) { apu->dmc_addr = value; }
+        else if (reg == 0x13) { apu->dmc_len = value; }
+        else if (reg == 0x15) {
+            const uint8_t was = apu->enable;
             apu->enable = value & 0x1F;
             for (unsigned i = 0; i < 4; i++)
                 if (!(value & (1u << i))) apu->length[i] = 0;
+            if (!(value & 0x10)) {
+                apu->dmc_enable = 0;
+                apu->dmc_bytes_left = 0;
+                apu->dmc_buffered = 0;
+            } else if (!(was & 0x10)) {
+                apu->dmc_enable = 1;
+                apu->dmc_bytes_left = (uint16_t)apu->dmc_len * 16u + 1u;
+                apu->dmc_cur_addr = (uint16_t)(0xC000u | ((uint16_t)apu->dmc_addr << 6));
+                apu->dmc_buffered = 0;
+                apu->dmc_bits = 0;
+            }
         }
         return; /* $4017: the IRQ stays masked whatever the game asks */
     }
@@ -114,7 +133,47 @@ uint8_t nes_apu_read(nes_apu_t *apu) {
     uint8_t out = 0;
     for (unsigned i = 0; i < 4; i++)
         if (apu->length[i]) out |= 1u << i;
+    if (apu->dmc_bytes_left) out |= 0x10;
     return out;
+}
+
+/* DMC output-bit periods in CPU cycles (NESdev APU DMC rate table). */
+static const uint16_t dmc_period[16] = {
+    428, 380, 340, 320, 286, 254, 226, 214,
+    190, 160, 142, 128, 108, 80, 54, 32
+};
+unsigned nes_apu_dmc_oam(nes_apu_t *apu, unsigned cycles,
+                         uint8_t (*read_at)(void *, uint16_t), void *ctx) {
+    unsigned extra = 0;
+    if (!apu->dmc_enable) return 0;
+    unsigned left = cycles;
+    while (left) {
+        if (!apu->dmc_buffered) {
+            if (!apu->dmc_bytes_left) { apu->dmc_enable = 0; break; }
+            apu->dmc_sample = read_at(ctx, apu->dmc_cur_addr);
+            apu->dmc_cur_addr = (uint16_t)(0xC000u | ((apu->dmc_cur_addr + 1u) & 0x3FFFu));
+            apu->dmc_bytes_left--;
+            if (!apu->dmc_bytes_left && (apu->dmc_flags & 0x40))
+                apu->dmc_bytes_left = (uint16_t)apu->dmc_len * 16u + 1u;
+            apu->dmc_buffered = 1;
+            apu->dmc_bits = 8;
+            apu->dmc_timer = dmc_period[apu->dmc_flags & 0x0F];
+            /* a DMC get during OAM DMA adds its halt/get and OAM realign */
+            extra += 2;
+            continue;
+        }
+        const uint16_t period = dmc_period[apu->dmc_flags & 0x0F];
+        if (!apu->dmc_timer) apu->dmc_timer = period;
+        if (left < apu->dmc_timer) {
+            apu->dmc_timer = (uint16_t)(apu->dmc_timer - left);
+            left = 0;
+        } else {
+            left -= apu->dmc_timer;
+            apu->dmc_timer = period;
+            if (--apu->dmc_bits == 0) apu->dmc_buffered = 0;
+        }
+    }
+    return extra;
 }
 
 /* the frame sequencer's clocks, voice by voice: 240 Hz envelopes, 120 Hz

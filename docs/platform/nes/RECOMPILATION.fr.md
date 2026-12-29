@@ -123,5 +123,14 @@ comme celui du code actuel.
   court du bruit, `$400F` sans effet sur la période, balayage et mise en sourdine, mixeur linéaire sans
   écrêtage.
 
-Restent absents : DMC, `$4017` et IRQ de trame, synchronisation au dot (NMI immédiat, délai d'IRQ après
-`CLI`/`PLP`), PAL, gris et emphasis à l'image.
+Ajouts 6502-1c (NES), contrôlés par `nes_fidelity_test`, `nes_fidelity_boundaries`, `nes_diff_nrom` et
+`nes_diff_uxrom` : report d'un poll du drapeau I après `CLI`/`SEI`/`PLP` (et immédiat pour `RTI`),
+détournement de `BRK`/`IRQ` par une NMI, lectures factices des modes indexés (`$2002`, `$2007`, `$4015`),
+double écriture des instructions lecture-modification-écriture sur le bus (registre et mapper, `$4014`
+n'en déclenchant qu'un seul), registres DMC `$4010-$4013` et vol de 2 cycles par get DMC pendant un DMA
+OAM, remise à zéro d'OAMADDR, et table de recherche `nes_gen_lookup` alignée sur son émission (les appels
+natifs étaient auparavant toujours manqués).
+
+Restent absents : sortie audio DMC et planification DMC hors DMA OAM (parité get/put non modélisée),
+`$4017` et IRQ de trame, synchronisation au dot (NMI immédiat, délai d'IRQ sur les branches), PAL, gris et
+emphasis à l'image.
