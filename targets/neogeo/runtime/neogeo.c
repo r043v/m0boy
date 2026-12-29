@@ -1198,6 +1198,17 @@ void ng_poke(NgMachine *m, uint32_t address, uint8_t value)
     m->observe = observer;
 }
 
+/* A BIOS-visible read through the board bus (the sound reply $320000).  The
+ * observer is silenced: the snapshot carries no events. */
+uint32_t ng_bios_hle_peek(NgMachine *m, uint32_t address, unsigned n)
+{
+    NgObserve observer = m->observe;
+    m->observe = NULL;
+    const uint32_t value = ng68k_bus_read(&m->main.cpu, address & 0xffffff, n);
+    m->observe = observer;
+    return value;
+}
+
 static uint64_t quiet_ticks(NgMachine *m);
 
 /* One 68000 instruction (or interrupt entry), or a slice of compiled ones in
