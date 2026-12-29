@@ -2400,9 +2400,12 @@ static void logo_expand(NgMachine *m)
         cycles = 410;
         instructions = 34;
     } else if (tick == 5 && s->wram[0xfd82] && !s->sram[0x46]) {
-        hle_poke(m, 0x320000, 2);
-        cycles = 288;
-        instructions = 24;
+        /* Yield before MOVE.B so the Z80 runs up to the latch write. */
+        d[0] = (d[0] & 0xffff0000u) | tick;
+        ng_bios_hle_set_regs(m, d, a);
+        ng_bios_hle_work(m, 224, 19);
+        ng_set_pc(m, 0xc1802e);
+        return;
     }
     d[0] = (d[0] & 0xffff0000u) | odd;
     if (!odd) {
@@ -2428,6 +2431,7 @@ static void logo_expand(NgMachine *m)
     }
     ng_bios_hle_set_regs(m, d, a);
     ng_bios_hle_work(m, cycles, instructions);
+    ng_set_pc(m, 0xc17e4c);
 }
 
 static void logo_highlight_palette(NgMachine *m);
@@ -5126,6 +5130,17 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
     if (!h || !h->armed) return 0;
     if (!h->keep_rom && h->menu_wait && !h->menu_launched && h->menu_launch_frame) {
         NgState *s = ng_state(m);
+        if (pc == 0xc1802e) {
+            uint32_t d[8], a[8];
+            ng_bios_hle_regs(m, d, a);
+            hle_poke(m, 0x320000, 2);
+            /* ANDI.W #1,D0, BNE, RTS and BRA back to the phase update. */
+            d[0] &= 0xffff0001u;
+            ng_bios_hle_set_regs(m, d, a);
+            ng_bios_hle_work(m, 64, 5);
+            ng_set_pc(m, 0xc17e4c);
+            return 1;
+        }
         if (pc == 0xc17e66 && s->wram[0xfd81] == 1) {
             if (!s->wram[0xfcd8] && !s->wram[0xfcd9]) {
                 logo_begin(m);
@@ -5154,7 +5169,6 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
                 }
                 if (!s->wram[0xfcd8] && s->wram[0xfcd9] == 1) {
                     logo_expand(m);
-                    ng_set_pc(m, 0xc17e4c);
                     return 1;
                 }
                 if (!s->wram[0xfcd8] && (s->wram[0xfcd9] == 2 || s->wram[0xfcd9] == 6 || s->wram[0xfcd9] == 8)) {
