@@ -900,11 +900,11 @@ mess_reset:
     *cp = cycles; *ip = instructions;
 }
 
-static uint16_t hle_peek16_at(NgMachine *m, uint32_t a, unsigned offset)
+static uint16_t hle_peek16_at(NgMachine *m, uint32_t a, uint64_t cycle)
 {
     NgState *s = ng_state(m);
     uint64_t save = s->cycle;
-    s->cycle = save + offset;
+    s->cycle = cycle;
     uint16_t v = ng_peek16(m, a);
     s->cycle = save;
     return v;
@@ -1000,7 +1000,7 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     /* The coin/RTC port reads a free-running pulse level; the real CPU
      * samples it at the start of `move.b $320001,d0`.  The whole service is
      * charged at once, so shift the clock to this instruction's offset. */
-    unsigned coin = ~(uint8_t)hle_peek16_at(m, 0x320001, cycles) & 0xff;
+    unsigned coin = ~(uint8_t)hle_peek16_at(m, 0x320001, s->cycle + cycles) & 0xff;
     if (hle_trace()) fprintf(stderr, "NGHLEC f=%llu coin=%02x req=%u p2=%02x credits=%02x\n", (unsigned long long)s->frame, coin, request, p2, k[0x34]);
     O(0x1039);                          /* move.b $320001,d0 */
     O(0x4600);                          /* not.b d0 */
@@ -5541,7 +5541,8 @@ static int boot_from_cart(NgMachine *m)
     memset(s->zram, 0, sizeof s->zram);
     /* Euro SP-S2 reaches the cartridge entry at cycle 56756274.
      * Start at the actual JMP destination, before the first wait loop. */
-    unsigned entry = !strcmp(hle_of(m)->v->name, "euro") ? 188466 : 188332;
+    int euro = !strcmp(hle_of(m)->v->name, "euro");
+    unsigned entry = euro ? 188466 : 188332;
     ng_bios_hle_set_timeline(m, 280, 279ull * NG_FRAME_CYCLES + entry);
     cart_handoff(m, &roms, 1);
 
@@ -5560,6 +5561,14 @@ static int boot_from_cart(NgMachine *m)
     s->rtc_data_origin = 56022228;
     s->rtc_half_period = 1464;
     s->rtc_data_period = 0;
+
+    if (euro) {
+        /* SP-S2 samples the coin/RTC port at $C12768, 3266 cycles before
+         * entering the cartridge. With cleared history every set bit is
+         * also a rising edge. The next input poll shifts $21 into $20. */
+        uint8_t sample = (uint8_t)~hle_peek16_at(m, 0x320001, s->cycle - 3266);
+        s->sram[0x21] = s->sram[0x22] = sample;
+    }
 
     /* the real BIOS spends the rest of frame 279 and all of frame 280 running
      * the cartridge's entry/IRQ code before the first compared frame; do the
