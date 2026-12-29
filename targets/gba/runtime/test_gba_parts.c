@@ -109,6 +109,8 @@ static int services(void)
     g.cpu.r[3] = 2;
     swi(0x0f, 0x02000000, 0x02000100, 1);
     CHECK(get(0x02000100, 4) == 0x100 && get(0x02000104, 4) == 0x01000000);
+    swi(0x25, 0x02000000, 1, 0);        /* MultiBoot without a peer fails */
+    CHECK(g.cpu.r[0] == 1);
     CHECK(!g.hle_missing && !g.hle_lost);
     /* VBlankIntrWait: the handler of the program sets the flag. */
     static const uint32_t handler[] = { /* str r1,[r0,#0x200+2]; [03007FF8] |= 1; bx lr */

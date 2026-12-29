@@ -679,6 +679,11 @@ int gba_bios_swi(void *context, Armv4tState *cpu, uint32_t number, uint32_t pc)
         r[3] = 0x04000088;
         break;
     }
+    case 0x25:
+        /* MultiBoot: nothing answers on a link port without a cable, the
+         * service returns 1.  Its duration is not modelled. */
+        r[0] = 1;
+        break;
     default:
         g->hle_missing |= 1u << (number < 0x1a || number > 0x2a ? 31 : number - 0x1a);
         break;
