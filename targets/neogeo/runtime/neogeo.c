@@ -1004,6 +1004,11 @@ void ng_bios_hle_set_regs(NgMachine *m, const uint32_t d[8], const uint32_t a[8]
     for (unsigned i = 0; i < 8; ++i) m->main.cpu.a[i] &= 0xffffff;
 }
 
+void ng_bios_hle_palette_write(NgMachine *m, unsigned index, uint16_t value)
+{
+    ng68k_bus_write(&m->main.cpu, 0x400000 + 2 * index, 2, value);
+}
+
 void ng_bios_hle_video_write(NgMachine *m, unsigned reg, uint16_t value)
 {
     video_reg_write(m, reg, value);

@@ -596,7 +596,7 @@ static const uint8_t menu_17e26[] = {
     0x00, 0xc1, 0x7e, 0xf0, 0x2b, 0x48, 0x0a, 0xbe, 0x53, 0x2d, 0x0a, 0xc2,
     0x4e, 0xba, 0x08, 0xa8,
 };
-/* appended launch at $C17E66 */
+/* Direct launch fallback. The waiting menu intercepts this PC for request 1. */
 static const uint8_t launch_jmp[] = { 0x4e,0xf9,0x00,0x00,0x01,0x22 };
 
 /* $C116AE..$C116C5 */
@@ -823,6 +823,9 @@ static void synth_rom(NgRom *rom)
     memcpy(bytes + 0x184ec, delay_184ec, sizeof delay_184ec);
     memcpy(bytes + 0x17e26, menu_17e26, sizeof menu_17e26);
     memcpy(bytes + 0x17e66, launch_jmp, sizeof launch_jmp);
+    /* JSR (d16,PC) to FIX_CLEAR and the sprite VRAM fill. */
+    static const uint8_t logo_clear[] = {0x4e,0xba,0x03,0xfa, 0x4e,0xba,0x04,0x32};
+    memcpy(bytes + 0x17f62, logo_clear, sizeof logo_clear);
     memcpy(bytes + 0x116ae, credit_apply, sizeof credit_apply);
     memcpy(bytes + 0x11752, credit_after_cb, sizeof credit_after_cb);
     memcpy(bytes + 0x11836, credit_11836, sizeof credit_11836);
@@ -2541,11 +2544,101 @@ static int service(NgMachine *m, const Hook *hk)
     return 1;
 }
 
+/* Start the first menu phase. Run the long FIX and sprite clears on the
+ * guest CPU so that interrupts and the board clock keep advancing. */
+static void logo_begin(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    a[5] = 0x10f300;
+    a[7] -= 4;
+    wram_wr32(s, a[7], 0xc17ec6);
+    d[0] = d[1] = d[2] = d[3] = 0;
+    d[7] |= 0xffff;
+    a[0] = 0x400000;
+    ng_bios_hle_set_regs(m, d, a);
+    hle_poke(m, 0x3a000f, 0);
+    for (unsigned bank = 0; bank < 2; ++bank) {
+        if (bank) hle_poke(m, 0x3a001f, 0);
+        for (unsigned i = 0; i < 4096; ++i) hle_poke(m, 0x400000 + 2*i, 0);
+    }
+    s->wram[0xfdc2]++;
+    /* Menu dispatch, then two banks of 128 blocks, four MOVEM.L per
+     * block (8 + 4*8 cycles each), DBRA and bank setup. */
+    unsigned bank = 16 + 8 + 12 + 128 * (4 * 40 + 10) + 4;
+    ng_bios_hle_work(m, 136 + 16 + 2 * bank + 16, 11 + 4 + 2 * (3 + 128 * 5) + 1);
+    ng_set_pc(m, 0xc17f62);
+}
+
+static void logo_finish_setup(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    ng_bios_hle_palette_write(m, 1, 0x0ddd);
+    /* Initialize the sprite list without BIOS artwork. */
+    ng_bios_hle_video_write(m, 0, 0);
+    ng_bios_hle_video_write(m, 4, 2);
+    for (unsigned i = 0; i < 32; ++i) ng_bios_hle_video_write(m, 2, 0xe1ff);
+    uint32_t cursor = wram_rd32(s, 0xfdbe);
+    wram_wr32(s, cursor, 0xc1f30e);
+    wram_wr32(s, 0xfdbe, cursor + 4);
+    for (unsigned i = 0; i < 18; ++i) {
+        wram_wr32(s, 0xfc48 + 4*i, i ? 0x00440044 : 0xe4040044);
+    }
+    for (unsigned i = 0; i < 9; ++i) {
+        wram_wr32(s, 0xfc90 + 4*i, 0x00ff00ff);
+        wram_wr32(s, 0xfcb4 + 4*i, 0x0fff0fff);
+    }
+    s->wram[0xfc6c] = s->wram[0xfc6d] = 0;
+    s->wram[0xfc00] = 0x4b;
+    s->wram[0xfc01] = 0x80;
+    s->wram[0xfce6] = 0;
+    s->wram[0xfce7] = 1;
+    wram_wr32(s, 0xfce8, 0xc1f03e);
+    s->wram[0xfcdc] = s->wram[0xfcdd] = 0;
+    s->wram[0xfcd8] = 0;
+    s->wram[0xfcd9] = 1;
+    s->wram[0xfdc2]--;
+    /* The palette selection subroutine returns to the phase update. */
+    wram_wr32(s, a[7] - 4, 0xc18000);
+    a[7] += 4;
+    ng_bios_hle_set_regs(m, d, a);
+    /* Account for the two sprite uploads and animation setup. */
+    ng_bios_hle_work(m, 2 * 20914 + 2366, 2 * 18 * (4 * 5 + 28 * 4 + 7) + 200);
+    ng_set_pc(m, 0xc17e4c);
+}
+
 int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
 {
     (void)op;
     struct NgBiosHle *h = hle_of(m);
     if (!h || !h->armed) return 0;
+    if (!h->keep_rom && h->menu_wait && !h->menu_launched && h->menu_launch_frame) {
+        NgState *s = ng_state(m);
+        if (pc == 0xc17e66 && s->wram[0xfd81] == 1) {
+            if (!s->wram[0xfcd8] && !s->wram[0xfcd9]) {
+                logo_begin(m);
+            } else {
+                /* Apply the initial monochrome palette after VBlank. */
+                if (wram_rd32(s, 0xfce8) == 0xc1f03e && s->wram[0xfce7]) {
+                    for (unsigned i = 0; i < 5; ++i)
+                        ng_bios_hle_palette_write(m, 0xf1 + i, i < 2 ? 0 : 0xfff);
+                    ng_bios_hle_palette_write(m, 0xfff, 0xfff);
+                    s->wram[0xfce7] = 0;
+                }
+                h->menu_active = 1;
+                h->menu_last_frame = s->frame;
+                ng_set_pc(m, NG_HLE_MENU_PC);
+            }
+            return 1;
+        }
+        if (pc == 0xc17f6a) {
+            logo_finish_setup(m);
+            return 1;
+        }
+    }
     if (h->credit_pending && pc == 0xc11752) {
         /* $C11752..$C11778 of the ROM credit path, executed after the
          * cartridge's $128 handler returns: a credit applied, so publish

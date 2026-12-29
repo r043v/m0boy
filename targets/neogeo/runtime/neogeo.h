@@ -90,6 +90,7 @@ void ng_bios_hle_regs(const NgMachine *m, uint32_t d[8], uint32_t a[8]);
  * modified): a service that reproduces the caller-visible register residue of
  * a BIOS routine needs the exact d/a left behind, not just the return PC. */
 void ng_bios_hle_set_regs(NgMachine *m, const uint32_t d[8], const uint32_t a[8]);
+void ng_bios_hle_palette_write(NgMachine *m, unsigned index, uint16_t value);
 void ng_bios_hle_video_write(NgMachine *m, unsigned reg, uint16_t value);
 void ng_bios_hle_rte(NgMachine *m);
 void ng_bios_hle_work(NgMachine *m, unsigned cycles, unsigned instructions);
