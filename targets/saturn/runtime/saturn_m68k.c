@@ -166,7 +166,9 @@ static void load_core(Saturn *s)
     core.user = s;
     if (dbg()) window = 0;
     core.frame_cycles = 0;   // only differences count, and compiled code compares it without a sign
-    core.wait_ram = wait_ram; core.wait_user = s;
+    static __thread int counted = -1;
+    if (counted < 0) counted = getenv("SATURN_SND_COUNTED") != NULL || dbg();
+    core.wait_ram = counted ? NULL : wait_ram; core.wait_user = s;
     core.wait.length = 0;   // the scratch core serves every machine of the thread
 }
 
@@ -247,9 +249,22 @@ static void run_core(Saturn *s, uint32_t cycles)
         if (m->stopped) { m->frame_cycles += end - m->cycles; m->cycles = end; break; }
         m->slice_limit = m->frame_cycles + (end - m->cycles);
         if (!m->wait.length && !m68k_slow) {   // a wait loop being followed runs instruction by instruction
+            // BRA.S -2 in live RAM cannot change the IRQ line. Only the next
+            // sample or a master write between slices can wake this CPU.
+            // Finish the last whole branch even if it overruns the budget.
+            const uint32_t pc = m->pc;
+            if (m->wait_ram && pc < window && !(pc & 1u) &&
+                s->state.sound[pc] == 0x60 && s->state.sound[pc + 1] == 0xfe) {
+                const unsigned period = m68k_cycles(0x60fe) + 2u * M68K_READ_WAIT(m);
+                const unsigned laps = 1u + (end - m->cycles - 1u) / period;
+                m68k_spend(m, laps * period);
+                m->instructions += laps;
+                m->wait_skipped += laps;
+                break;
+            }
             const int ran = compiled(m);
             if (m->branch_at) {
-                m68k_wait_branch(m, m->branch_at);
+                if (m->wait_ram) m68k_wait_branch(m, m->branch_at);
                 m->branch_at = 0;
             }
             if (ran) continue;
