@@ -281,7 +281,7 @@ static void z80_cov_report(MdFull *m) {
     z80_t *z = &m->sound_cpu;
     const uint16_t pc = z->pc;
     const uint16_t base = pc & 0x1fffu;
-    if (pc >= 0x4000u || !m0_cov_on("# deepeel md coverage v1: bank offset flags hits @address ~context\n")) return;
+    if (pc >= 0x4000u || z80_takes_interrupt(z) || !m0_cov_on("# deepeel md coverage v1: bank offset flags hits @address ~context\n")) return;
     z80_decoded_t d;
     if (!z80_decode(z, &d) || d.length < 1 || d.length > 4 || base + d.length > 0x2000u) return;
     uint64_t h = 1469598103934665603ull ^ pc;

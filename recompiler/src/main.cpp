@@ -1457,7 +1457,8 @@ static int m0recomp_run(int argc, char* argv[]) {
                                         : "interpreter (no coverage to translate)") << "\n"
                   << "  instructions:       " << stats.compiled << " translated\n"
                   << "  regions:            " << stats.regions << " (" << stats.entries << " entries)\n"
-                  << "  z80:                " << stats.z80_compiled << " translated in " << stats.z80_regions << " regions\n"
+                  << "  z80:                " << stats.z80_compiled << " translated in " << stats.z80_regions << " regions, omitted variants "
+                  << stats.z80_omitted_variants << ", omitted pages " << stats.z80_omitted_pages << "\n"
                   << (options.port ? "  mode:               true port (direct calls, constant ports, waits to events)\n"
                                      "  waits skipped:      " + std::to_string(stats.waits) + "\n" : "");
         return 0;

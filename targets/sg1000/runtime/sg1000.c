@@ -534,7 +534,7 @@ static int cov_ram_mapped(const sg1000_t *m, uint16_t pc) {
 static __attribute__((noinline)) void interp_reported(void) {
     for (int n = 0, entry = 1; n < 32; n++, entry = 0) {
         const uint16_t pc = machine.cpu.pc;
-        if (cov_ram_mapped(&machine, pc)) {
+        if (cov_ram_mapped(&machine, pc) && !z80_takes_interrupt(&machine.cpu)) {
             z80_t t = machine.cpu;
             z80_decoded_t d;
             t.user = &machine; t.read = cov_ram_read;

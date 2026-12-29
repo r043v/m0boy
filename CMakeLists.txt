@@ -1003,6 +1003,11 @@ if(BUILD_TESTS)
                 "$<TARGET_FILE:m0recomp>" --work "${CMAKE_CURRENT_BINARY_DIR}/z80_interrupts")
     set_tests_properties(z80_interrupt_modes PROPERTIES TIMEOUT 1800 LABELS conformance
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+    add_test(NAME z80_sound
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/z80_sound.py"
+                "$<TARGET_FILE:m0recomp>" --work "${CMAKE_CURRENT_BINARY_DIR}/z80_sound")
+    set_tests_properties(z80_sound PROPERTIES TIMEOUT 1800 LABELS conformance
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
     add_test(NAME z80_ram_code
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/z80_ram_code.py"
                 "$<TARGET_FILE:m0recomp>" --work "${CMAKE_CURRENT_BINARY_DIR}/z80_ram_code")

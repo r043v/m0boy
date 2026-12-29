@@ -37,6 +37,9 @@ typedef struct {
     z80_write_fn write,out;
 } z80_t;
 
+/* The next step takes an interrupt instead of running the instruction at pc: coverage must not report it. */
+static inline int z80_takes_interrupt(const z80_t *c) { return c->nmi || (c->irq && c->iff1 && !c->ei_delay); }
+
 /* Predecoded constants can be compiled through z80_execute in z80_ops.h.
  * Index: 0 none, 1 IX, 2 IY. Group: 0 base, 1 CB, 2 ED. */
 typedef struct {

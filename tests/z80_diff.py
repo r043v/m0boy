@@ -916,7 +916,7 @@ def build_md_rom(z80_image: bytes):
     return bytes(rom)
 
 
-def build_ngp_rom(z80_image: bytes):
+def build_ngp_rom(z80_image: bytes, after=None):
     """Synthetic NGP cart: TLCS-900H copies the Z80 image into shared RAM,
     enables the sound Z80, runs timer 3 for sound IRQs and loops."""
     from ngp_stress import Program as NgpProgram, ENTRY, le
@@ -954,6 +954,8 @@ def build_ngp_rom(z80_image: bytes):
     store(0xB8, 0x55)
     store(0xB9, 0x55)
     p.emit(0x06, 0x02)
+    if after:                      # more TLCS-900H code before the idle loop
+        after(p, store)
     top = p.pc
     p.emit(0x05, 0x68, (top - (p.pc + 3)) & 0xff)
     return bytes(rom)

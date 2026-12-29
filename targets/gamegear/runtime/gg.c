@@ -907,7 +907,7 @@ static uint8_t cov_ram_read(void *u, uint16_t a) {
 static __attribute__((noinline)) void interp_reported(unsigned n) {
     for (int entry = 1; n < 32; n++, entry = 0) {
         const uint16_t pc = machine.cpu.pc;
-        if (pc >= 0xc000) {
+        if (pc >= 0xc000 && !z80_takes_interrupt(&machine.cpu)) {
             z80_t t = machine.cpu;
             z80_decoded_t d;
             t.user = 0; t.read = cov_ram_read;

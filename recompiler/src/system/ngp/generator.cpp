@@ -215,6 +215,8 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                 }
                 stats.z80_compiled = zs.compiled;
                 stats.z80_regions = zs.regions;
+                stats.z80_omitted_variants = zs.ram_variant_omissions;   /* never silent: the interpreter runs them */
+                stats.z80_omitted_pages = zs.ram_page_omissions;
             }
         }
         const std::string defines = native_define + z80_define;

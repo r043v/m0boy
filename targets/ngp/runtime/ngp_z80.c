@@ -167,7 +167,7 @@ static __attribute__((noinline)) void z80_catch_up(void) {
               (z80_cpu.irq && z80_cpu.iff1 && !z80_cpu.ei_delay)))
             ngp_z80_profile_note();
 #ifdef NGP_Z80_COV
-        if (z80_cpu.pc < 0x1000u &&
+        if (z80_cpu.pc < 0x1000u && !z80_takes_interrupt(&z80_cpu) &&
             m0_cov_on("# deepeel ngp coverage v1: bank offset flags hits @address ~context\n")) {
             z80_decoded_t zd;
             const uint16_t pc = z80_cpu.pc;

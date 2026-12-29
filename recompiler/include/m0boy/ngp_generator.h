@@ -31,7 +31,7 @@ struct GenerateOptions {
 
 struct GenerateStats {
     size_t compiled = 0, covered = 0, regions = 0, entries = 0;
-    size_t z80_compiled = 0, z80_regions = 0;
+    size_t z80_compiled = 0, z80_regions = 0, z80_omitted_variants = 0, z80_omitted_pages = 0;
     size_t waits = 0;
 };
 
