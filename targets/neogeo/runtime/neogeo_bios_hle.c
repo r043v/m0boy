@@ -2746,6 +2746,64 @@ static void logo_hold(NgMachine *m)
     ng_bios_hle_work(m, remaining ? 188 : 202, remaining ? 15 : 16);
 }
 
+/* Apply the queued grayscale ramp one VBlank after each vertical zoom step. */
+static void logo_shrink(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    unsigned tick = ++s->wram[0xfcdd];
+    unsigned cycles = 208, instructions = 17;
+    if (s->wram[0xfce7]) {
+        unsigned level = s->wram[0xfcdb] - 1;
+        if (level && level < 16) {
+            unsigned gray[] = {level, 7 + level / 2 + (level == 15), 23,
+                               level <= 4 ? 27 : level <= 7 ? 26 : 33 - level + (level == 15),
+                               30 - level + (level >= 6) + (level == 15)};
+            for (unsigned i = 0; i < 5; ++i) {
+                unsigned color = (gray[i] >> 1) * 0x111 | (gray[i] & 1) * 0x7000;
+                ng_bios_hle_palette_write(m, 0xf1 + i, color);
+                if (i == 4) ng_bios_hle_palette_write(m, 0xfff, color);
+            }
+        }
+        s->wram[0xfce7] = 0;
+        cycles += 184;
+        instructions += 15;
+    }
+    d[0] = (d[0] & 0xffff0000u) | (tick & 1);
+    if (!(tick & 1)) {
+        unsigned level = s->wram[0xfcdb]++;
+        d[0] = 0xc1f03e + 12 * level;
+        d[1] = (d[1] & 0xffff0000u) | 12;
+        wram_wr32(s, 0xfce8, d[0]);
+        s->wram[0xfce7] = 1;
+        wram_wr32(s, 0xf2f8, 0xc18094);
+        wram_wr32(s, 0xf2f4, 0xc18304);
+        --s->wram[0xfc48];
+        s->wram[0xfc91] -= 16;
+        cycles = 480;
+        instructions = 34;
+        if (s->wram[0xfc91] >= 0xf0) {
+            s->wram[0xfcb4] = 15;
+            s->wram[0xfcb5] = 0;
+            s->wram[0xfc6c] = s->wram[0xfc48];
+            s->wram[0xfc6d] = s->wram[0xfc49];
+            s->wram[0xfc48] = 0x64;
+            s->wram[0xfc24] = 8;
+            s->wram[0xfc25] = 0;
+            s->wram[0xfcd9] = 4;
+            wram_wr32(s, 0xfcdc, 0);
+            s->wram[0xfce0] = 0x71;
+            s->wram[0xfce1] = 0xb0;
+            wram_wr32(s, 0xfce2, 0xc1f34a);
+            cycles = 634;
+            instructions = 43;
+        }
+    }
+    ng_bios_hle_set_regs(m, d, a);
+    ng_bios_hle_work(m, cycles, instructions);
+}
+
 int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
 {
     (void)op;
@@ -2757,7 +2815,12 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
             if (!s->wram[0xfcd8] && !s->wram[0xfcd9]) {
                 logo_begin(m);
             } else {
-                /* Apply the initial monochrome palette after VBlank. */
+                /* Shrinking handles its own deferred palette. */
+                if (!s->wram[0xfcd8] && s->wram[0xfcd9] == 3) {
+                    logo_shrink(m);
+                    ng_set_pc(m, 0xc17e4c);
+                    return 1;
+                }
                 if (wram_rd32(s, 0xfce8) == 0xc1f03e && s->wram[0xfce7]) {
                     for (unsigned i = 0; i < 5; ++i)
                         ng_bios_hle_palette_write(m, 0xf1 + i, i < 2 ? 0 : 0xfff);
