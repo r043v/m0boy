@@ -983,6 +983,7 @@ NgState *ng_state(NgMachine *m) { return &m->state; }
 NgBiosHle *ng_bios_hle_state(NgMachine *m) { return m->bios_hle; }
 void ng_set_bios_hle_state(NgMachine *m, NgBiosHle *h) { m->bios_hle = h; }
 void ng_bios_hle_set_rom(NgMachine *m, NgRom synthetic) { m->rom.bios = synthetic; }
+NgRom ng_bios_hle_current_rom(const NgMachine *m) { return m->rom.bios; }
 void ng_bios_hle_return(NgMachine *m)
 {
     const uint32_t pc = (uint32_t)m68k_rd32(&m->main.cpu, m->main.cpu.a[7]);

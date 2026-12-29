@@ -732,27 +732,32 @@ static const uint8_t credit_12be6[] = {
     0x4e, 0x75,
 };
 
-/* $C04200: fixed random permutation shared by US v2, Euro and Japan.
- * The cartridge supplies the index and owns the RNG state. Changing the
- * permutation changes gameplay even when the input sequence is identical. */
-static const uint8_t random_permutation[256] = {
-    239, 212,  70, 102, 144, 160,  16, 215, 240,  75,  40, 216, 246, 248,  91,  86,
-    217,  71, 154,  95, 198,  90, 237, 152,  42, 238, 192, 245, 204, 208, 185, 161,
-    197, 113, 213, 221, 166, 196, 133, 172,  37, 104, 109, 176, 223, 122,   3, 236,
-    162,  25,  41,  59, 159,  34,  11, 179,  48,   7, 214, 100,  84,  49,  13,  69,
-     14, 227, 183,  38, 173, 169, 143,  79, 193, 230, 147, 178,  20,  33,  46, 167,
-    175, 115, 117, 157, 103, 225, 211,  54, 187, 105,  72, 128, 129, 158, 134,  31,
-    222, 251, 249, 155, 148, 254, 138,  52, 253, 146,  18, 131,   2,  47, 226,  73,
-    241,  24,   1, 168, 125, 234, 120, 132, 210,  32,  35, 177,  74,  89,  21,  88,
-     76,   0, 181, 247,  44,  50, 101,  65,  19, 114,  83,  17, 136,  63, 189,  55,
-     82, 165,   5, 118, 141,  99,  87, 124, 232, 182,  61, 108,  43, 151, 199,  56,
-     30, 243,  85, 164,  67, 231,  39, 123, 119, 205, 194,   6, 110,  93, 170, 207,
-     26, 202, 186, 224, 255,  80, 250, 106, 203, 206,  53, 244, 127,  66, 219,  22,
-     12, 233, 126,   9,  98,  10, 149, 111, 116, 145,  97,  81, 195,  23, 218, 209,
-    191,  58,  92, 180,  15, 220,   8,  77, 163, 153, 184,  94, 139,  60, 112, 150,
-    174,  45,  29, 156, 137,  78,  36, 130,  28,  27,  68, 171, 201,  62,  96, 228,
-    140,   4, 107, 190, 121,  64,  57,  51, 242, 135, 235, 200, 229, 252, 188, 142,
-};
+/* $C04200: the permutation the cartridges read for their random numbers (the cartridge supplies the index and owns
+ * the RNG state). SNK's table is BIOS data and is not shipped: ours is a permutation of the same 256 values, drawn
+ * from a fixed seed. A game then plays with other random numbers than on the console, so a TAS movie or a comparison
+ * with the BIOS needs the real table: it is taken from the BIOS image whenever one is loaded (see arm()). */
+static void fill_random_table(uint8_t *table)
+{
+    uint32_t x = 0x6d30626fu;   /* "m0bo" */
+    for (unsigned i = 0; i < 256; ++i) table[i] = (uint8_t)i;
+    for (unsigned i = 255; i; --i) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        const unsigned j = x % (i + 1);
+        const uint8_t t = table[i]; table[i] = table[j]; table[j] = t;
+    }
+}
+
+/* 1 when the loaded BIOS holds a permutation at $C04200 (every MVS/AES BIOS here does). */
+static int copy_random_table(uint8_t *table, const NgRom *bios)
+{
+    uint8_t seen[256] = {0};
+    if (!bios->bytes || bios->size < 0x4300) return 0;
+    for (unsigned i = 0; i < 256; ++i) {
+        if (seen[bios->bytes[0x4200 + i]]++) return 0;
+    }
+    memcpy(table, bios->bytes + 0x4200, 256);
+    return 1;
+}
 
 /* $C03000: nearest integer distance for two six-bit coordinates.
  * The distance rounds up from r when x*x + y*y exceeds r*r + r. */
@@ -838,7 +843,7 @@ static void synth_rom(NgRom *rom)
     memcpy(bytes + 0x600, rte, 2);
     fill_distance_table(bytes);
     fill_sine_table(bytes);
-    memcpy(bytes + 0x4200, random_permutation, sizeof random_permutation);
+    fill_random_table(bytes + 0x4200);
     fill_atan_table(bytes);                 /* $C02000: arctangent table */
     bytes[0x401] = 2;                       /* BIOS revision the call table reports */
     /* 68000 vectors are 32-bit: the BIOS lives at $00C00000, so a vector is
@@ -917,6 +922,8 @@ static int arm(NgMachine *m, const NgBiosVariant *v, int replace_rom)
     if (replace_rom) {
         synth_rom(&h->synthetic);
         if (!h->synthetic.bytes) { free(h); return 0; }
+        const NgRom loaded = ng_bios_hle_current_rom(m);
+        copy_random_table((uint8_t *)h->synthetic.bytes + 0x4200, &loaded);
         ng_bios_hle_set_rom(m, h->synthetic);
     }
     h->armed = 1;

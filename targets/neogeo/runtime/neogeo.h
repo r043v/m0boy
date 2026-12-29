@@ -78,6 +78,7 @@ enum { NG_WATCHDOG_CYCLES = 1622015 };
 
 /* internals shared with neogeo_bios_hle.c (the struct itself stays private) */
 void ng_bios_hle_set_rom(NgMachine *m, NgRom synthetic);
+NgRom ng_bios_hle_current_rom(const NgMachine *m); /* the BIOS window mapped now */
 void ng_bios_hle_return(NgMachine *m);          /* pop the game's return address into PC */
 void ng_bios_hle_spend(NgMachine *m, unsigned cycles);
 void ng_bios_hle_invalidate_picture(NgMachine *m);
