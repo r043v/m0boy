@@ -379,24 +379,6 @@ static const uint8_t handoff_11286[] = {
     0x4e, 0xf8, 0x01, 0x22,
 };
 
-/* $C11142..$C11167 */
-static const uint8_t sub_dispatch[] = {
-    0x13, 0xc0, 0x00, 0x30, 0x00, 0x01, 0x2e, 0x7c, 0x00, 0x10, 0xf3, 0x00,
-    0x4b, 0xf9, 0x00, 0x10, 0xf3, 0x00, 0x08, 0xad, 0x00, 0x07, 0x0a, 0x80,
-    0x70, 0x00, 0x10, 0x2d, 0x0a, 0x81, 0xe5, 0x48, 0x20, 0x7b, 0x00, 0x04,
-    0x4e, 0xd0,
-};
-/* $C11168 table */
-static const uint8_t sub_table[] = {
-    0x00, 0xc1, 0x11, 0x74, 0x00, 0xc1, 0x11, 0xa0, 0x00, 0xc1, 0x11, 0xea,
-};
-/* $C11174..$C1119D */
-static const uint8_t handler_11174[] = {
-    0x1b, 0x7c, 0x00, 0x01, 0x0b, 0xbf, 0x4e, 0xba, 0x10, 0x5a, 0x42, 0x2d,
-    0x0b, 0xbf, 0x0c, 0x39, 0x00, 0x08, 0x00, 0xd0, 0x01, 0x09, 0x67, 0x00,
-    0x01, 0xdc, 0x4e, 0xba, 0x04, 0x82, 0x42, 0x2d, 0x0a, 0xaf, 0x10, 0x3c,
-    0x00, 0x00, 0x12, 0x00, 0x60, 0x00,
-};
 /* $C111EA..$C11285: menu-state handler jumped to by the third entry of the
  * sub-dispatch table; it builds the return message and relaunches the cart. */
 static const uint8_t menu_111ea[] = {
@@ -413,23 +395,6 @@ static const uint8_t menu_111ea[] = {
     0x00, 0x0a, 0x0b, 0xe1, 0x1b, 0x7c, 0x00, 0x01, 0x0a, 0xaf, 0x12, 0x3c,
     0x00, 0x02, 0x10, 0x01, 0x4a, 0x39, 0x00, 0xd0, 0x00, 0x43, 0x66, 0x0c,
     0x4a, 0x79, 0x00, 0xd0, 0x00, 0x34, 0x67, 0x04, 0x10, 0x3c, 0x00, 0x03,
-};
-/* $C111A0..$C111DB */
-static const uint8_t handler_111a0[] = {
-    0x1b, 0x7c, 0x00, 0x0a, 0x0b, 0xe1, 0x42, 0x2d, 0x0a, 0xaf, 0x42, 0x2d,
-    0x09, 0xec, 0x10, 0x38, 0x01, 0x14, 0x67, 0x0e, 0x53, 0x00, 0x66, 0x1a,
-    0x10, 0x3c, 0x00, 0x01, 0x12, 0x00, 0x60, 0x00, 0x00, 0xc6, 0x1b, 0x7c,
-    0x00, 0x01, 0x0a, 0x80, 0x42, 0x2d, 0x0b, 0xbf, 0x4e, 0xf9, 0x00, 0xc1,
-    0x7e, 0x26, 0x3b, 0x7c, 0x00, 0x02, 0x0a, 0x80, 0x60, 0x00, 0xff, 0x68,
-};
-/* $C17E26..$C17E65 */
-static const uint8_t menu_17e26[] = {
-    0x13, 0xfc, 0x00, 0x03, 0x00, 0x32, 0x00, 0x00, 0x4b, 0xf9, 0x00, 0x10,
-    0xf3, 0x00, 0x70, 0x00, 0x3b, 0x40, 0x09, 0xd8, 0x3b, 0x40, 0x09, 0xe6,
-    0x13, 0xc0, 0x00, 0x3a, 0x00, 0x01, 0x02, 0x7c, 0xf0, 0xff, 0x4e, 0xba,
-    0x08, 0xc2, 0x52, 0x2d, 0x0a, 0xc2, 0x20, 0x6d, 0x0a, 0xbe, 0x20, 0xfc,
-    0x00, 0xc1, 0x7e, 0xf0, 0x2b, 0x48, 0x0a, 0xbe, 0x53, 0x2d, 0x0a, 0xc2,
-    0x4e, 0xba, 0x08, 0xa8,
 };
 /* Build two MESS_OUT lists for the synthetic BIOS. The logo uses three
  * rows of FIX tiles and two groups of 18 sprites driven by work RAM. */
@@ -707,12 +672,7 @@ static void synth_rom(NgRom *rom)
     memcpy(bytes + 0x11286, handoff_11286, sizeof handoff_11286);
     /* system services of the launch, at their real addresses so every
      * pc-relative branch/jump lands like the BIOS */
-    memcpy(bytes + 0x11142, sub_dispatch, sizeof sub_dispatch);
-    memcpy(bytes + 0x11168, sub_table, sizeof sub_table);
-    memcpy(bytes + 0x11174, handler_11174, sizeof handler_11174);
-    memcpy(bytes + 0x111a0, handler_111a0, sizeof handler_111a0);
     memcpy(bytes + 0x111ea, menu_111ea, sizeof menu_111ea);
-    memcpy(bytes + 0x17e26, menu_17e26, sizeof menu_17e26);
     memcpy(bytes + 0x17e66, launch_jmp, sizeof launch_jmp);
     build_menu_messages(bytes);
     memcpy(bytes + 0x116ae, credit_apply, sizeof credit_apply);
@@ -4810,6 +4770,143 @@ static int bios_relaunch(NgMachine *m, uint32_t pc)
     return served;
 }
 
+/* After a launch request returns, reset the stack and dispatch on the updated
+ * request byte. Keep the menu waits interruptible, including repeated calls
+ * from the logo at $C17E66. */
+static int bios_launch_return(NgMachine *m, uint32_t pc)
+{
+    static const uint32_t handlers[] = {0xc11174, 0xc111a0, 0xc111ea};
+    if ((pc < 0xc11142 || pc >= 0xc111dc) && (pc < 0xc17e26 || pc >= 0xc17e66)) return 0;
+    uint32_t d[8], a[8], next;
+    unsigned cycles = 0, instructions = 0;
+    uint16_t sr = ng_bios_hle_sr(m);
+    ng_bios_hle_regs(m, d, a);
+    switch (pc) {
+    case 0xc11142:
+        ng_poke(m, 0x300001, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x13C0); next = 0xc11148; break;
+    case 0xc11148: a[7] = 0x10f300; O(0x2E7C); next = 0xc1114e; break;
+    case 0xc1114e: case 0xc17e2e:
+        a[5] = 0x10f300; O(0x4BF9); next = pc + 6; break;
+    case 0xc11154: {                        /* bclr #7,$A80(a5) */
+        const unsigned v = hle_bus_read(m, a[5] + 0xa80, 1);
+        sr = (sr & ~4u) | ((v & 0x80) ? 0 : 4);
+        hle_bus_write(m, a[5] + 0xa80, 1, v & 0x7f);
+        O(0x08AD); next = 0xc1115a; break;
+    }
+    case 0xc1115a: case 0xc17e34:
+        d[0] = 0; m68k_logic_sr(&sr, 0, 4);
+        O(0x7000); next = pc + 2; break;
+    case 0xc1115c: case 0xc111ae: {
+        const unsigned v = hle_bus_read(m, pc == 0xc1115c ? a[5] + 0xa81 : 0x114, 1);
+        d[0] = (d[0] & 0xffffff00u) | v;
+        m68k_logic_sr(&sr, v, 1);
+        O(pc == 0xc1115c ? 0x102D : 0x1038); next = pc + 4; break;
+    }
+    case 0xc11160:
+        d[0] = (d[0] & 0xffff0000u) | m68k_shift_sr(&sr, 1, 1, d[0], 2, 2);
+        O(0xE548); next = 0xc11162; break;
+    case 0xc11162: {
+        const int offset = (int16_t)d[0];
+        a[0] = offset >= 0 && (unsigned)offset < sizeof handlers && !(offset & 3)
+             ? handlers[offset / 4] : hle_bus_read(m, 0xc11168 + offset, 4);
+        O(0x207B); next = 0xc11166; break;
+    }
+    case 0xc11166: O(0x4ED0); next = a[0]; break;
+
+    /* Request 0 checks the slot count after reading the cartridge header. */
+    case 0xc11174: case 0xc111a0: case 0xc111c2: {
+        const unsigned off = pc == 0xc11174 ? 0xbbf : pc == 0xc111a0 ? 0xbe1 : 0xa80;
+        const unsigned v = pc == 0xc111a0 ? 10 : 1;
+        hle_bus_write(m, a[5] + off, 1, v);
+        m68k_logic_sr(&sr, v, 1);
+        O(0x1B7C); next = pc + 6; break;
+    }
+    case 0xc1117a: bios_jsr(ng_state(m), a, pc); O(0x4EBA); next = 0xc121d6; break;
+    case 0xc1117e: case 0xc11192: case 0xc111a6: case 0xc111aa: case 0xc111c8: {
+        const unsigned off = pc == 0xc111aa ? 0x9ec : (pc == 0xc11192 || pc == 0xc111a6) ? 0xaaf : 0xbbf;
+        hle_bus_write(m, a[5] + off, 1, 0);
+        m68k_logic_sr(&sr, 0, 1);
+        O(0x422D); next = pc + 4; break;
+    }
+    case 0xc11182:
+        m68k_cmp_sr(&sr, hle_bus_read(m, 0xd00109, 1), 8, 1);
+        O(0x0C39); next = 0xc1118a; break;
+    case 0xc1118a:
+        if (m68k_cc_sr(sr, 7)) { BR(10); next = 0xc11368; }
+        else { BR(12); next = 0xc1118e; }
+        break;
+    case 0xc1118e: bios_jsr(ng_state(m), a, pc); O(0x4EBA); next = 0xc11612; break;
+    case 0xc11196: case 0xc111b8:
+        d[0] = (d[0] & 0xffffff00u) | (pc == 0xc111b8);
+        m68k_logic_sr(&sr, d[0], 1);
+        O(0x103C); next = pc + 4; break;
+    case 0xc1119a: case 0xc111bc:
+        d[1] = (d[1] & 0xffffff00u) | (d[0] & 0xff);
+        m68k_logic_sr(&sr, d[1], 1);
+        O(0x1200); next = pc + 2; break;
+    case 0xc1119c: case 0xc111be: BR(10); next = 0xc11286; break;
+
+    /* Request 1 selects the menu or the cartridge entry via header byte $114. */
+    case 0xc111b2:
+        if (m68k_cc_sr(sr, 7)) { BR(10); next = 0xc111c2; }
+        else { BR(8); next = 0xc111b4; }
+        break;
+    case 0xc111b4:
+        d[0] = (d[0] & 0xffffff00u) | m68k_sub_sr(&sr, d[0], 1, 1);
+        O(0x5300); next = 0xc111b6; break;
+    case 0xc111b6:
+        if (m68k_cc_sr(sr, 6)) { BR(10); next = 0xc111d2; }
+        else { BR(8); next = 0xc111b8; }
+        break;
+    case 0xc111cc: O(0x4EF9); next = 0xc17e26; break;
+    case 0xc111d2:
+        hle_bus_write(m, a[5] + 0xa80, 2, 2);
+        m68k_logic_sr(&sr, 2, 2);
+        O(0x3B7C); next = 0xc111d8; break;
+    case 0xc111d8: BR(10); next = 0xc11142; break;
+
+    /* Sound command, VBlank wait, then append the menu transfer list. */
+    case 0xc17e26:
+        ng_poke(m, 0x320000, 3); m68k_logic_sr(&sr, 3, 1);
+        O(0x13FC); next = 0xc17e2e; break;
+    case 0xc17e36: case 0xc17e3a:
+        hle_bus_write(m, a[5] + (pc == 0xc17e36 ? 0x9d8 : 0x9e6), 2, d[0]);
+        m68k_logic_sr(&sr, d[0], 2);
+        O(0x3B40); next = pc + 4; break;
+    case 0xc17e3e:
+        ng_poke(m, 0x3a0001, (uint8_t)d[0]); m68k_logic_sr(&sr, d[0], 1);
+        O(0x13C0); next = 0xc17e44; break;
+    case 0xc17e44: sr &= 0xf0ff; O(0x027C); next = 0xc17e48; break;
+    case 0xc17e48: case 0xc17e62:
+        bios_jsr(ng_state(m), a, pc); O(0x4EBA); next = 0xc1870c; break;
+    case 0xc17e4c: case 0xc17e5e: {
+        const unsigned v = hle_bus_read(m, a[5] + 0xac2, 1);
+        const int add = pc == 0xc17e4c;
+        hle_bus_write(m, a[5] + 0xac2, 1, add ? m68k_add_sr(&sr, v, 1, 1) : m68k_sub_sr(&sr, v, 1, 1));
+        O(add ? 0x522D : 0x532D); next = pc + 4; break;
+    }
+    case 0xc17e50:
+        a[0] = hle_bus_read(m, a[5] + 0xabe, 4);
+        O(0x206D); next = 0xc17e54; break;
+    case 0xc17e54:
+        hle_bus_write(m, a[0], 4, 0xc17ef0);
+        a[0] += 4; m68k_logic_sr(&sr, 0xc17ef0, 4);
+        O(0x20FC); next = 0xc17e5a; break;
+    case 0xc17e5a:
+        hle_bus_write(m, a[5] + 0xabe, 4, a[0]);
+        m68k_logic_sr(&sr, a[0], 4);
+        O(0x2B48); next = 0xc17e5e; break;
+    default: return 0;
+    }
+    ng_bios_hle_set_regs(m, d, a);
+    ng_bios_hle_set_sr(m, sr);
+    ng_set_pc(m, next);
+    ng_bios_hle_work(m, cycles, instructions);
+    return 1;
+}
+
 int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
 {
     (void)op;
@@ -4897,7 +4994,7 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
     }
     if (!h->keep_rom && (bios_routine(m, pc) || bios_video(m, pc) || bios_sound(m, pc) ||
                         bios_cart_header(m, pc) || bios_handoff(m, pc) ||
-                        bios_relaunch(m, pc))) return 1;
+                        bios_relaunch(m, pc) || bios_launch_return(m, pc))) return 1;
     if (pc == 0xc18462 && !h->keep_rom) {
         controller_setup(m, 0, 0);
         ng_bios_hle_return(m);
