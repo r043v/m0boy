@@ -650,38 +650,6 @@ static void test_rmw_double_write(void) {
     }
 }
 
-static unsigned oam_dma_stall_cycles(int with_dmc) {
-    const uint8_t code[] = {
-        0xA9, 0x02, 0x8D, 0x14, 0x40, 0xEA /* LDA #2; STA $4014; NOP */
-    };
-    boot(code, sizeof code);
-    trace_reset();
-    for (unsigned i = 0; i < 256; i++) machine.ram[0x200 + i] = (uint8_t)(i ^ 0x5A);
-    if (with_dmc) {
-        /* fastest DMC rate (15), sample at $C000, 255 pages of bytes (~4081),
-         * no loop/IRQ: at least one DMC get lands inside the 513-cycle OAM
-         * DMA and each get costs 2 extra cycles (NESdev DMA page). */
-        nes_bus_write(0x4010, 0x0F);
-        nes_bus_write(0x4012, 0x00);
-        nes_bus_write(0x4013, 0xFF);
-        nes_bus_write(0x4015, 0x10);
-    }
-    machine.cpu.pc = 0x8000;
-    step();                         /* LDA #2 */
-    step();                         /* STA $4014 starts the DMA */
-    const unsigned stall = step();  /* the next step pays the DMA stall */
-    CHECK("OAM DMA copied page 2", machine.oam[0] == (uint8_t)(0x00 ^ 0x5A), 1);
-    return stall;
-}
-static void test_dmc_oam_cycle_steal(void) {
-    const unsigned plain = oam_dma_stall_cycles(0);
-    const unsigned with_dmc = oam_dma_stall_cycles(1);
-    CHECK("OAM DMA base stall is 513/514", plain == 513 || plain == 514, 1);
-    CHECK("DMC steals cycles during OAM DMA", with_dmc > plain, 1);
-    CHECK("DMC steal is whole 2-cycle gets", (with_dmc - plain) % 2, 0);
-    CHECK("DMC steal at least one get", with_dmc - plain >= 2, 1);
-}
-
 int main(void) {
     test_brk();
     test_unofficial();
@@ -699,7 +667,6 @@ int main(void) {
     test_interrupt_hijack();
     test_dummy_indexed_reads();
     test_rmw_double_write();
-    test_dmc_oam_cycle_steal();
     printf("nes_fidelity: %d failure(s)\n", failures);
     return failures != 0;
 }

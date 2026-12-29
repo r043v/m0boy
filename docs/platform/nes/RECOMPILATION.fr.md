@@ -127,10 +127,8 @@ Ajouts 6502-1c (NES), contrôlés par `nes_fidelity_test`, `nes_fidelity_boundar
 `nes_diff_uxrom` : report d'un poll du drapeau I après `CLI`/`SEI`/`PLP` (et immédiat pour `RTI`),
 détournement de `BRK`/`IRQ` par une NMI, lectures factices des modes indexés (`$2002`, `$2007`, `$4015`),
 double écriture des instructions lecture-modification-écriture sur le bus (registre et mapper, `$4014`
-n'en déclenchant qu'un seul), registres DMC `$4010-$4013` et vol de 2 cycles par get DMC pendant un DMA
-OAM, remise à zéro d'OAMADDR, et table de recherche `nes_gen_lookup` alignée sur son émission (les appels
-natifs étaient auparavant toujours manqués).
+n'en déclenchant qu'un seul), remise à zéro d'OAMADDR, et table de recherche `nes_gen_lookup` alignée sur
+son émission (les appels natifs étaient auparavant toujours manqués).
 
-Restent absents : sortie audio DMC et planification DMC hors DMA OAM (parité get/put non modélisée),
-`$4017` et IRQ de trame, synchronisation au dot (NMI immédiat, délai d'IRQ sur les branches), PAL, gris et
-emphasis à l'image.
+Restent absents : DMC (registres, son et vol de cycles pendant un DMA, non modélisés), `$4017` et IRQ de
+trame, synchronisation au dot (NMI immédiat, délai d'IRQ sur les branches), PAL, gris et emphasis à l'image.

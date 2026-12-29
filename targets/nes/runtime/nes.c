@@ -22,9 +22,6 @@ static const struct { char tag[8]; uint32_t version; const volatile void *frame,
     nes_input_probe __attribute__((used, aligned(4))) = { "m0input", 1, &machine.frames, &machine.input, 0 };
 #endif
 
-uint8_t nes_bus_read(uint16_t at);
-static uint8_t dmc_read_bus(void *ctx, uint16_t at) { (void)ctx; return nes_bus_read(at); }
-
 uint8_t nes_bus_read(uint16_t at) {
     nes_t *nes = &machine;
     if (nes->arm_at == (uint32_t)at + 1u) { nes->arm_at = 0; return nes->arm_val; }
@@ -79,10 +76,7 @@ void nes_bus_write(uint16_t at, uint8_t value) {
     if (at == 0x4014) { /* OAM DMA: 256 bytes, the CPU stalls for it */
         for (unsigned i = 0; i < 256; i++)
             nes->oam[(unsigned)((nes->ppu.oam_addr + i) & 0xFF)] = nes_bus_read((uint16_t)((value << 8) | i));
-        uint32_t stall = 513;
-        if (nes->apu.dmc_enable)
-            stall += nes_apu_dmc_oam(&nes->apu, stall, dmc_read_bus, nes);
-        nes6502_stall(&nes->cpu, stall);
+        nes6502_stall(&nes->cpu, 513);
         nes->ppu.oam_dirty = 1;
         return;
     }
