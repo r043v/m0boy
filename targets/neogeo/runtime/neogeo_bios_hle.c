@@ -2806,6 +2806,61 @@ static void logo_palette(NgMachine *m, unsigned *cycles, unsigned *instructions)
     }
 }
 
+static uint16_t logo_rgb(unsigned r, unsigned g, unsigned b)
+{
+    return ((r & 1) << 14) | ((g & 1) << 13) | ((b & 1) << 12) |
+           ((r >> 1) << 8) | ((g >> 1) << 4) | (b >> 1);
+}
+
+/* Sweep a blue highlight across the grayscale logo, keeping the backdrop black. */
+static void logo_highlight(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    unsigned tick = ++s->wram[0xfcdd];
+    unsigned cycles = 208, instructions = 18;
+    unsigned result = tick & 1;
+    if (s->wram[0xfce7]) {
+        unsigned n = s->wram[0xfcdb];
+        unsigned flash = n < 8 || n > 12 ? 0 : n <= 10 ? n - 7 : 13 - n;
+        unsigned blue = n <= 5 ? 2 + 3*n : n <= 7 ? 5*n - 8 :
+                        n <= 13 ? 31 : n == 16 ? 29 : 30;
+        unsigned green = n < 8 ? 0 : n == 8 ? 5 : n == 9 ? 8 : n == 10 ? 18 :
+                         n == 11 ? 30 : n == 16 ? 13 : 44 - 2*n;
+        ng_bios_hle_palette_write(m, 0xf1, logo_rgb(flash == 3 ? 26 : flash == 2 ? 29 : 30, 30, flash ? 31 : 30));
+        ng_bios_hle_palette_write(m, 0xf2, logo_rgb(26 - flash, 26, 26 + flash));
+        ng_bios_hle_palette_write(m, 0xf3, flash == 3 ? logo_rgb(17, 20, 23) : logo_rgb(20, 20, 20));
+        ng_bios_hle_palette_write(m, 0xf4, flash == 3 ? logo_rgb(8, 11, 14) : logo_rgb(11, 11, 11));
+        ng_bios_hle_palette_write(m, 0xf5, logo_rgb(0, green, blue));
+        ng_bios_hle_palette_write(m, 0xfff, 0);
+        s->wram[0xfce7] = 0;
+        cycles += 184;
+        instructions += 15;
+    }
+    if (!result) {
+        unsigned level = s->wram[0xfcdb]++;
+        result = level + 1;
+        wram_wr32(s, 0xfce8, 0xc1f1be + 12 * level);
+        wram_wr32(s, 0xf2f8, 0xc181d2);
+        s->wram[0xfce7] = 1;
+        d[1] = (d[1] & 0xffff0000u) | 12;
+        cycles = 426;
+        instructions = 33;
+        if (result == 16) {
+            ng_bios_hle_video_write(m, 0, 0x7469);
+            ng_bios_hle_video_write(m, 2, 0x007b);
+            s->wram[0xfcdd] = 180;
+            s->wram[0xfcd9] = 8;
+            cycles = 532;
+            instructions = 39;
+        }
+    }
+    d[0] = (d[0] & 0xffff0000u) | result;
+    ng_bios_hle_set_regs(m, d, a);
+    ng_bios_hle_work(m, cycles, instructions);
+}
+
 /* Queue one two-tile FIX column every fourth VBlank. */
 static void logo_reveal(NgMachine *m)
 {
@@ -2918,6 +2973,11 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
             if (!s->wram[0xfcd8] && !s->wram[0xfcd9]) {
                 logo_begin(m);
             } else {
+                if (!s->wram[0xfcd8] && s->wram[0xfcd9] == 7) {
+                    logo_highlight(m);
+                    ng_set_pc(m, 0xc17e4c);
+                    return 1;
+                }
                 if (!s->wram[0xfcd8] && s->wram[0xfcd9] == 5) {
                     logo_reveal(m);
                     ng_set_pc(m, 0xc17e4c);
