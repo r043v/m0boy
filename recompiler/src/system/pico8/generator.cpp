@@ -91,6 +91,9 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
          * RAM is ample, under the block headers' 32 KiB ceiling */
         const unsigned heap = o.heap_bytes ? o.heap_bytes : pc ? 65536u : esp ? 22528u : aka ? 30720u : 18432u;
         config << "#ifndef P8_HEAP_BYTES /* the host harness takes more: its values are twice as large */\n#define P8_HEAP_BYTES " << heap << "\n#endif\n";
+        /* values on the Lua stack: PICO-8 recursion goes deep; the 72 of the runtime's default is what
+         * the 32 KiB consoles afford */
+        if (pc || aka) config << "#define P8_STACK_VALS 4096\n";
         if (pc || aka) {
             uint32_t identity = 2166136261u;
             for (const auto& path : {src / "p8_gen.c", src / "p8_cart.c"})
@@ -129,7 +132,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
               "add_executable(" + o.name + "_host p8_host.c ${SRC}/p8rt.c ${SRC}/p8gfx.c ${SRC}/p8lib.c ${SRC}/p8main.c ${SRC}/p8_audio.c\n"
               "    ${SRC}/p8_gen.c ${SRC}/p8_cart.c)\n"
               "target_include_directories(" + o.name + "_host PRIVATE ${SRC})\n"
-              "target_compile_definitions(" + o.name + "_host PRIVATE P8_HEAP_BYTES=2097152)\n"
+              "target_compile_definitions(" + o.name + "_host PRIVATE P8_HEAP_BYTES=2097152 P8_STACK_VALS=4096)\n"
               "target_compile_options(" + o.name + "_host PRIVATE -w)\ntarget_link_libraries(" + o.name + "_host PRIVATE m)\n"
               "# --save-state / --load-state: the heap holds absolute pointers, so every run at the same addresses\n"
               "if(CMAKE_SYSTEM_NAME STREQUAL \"Linux\")\n"

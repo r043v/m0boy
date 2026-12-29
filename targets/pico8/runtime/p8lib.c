@@ -5,6 +5,9 @@
 #include "p8_audio.h"
 #include "trigtables.h"
 #include <string.h>
+#if !defined(__arm__) && !defined(__XTENSA__)
+#include <stdio.h>
+#endif
 
 #define NUM(i, def) p8_arg_num(base, nargs, (i), (def))
 #define INT(i, def) p8_arg_int(base, nargs, (i), (def))
@@ -134,10 +137,39 @@ int n_type(Val *base, int nargs, Clo *cl) {
 
 static Val str_val(const char *s, size_t len) { return V_STR(p8_str_new(s, len)); }
 
+/* tostr(number, flags): 1 the 16.16 bits in hex, 2 the bits as one integer, 3 both */
+static int raw_to_str(char *buf, uint32_t bits, unsigned flags) {
+    int n = 0;
+    if (flags & 1) {
+        buf[n++] = '0';
+        buf[n++] = 'x';
+        for (int i = 28; i >= 0; i -= 4) {
+            if (i == 12 && !(flags & 2)) buf[n++] = '.';
+            buf[n++] = "0123456789abcdef"[(bits >> i) & 15];
+        }
+        return n;
+    }
+    uint32_t u = bits >> 31 ? 0u - bits : bits;
+    char digits[10];
+    int count = 0;
+    do { digits[count++] = (char)('0' + u % 10); u /= 10; } while (u);
+    if (bits >> 31) buf[n++] = '-';
+    while (count) buf[n++] = digits[--count];
+    return n;
+}
+
 int n_tostr(Val *base, int nargs, Clo *cl) {
     (void)cl;
     char buf[24];
     if (!nargs) { base[0] = str_val("", 0); return 1; }
+    if (nargs > 1 && base[0].t == P8_NUM) {
+        const unsigned flags = base[1].t == P8_NUM ? (unsigned)fix32_to_int(base[1].u.n) & 3u : base[1].t == P8_BOOL && base[1].u.b;
+        if (flags) {
+            const int n = raw_to_str(buf, (uint32_t)base[0].u.n, flags);
+            base[0] = str_val(buf, (size_t)n);
+            return 1;
+        }
+    }
     switch (base[0].t) {
     case P8_NUM: { int n = p8_fix_to_str(buf, base[0].u.n); base[0] = str_val(buf, (size_t)n); return 1; }
     case P8_STR: return 1;
@@ -553,6 +585,19 @@ int n_palt(Val *base, int nargs, Clo *cl) {
         p8_gfx_pal_changed();
         RET_BOOL(c & 0x10);
     }
+    return 0;
+}
+
+/* printh: the host's standard output; consoles have none */
+int n_printh(Val *base, int nargs, Clo *cl) {
+#if defined(__arm__) || defined(__XTENSA__)
+    (void)base; (void)nargs; (void)cl;
+#else
+    if (nargs && n_tostr(base, 1, cl) == 1) { /* one argument: the text, no flags */
+        fwrite(base[0].u.s->s, 1, base[0].u.s->len, stdout);
+        putchar('\n');
+    }
+#endif
     return 0;
 }
 
