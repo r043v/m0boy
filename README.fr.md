@@ -72,8 +72,8 @@ n'embarquent pas tous la même part de la machine : comparer les deux colonnes d
 | WonderSwan | 47,3 | 283 | × 6,0 |
 | Vectrex | 18,2 | 143 | × 7,9 |
 | Saturn (SH-2) | 104 | 352 | × 3,4 |
-| Game Boy Advance | — | — | — |
-| GP32 | — | — | — |
+| Game Boy Advance | 32,2 | 393 | × 12,2 |
+| GP32 | 33,3 | 453 | × 13,6 |
 | DOS | 19,3 | 337 | × 17,5 |
 | META firmware (Cortex-M0+) | 12,4 | 219 | × 17,6 |
 | Pokitto firmware (Cortex-M0+) | 19,4 | 252 | × 13,0 |
