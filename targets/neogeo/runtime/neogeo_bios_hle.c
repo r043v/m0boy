@@ -626,14 +626,14 @@ static void build_menu_messages(uint8_t *bytes)
     menu_word(&out, 0x2002); /* FIX columns are 32 words apart */
     menu_word(&out, 0x0101);
     menu_word(&out, 0xf20a); /* palette 15, page 2, ten tiles */
-    uint8_t *tiles = bytes + 0x1f340;
+    uint8_t *tiles = bytes + 0x1f400;
     for (unsigned row = 0; row < 3; ++row) {
         menu_word(&out, row ? 5 : 3);
         menu_word(&out, row ? 1 : 0x7000 + 15 * 32 + 22);
         menu_word(&out, row ? 6 : 4);
         if (!row) {
             menu_word(&out, 0xc1);
-            menu_word(&out, 0xf340);
+            menu_word(&out, 0xf400);
         }
         for (unsigned col = 0; col < 10; ++col) {
             unsigned tile = row * 10 + col;
@@ -643,6 +643,23 @@ static void build_menu_messages(uint8_t *bytes)
         }
     }
     menu_word(&out, 0);
+
+    /* The reveal uses word-sized FIX entries, separate from the byte list. */
+    out = bytes + 0x1f34a;
+    for (unsigned i = 0; i < 64; ++i) {
+        unsigned tile;
+        if (i < 23) tile = 5 + i + (i >= 11 ? 4 : 0);
+        else if (i == 23) tile = 0x40;
+        else if (i < 27) tile = 0x5e + i - 24;
+        else if (i < 31) tile = 0x7c + i - 27;
+        else if (i < 38) tile = 0x99 + i - 31;
+        else if (i == 38) tile = 0xff;
+        else if (i < 45) tile = 0xba + i - 39;
+        else if (i < 52) tile = 0xd9 + i - 45;
+        else if (i < 56) tile = 0xfa + i - 52;
+        else tile = 0x100 + i - 56;
+        menu_word(&out, 0xf000 | tile);
+    }
 }
 
 /* Direct launch fallback. The waiting menu intercepts this PC for request 1. */
@@ -2747,13 +2764,9 @@ static void logo_hold(NgMachine *m)
 }
 
 /* Apply the queued grayscale ramp one VBlank after each vertical zoom step. */
-static void logo_vertical_zoom(NgMachine *m, int growing)
+static void logo_palette(NgMachine *m, unsigned *cycles, unsigned *instructions)
 {
     NgState *s = ng_state(m);
-    uint32_t d[8], a[8];
-    ng_bios_hle_regs(m, d, a);
-    unsigned tick = ++s->wram[0xfcdd];
-    unsigned cycles = 208, instructions = 17;
     if (s->wram[0xfce7]) {
         unsigned level = s->wram[0xfcdb] - 1;
         if (level && level < 32) {
@@ -2781,9 +2794,62 @@ static void logo_vertical_zoom(NgMachine *m, int growing)
             }
         }
         s->wram[0xfce7] = 0;
-        cycles += 184;
-        instructions += 15;
+        *cycles += 184;
+        *instructions += 15;
     }
+}
+
+/* Queue one two-tile FIX column every fourth VBlank. */
+static void logo_reveal(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    unsigned tick = ++s->wram[0xfcdd];
+    unsigned cycles = 208, instructions = 17;
+    logo_palette(m, &cycles, &instructions);
+    unsigned result = tick & 3;
+    if (!result) {
+        uint32_t cursor = wram_rd32(s, 0xfdbe);
+        uint32_t source = wram_rd32(s, 0xfce2);
+        unsigned dest = wram_rd32(s, 0xfce0) >> 16;
+        wram_wr32(s, cursor, 0);
+        wram_wr32(s, cursor + 4, 0x03010002);
+        wram_wr32(s, cursor + 8, 0x01020003);
+        wram_wr32(s, cursor + 12, (dest << 16) | 4);
+        wram_wr32(s, cursor + 16, source);
+        s->wram[(cursor + 20) & 0xffff] = s->wram[(cursor + 21) & 0xffff] = 0;
+        wram_wr32(s, 0xfdbe, cursor + 22);
+        wram_wr32(s, 0xfce2, source + 4);
+        result = ++s->wram[0xfcdf];
+        dest = result == 15 ? 0x7192 : dest + 32;
+        s->wram[0xfce0] = dest >> 8;
+        s->wram[0xfce1] = dest;
+        cycles = 522;
+        instructions = 38;
+        if (result == 15) {
+            cycles += 14;
+            ++instructions;
+        } else if (result == 32) {
+            s->wram[0xfcd9] = 6;
+            s->wram[0xfcdd] = 20;
+            cycles += 30;
+            instructions += 2;
+        }
+    }
+    d[0] = (d[0] & 0xffff0000u) | result;
+    ng_bios_hle_set_regs(m, d, a);
+    ng_bios_hle_work(m, cycles, instructions);
+}
+
+static void logo_vertical_zoom(NgMachine *m, int growing)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    unsigned tick = ++s->wram[0xfcdd];
+    unsigned cycles = 208, instructions = 17;
+    logo_palette(m, &cycles, &instructions);
     d[0] = (d[0] & 0xffff0000u) | (tick & 1);
     if (!(tick & 1)) {
         unsigned level = s->wram[0xfcdb]++;
@@ -2845,6 +2911,11 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
             if (!s->wram[0xfcd8] && !s->wram[0xfcd9]) {
                 logo_begin(m);
             } else {
+                if (!s->wram[0xfcd8] && s->wram[0xfcd9] == 5) {
+                    logo_reveal(m);
+                    ng_set_pc(m, 0xc17e4c);
+                    return 1;
+                }
                 /* Both vertical zoom phases handle their deferred palette. */
                 if (!s->wram[0xfcd8] && (s->wram[0xfcd9] == 3 || s->wram[0xfcd9] == 4)) {
                     logo_vertical_zoom(m, s->wram[0xfcd9] == 4);
