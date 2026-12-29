@@ -362,39 +362,6 @@ static const Hook *hook_at(uint32_t pc)
     return NULL;
 }
 
-/* Reimplementation of SYSTEM_RETURN ($C112D2) as guest code placed at the
- * real BIOS address.  The routine is not a plain `rts`: it sets the contract
- * flags, asks for the VBlank handshake ($C1870C waits until SYSTEM_INT1
- * clears $10FE8C), then resets the stack, clears the registers and the
- * palette, runs the controller/VRAM purge tail and the BIOS launch dispatch
- * ($C11368 -> $C1137A/$C11168 tables).  Executing it on the CPU (rather than
- * charging it synchronously from C) is what keeps the hand-off cycle-exact:
- * it spans frame boundaries exactly like the real BIOS, so the VBlank IRQ
- * and the snapshots taken inside the palette clear / VBlank wait line up.
- * The bytes are canonical 68000 encodings of the same operations, not a copy
- * of the SNK image.  After the second VBlank wait the synthetic BIOS launches
- * the cart at $122 instead of entering the real BIOS attract/menu loop (the
- * HLE's delivery contract: no BIOS menu). */
-static const uint8_t handoff_code[] = {
-    0x13, 0xfc, 0x00, 0xff, 0x00, 0x10, 0xfe, 0xe1, 0x33, 0xfc, 0x40, 0x00,
-    0x00, 0x3c, 0x00, 0x06, 0x08, 0xb9, 0x00, 0x07, 0x00, 0x10, 0xfd, 0x80,
-    0x13, 0xc0, 0x00, 0x30, 0x00, 0x01, 0x33, 0xfc, 0x00, 0x07, 0x00, 0x3c,
-    0x00, 0x0c, 0x46, 0xfc, 0x20, 0x00, 0x4e, 0xba, 0x74, 0x0e, 0x13, 0xc0,
-    0x00, 0x3a, 0x00, 0x03, 0x4f, 0xf9, 0x00, 0x10, 0xf3, 0x00, 0x70, 0x00,
-    0x22, 0x00, 0x24, 0x00, 0x26, 0x00, 0x28, 0x00, 0x2a, 0x00, 0x2c, 0x00,
-    0x20, 0x40, 0x3e, 0x3c, 0x00, 0x1f, 0x43, 0xf9, 0x00, 0x40, 0x20, 0x00,
-    0x48, 0xe1, 0xfe, 0x80, 0x48, 0xe1, 0xfe, 0x80, 0x48, 0xe1, 0xfe, 0x80,
-    0x48, 0xe1, 0xfe, 0x80, 0x48, 0xe1, 0xfe, 0x80, 0x48, 0xe1, 0xfe, 0x80,
-    0x48, 0xe1, 0xfe, 0x80, 0x48, 0xe1, 0xfe, 0x80, 0x51, 0xcf, 0xff, 0xde,
-    /* $C18462: controller/slot purge */
-    0x4e, 0xba, 0x71, 0x16,
-    /* lea $10F300,a5; clr.b $AC2; move.l #$10FF00,$ABE */
-    0x4b, 0xf9, 0x00, 0x10, 0xf3, 0x00, 0x42, 0x2d,
-    0x0a, 0xc2, 0x2b, 0x7c, 0x00, 0x10, 0xff, 0x00, 0x0a, 0xbe,
-    /* $C13A3C then $C1839A: VRAM clear + LSP_1ST fills */
-    0x4e, 0xba, 0x26, 0xda, 0x4e, 0xba, 0x70, 0x34,
-    /* execution continues at $C11368 (the BIOS launch dispatch) */
-};
 /* $C11286..$C112D1: the real launch hand-off the BIOS runs after the
  * dispatch/menu code has chosen the game: it charges the IRQ ack, waits for
  * the next VBlank, publishes the soft-DIP/handshake bytes and selects the
@@ -412,15 +379,6 @@ static const uint8_t handoff_11286[] = {
     0x4e, 0xf8, 0x01, 0x22,
 };
 
-/* $C11368..$C11379 */
-static const uint8_t dispatch_call[] = {
-    0x48, 0x7a, 0xfd, 0xd8, 0x70, 0x00, 0x10, 0x2d, 0x0a, 0x81, 0xe5, 0x48,
-    0x20, 0x7b, 0x00, 0x04, 0x4e, 0xd0,
-};
-/* $C1137A table */
-static const uint8_t dispatch_table[] = {
-    0x00, 0xc1, 0x13, 0x96, 0x00, 0xc1, 0x14, 0x32, 0x00, 0xc1, 0x14, 0x9a,
-};
 /* $C11142..$C11167 */
 static const uint8_t sub_dispatch[] = {
     0x13, 0xc0, 0x00, 0x30, 0x00, 0x01, 0x2e, 0x7c, 0x00, 0x10, 0xf3, 0x00,
@@ -463,22 +421,6 @@ static const uint8_t handler_111a0[] = {
     0x10, 0x3c, 0x00, 0x01, 0x12, 0x00, 0x60, 0x00, 0x00, 0xc6, 0x1b, 0x7c,
     0x00, 0x01, 0x0a, 0x80, 0x42, 0x2d, 0x0b, 0xbf, 0x4e, 0xf9, 0x00, 0xc1,
     0x7e, 0x26, 0x3b, 0x7c, 0x00, 0x02, 0x0a, 0x80, 0x60, 0x00, 0xff, 0x68,
-};
-/* $C11396..$C11431 */
-static const uint8_t dispatch_11396[] = {
-    0x1b, 0x7c, 0x00, 0x01, 0x0b, 0xbf, 0x10, 0x39, 0x00, 0xd0, 0x01, 0x09,
-    0x0c, 0x00, 0x00, 0x08, 0x67, 0x36, 0x4e, 0xba, 0x0f, 0x2e, 0x4e, 0xba,
-    0x0f, 0x74, 0x13, 0xc0, 0x00, 0x3a, 0x00, 0x1d, 0x10, 0x39, 0x00, 0xd0,
-    0x01, 0x09, 0x52, 0x00, 0x13, 0xc0, 0x00, 0xd0, 0x01, 0x09, 0x13, 0xc0,
-    0x00, 0x3a, 0x00, 0x0d, 0x0c, 0x00, 0x00, 0x08, 0x64, 0x0e, 0x60, 0x06,
-    0x1b, 0x7c, 0x00, 0x01, 0x0a, 0x81, 0x42, 0x2d, 0x0b, 0xbf, 0x4e, 0x75,
-    0x10, 0x39, 0x00, 0x30, 0x00, 0x01, 0x02, 0x00, 0x00, 0x01, 0x67, 0x00,
-    0x7b, 0x8a, 0x4a, 0x79, 0x00, 0xd0, 0x00, 0x60, 0x66, 0x00, 0x00, 0x24,
-    0x1a, 0x39, 0x00, 0xd0, 0x00, 0x58, 0x6b, 0x1a, 0x13, 0xc0, 0x00, 0x3a,
-    0x00, 0x1d, 0x4e, 0xba, 0x0b, 0x8e, 0x13, 0xfc, 0x00, 0x03, 0x00, 0x32,
-    0x00, 0x00, 0x13, 0xc0, 0x00, 0x3a, 0x00, 0x0d, 0x60, 0xba, 0x1b, 0x7c,
-    0x00, 0x02, 0x0a, 0x81, 0x4e, 0xba, 0x0f, 0xa4, 0x1a, 0x39, 0x00, 0xd0,
-    0x01, 0x08, 0x42, 0x2d, 0x0b, 0xbf, 0x4e, 0xba, 0x12, 0x5c, 0x4e, 0x75,
 };
 /* $C17E26..$C17E65 */
 static const uint8_t menu_17e26[] = {
@@ -762,17 +704,13 @@ static void synth_rom(NgRom *rom)
     /* the reimplemented SYSTEM_RETURN and its VBlank wait, at the BIOS
      * addresses the game/BIOS call */
     memcpy(bytes + 0x11286, handoff_11286, sizeof handoff_11286);
-    memcpy(bytes + 0x112d2, handoff_code, sizeof handoff_code);
-    /* launch dispatch and the system services it calls, at their real
-     * addresses so every pc-relative branch/jump lands like the BIOS */
-    memcpy(bytes + 0x11368, dispatch_call, sizeof dispatch_call);
-    memcpy(bytes + 0x1137a, dispatch_table, sizeof dispatch_table);
+    /* system services of the launch, at their real addresses so every
+     * pc-relative branch/jump lands like the BIOS */
     memcpy(bytes + 0x11142, sub_dispatch, sizeof sub_dispatch);
     memcpy(bytes + 0x11168, sub_table, sizeof sub_table);
     memcpy(bytes + 0x11174, handler_11174, sizeof handler_11174);
     memcpy(bytes + 0x111a0, handler_111a0, sizeof handler_111a0);
     memcpy(bytes + 0x111ea, menu_111ea, sizeof menu_111ea);
-    memcpy(bytes + 0x11396, dispatch_11396, sizeof dispatch_11396);
     memcpy(bytes + 0x17e26, menu_17e26, sizeof menu_17e26);
     memcpy(bytes + 0x17e66, launch_jmp, sizeof launch_jmp);
     build_menu_messages(bytes);
@@ -3978,6 +3916,391 @@ static int bios_cart_header(NgMachine *m, uint32_t pc)
     return served;
 }
 
+/* The launch hand-off and its dispatch, served like bios_routine: one 68000 instruction per call, with
+ * its registers, flags, stack, bus accesses and time.
+ *   $C112D2  SYSTEM_RETURN: the contract byte $10FEE1, the VRAM modulo and mode registers, the
+ *            $10FD80 bit 7 cleared, the watchdog, then the VBlank wait ($C1870C, bios_routine); the
+ *            stack and registers reset, the palette $401FE0 down to $400000 cleared (8 predecrement
+ *            MOVEM, 32 laps), the controller purge ($C18462), a5 the BIOS work base $10F300 with the
+ *            user-request latch set, the FIX layer ($C13A3C) and the sprites ($C1839A), bios_video
+ *   $C11368  dispatch_call: the return address $C11142 pushed, a0 the handler of the request byte
+ *            $10FD81 in the table at $C1137A (seven entries), jmp (a0)
+ *   $C11396  request 0: the slot counter $D00109 at 8 makes the branch below; else the header tables
+ *            are saved ($C122D8, $C12322, bios_cart_header), the counter is written back and published
+ *            to $3A000D; below: the branch; then the path where the counter is 8: the bit 0 of the
+ *            watchdog read, the backup RAM words $D00060/$D00058, the sound ($C11F94, bios_sound) and
+ *            the sound command latch; or the request 2 with $C123C4 and $C1268A, not in the image */
+static const uint32_t launch_dispatch_table[7] = {
+    0x00c11396, 0x00c11432, 0x00c1149a, 0x00c11452, 0x00c114c8, 0x00c114e2, 0x00c114fc,
+};
+
+static int bios_handoff(NgMachine *m, uint32_t pc)
+{
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    unsigned cycles = 0, instructions = 0;
+    uint32_t next = 0;                 /* every case names the address that follows its words */
+    int served = 1, rts = 0;
+    ng_bios_hle_regs(m, d, a);
+    switch (pc) {
+    /* $C112D2: SYSTEM_RETURN, the first launch hand-off */
+    case 0xc112d2: {                            /* move.b #$FF,$0010FEE1 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        s->wram[0xfee1] = 0xff;
+        m68k_logic_sr(&sr, 0xff, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13FC); next = 0xc112da;
+        break;
+    }
+    case 0xc112da:                              /* move.w #$4000,$003C0006 */
+        video_port_write(m, 0x3c0006, 0x4000);
+        O(0x33FC); next = 0xc112e2;
+        break;
+    case 0xc112e2: {                            /* bclr.b #7,$0010FD80 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t old = (uint8_t)hle_bus_read(m, 0x10fd80, 1);
+        sr = (uint16_t)((sr & ~M68K_Z) | (old & 0x80 ? 0 : M68K_Z));
+        hle_bus_write(m, 0x10fd80, 1, old & 0x7f);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x08B9); next = 0xc112ea;
+        break;
+    }
+    case 0xc112ea: {                            /* move.b d0,$00300001: the watchdog */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x300001, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc112f0;
+        break;
+    }
+    case 0xc112f0:                              /* move.w #$0007,$003C000C */
+        video_port_write(m, 0x3c000c, 0x0007);
+        O(0x33FC); next = 0xc112f8;
+        break;
+    case 0xc112f8:                              /* move #$2000,sr */
+        ng_bios_hle_set_sr(m, 0x2000);
+        ng_bios_hle_regs(m, d, a);             /* a changed S bit swaps the stack pointers */
+        O(0x46FC); next = 0xc112fc;
+        break;
+    case 0xc112fc: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc1870c; break;   /* jsr the VBlank wait */
+    case 0xc11300: {                            /* move.b d0,$003A0003 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x3a0003, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc11306;
+        break;
+    }
+    case 0xc11306: a[7] = 0x10f300; O(0x4FF9); next = 0xc1130c; break;        /* lea $0010F300,a7 */
+    case 0xc1130c:                              /* moveq #$0,d0 */
+        d[0] = 0; { uint16_t sr = ng_bios_hle_sr(m); m68k_logic_sr(&sr, 0, 1); ng_bios_hle_set_sr(m, sr); }
+        O(0x7000); next = 0xc1130e;
+        break;
+    case 0xc1130e: case 0xc11310: case 0xc11312: case 0xc11314: case 0xc11316: case 0xc11318: {
+        const unsigned r = 1 + (pc - 0xc1130e) / 2;   /* move.l d0,d1..d6 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[r] = d[0];
+        m68k_logic_sr(&sr, d[r], 4);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x2000u | r); next = pc + 2;
+        break;
+    }
+    case 0xc1131a: a[0] = d[0]; O(0x2040); next = 0xc1131c; break;            /* movea.l d0,a0 */
+    case 0xc1131c: {                            /* move.w #$001F,d7 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[7] = (d[7] & 0xffff0000u) | 0x001f;
+        m68k_logic_sr(&sr, d[7], 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x3E3C); next = 0xc11320;
+        break;
+    }
+    case 0xc11320: a[1] = 0x402000; O(0x43F9); next = 0xc11326; break;        /* lea $00402000,a1 */
+    /* $C11326, then the seven unrolled copies up to $C11342: movem.l d0-d6/a0,-(a1), each register
+     * a long at a1 - 32 + 4 * (its rank), d0 first; the palette RAM, word by word */
+    case 0xc11326: case 0xc1132a: case 0xc1132e: case 0xc11332:
+    case 0xc11336: case 0xc1133a: case 0xc1133e: case 0xc11342: {
+        static const uint32_t regs[8] = {0, 1, 2, 3, 4, 5, 6, 0x100};   /* d0..d6, a0 */
+        a[1] = (a[1] - 32) & 0xffffff;
+        for (unsigned i = 0; i < 8; ++i) {
+            const uint32_t at = (a[1] + 4 * i) & 0xffffff, v = regs[i] == 0x100 ? a[0] : d[regs[i]];
+            ng_bios_hle_palette_write(m, (at & 0x1fff) >> 1, (uint16_t)(v >> 16));
+            ng_bios_hle_palette_write(m, ((at + 2) & 0x1fff) >> 1, (uint16_t)v);
+        }
+        MOVEM(0x48E1, 8); next = pc + 4;
+        break;
+    }
+    case 0xc11346:                              /* dbra d7,$C11326: 32 laps */
+        d[7] = (d[7] & 0xffff0000u) | ((d[7] - 1) & 0xffff);
+        if ((d[7] & 0xffff) != 0xffff) { next = 0xc11326; BR(10); } else { next = 0xc1134a; BR(14); }
+        break;
+    case 0xc1134a:                              /* jsr $C18462(pc): the controller purge */
+        a[7] = (a[7] - 4) & 0xffffff;
+        wram_wr32(s, a[7] & 0xffff, pc + 4);
+        O(0x4EBA); next = 0xc18462;
+        break;
+    case 0xc1134e: a[5] = 0x10f300; O(0x4BF9); next = 0xc11354; break;        /* lea $0010F300,a5 */
+    case 0xc11354: {                            /* clr.b $AC2(a5) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[5] + 0xac2, 1, 0);
+        m68k_logic_sr(&sr, 0, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x422D); next = 0xc11358;
+        break;
+    }
+    case 0xc11358:                              /* move.l #$0010FF00,$ABE(a5) */
+        wram_wr32(s, (a[5] + 0xabe) & 0xffff, 0x0010ff00);
+        O(0x2B7C); next = 0xc11360;
+        break;
+    case 0xc11360: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc13a3c; break;   /* jsr $C13A3C(pc) */
+    case 0xc11364: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc1839a; break;   /* jsr $C1839A(pc) */
+
+    /* $C11368: dispatch_call */
+    case 0xc11368:                              /* pea $C11142(pc) */
+        a[7] = (a[7] - 4) & 0xffffff;
+        wram_wr32(s, a[7] & 0xffff, pc + 2 - 0x228);
+        O(0x487A); next = 0xc1136c;
+        break;
+    case 0xc1136c:                              /* moveq #$0,d0 */
+        d[0] = 0; { uint16_t sr = ng_bios_hle_sr(m); m68k_logic_sr(&sr, 0, 1); ng_bios_hle_set_sr(m, sr); }
+        O(0x7000); next = 0xc1136e;
+        break;
+    case 0xc1136e: {                            /* move.b $A81(a5),d0: the request */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t v = (uint8_t)hle_bus_read(m, a[5] + 0xa81, 1);
+        d[0] = (d[0] & 0xffffff00u) | v;
+        m68k_logic_sr(&sr, v, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x102D); next = 0xc11372;
+        break;
+    }
+    case 0xc11372: {                            /* lsl.w #$2,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffff0000u) | m68k_shift_sr(&sr, 1, 1, d[0], 2, 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0xE548); next = 0xc11374;
+        break;
+    }
+    case 0xc11374: {                            /* movea.l $C1137A(pc,d0.w),a0 */
+        const int32_t index = (int16_t)d[0];
+        a[0] = index >= 0 && index < (int32_t)(4 * 7) ? launch_dispatch_table[index >> 2]
+                                                      : hle_bus_read(m, 0xc1137a + index, 4);
+        O(0x207B); next = 0xc11378;
+        break;
+    }
+    case 0xc11378: O(0x4ED0); next = a[0]; break;                          /* jmp (a0) */
+
+    /* $C11396: the request 0 */
+    case 0xc11396: {                            /* move.b #$1,$BBF(a5) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[5] + 0xbbf, 1, 1);
+        m68k_logic_sr(&sr, 1, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1B7C); next = 0xc1139c;
+        break;
+    }
+    case 0xc1139c: {                            /* move.b $00D00109,d0: the slot counter */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t v = (uint8_t)hle_bus_read(m, 0xd00109, 1);
+        d[0] = (d[0] & 0xffffff00u) | v;
+        m68k_logic_sr(&sr, v, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1039); next = 0xc113a2;
+        break;
+    }
+    case 0xc113a2: {                            /* cmpi.b #$8,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_cmp_sr(&sr, d[0], 8, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x0C00); next = 0xc113a6;
+        break;
+    }
+    case 0xc113a6:                              /* beq.b $C113DE */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 7)) { next = 0xc113de; BR(10); }
+        else { next = 0xc113a8; BR(8); }
+        break;
+    case 0xc113a8: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc122d8; break;   /* jsr $C122D8(pc) */
+    case 0xc113ac: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc12322; break;   /* jsr $C12322(pc) */
+    case 0xc113b0: {                            /* move.b d0,$003A001D */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x3a001d, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc113b6;
+        break;
+    }
+    case 0xc113b6: {                            /* move.b $00D00109,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t v = (uint8_t)hle_bus_read(m, 0xd00109, 1);
+        d[0] = (d[0] & 0xffffff00u) | v;
+        m68k_logic_sr(&sr, v, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1039); next = 0xc113bc;
+        break;
+    }
+    case 0xc113bc: {                            /* addq.b #1,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] = (d[0] & 0xffffff00u) | m68k_add_sr(&sr, d[0], 1, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x5200); next = 0xc113be;
+        break;
+    }
+    case 0xc113be: {                            /* move.b d0,$00D00109 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, 0xd00109, 1, d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc113c4;
+        break;
+    }
+    case 0xc113c4: {                            /* move.b d0,$003A000D */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x3a000d, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc113ca;
+        break;
+    }
+    case 0xc113ca: {                            /* cmpi.b #$8,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_cmp_sr(&sr, d[0], 8, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x0C00); next = 0xc113ce;
+        break;
+    }
+    case 0xc113ce:                              /* bcc.b $C113DE */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 4)) { next = 0xc113de; BR(10); }
+        else { next = 0xc113d0; BR(8); }
+        break;
+    case 0xc113d0: O(0x6006); next = 0xc113d8; break;                      /* bra.b $C113D8 */
+    case 0xc113d2: {                            /* move.b #$1,$A81(a5) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[5] + 0xa81, 1, 1);
+        m68k_logic_sr(&sr, 1, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1B7C); next = 0xc113d8;
+        break;
+    }
+    case 0xc113d8: {                            /* clr.b $BBF(a5) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[5] + 0xbbf, 1, 0);
+        m68k_logic_sr(&sr, 0, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x422D); next = 0xc113dc;
+        break;
+    }
+    case 0xc113dc: O(0x4E75); rts = 1; break;   /* rts */
+    /* the path taken when the slot counter is 8 */
+    case 0xc113de: {                            /* move.b $00300001,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t v = (uint8_t)hle_bus_read(m, 0x300001, 1);
+        d[0] = (d[0] & 0xffffff00u) | v;
+        m68k_logic_sr(&sr, v, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1039); next = 0xc113e4;
+        break;
+    }
+    case 0xc113e4: {                            /* andi.b #$1,d0 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        d[0] &= ~0xffu | 1u;
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x0200); next = 0xc113e8;
+        break;
+    }
+    case 0xc113e8:                              /* beq.w $C18F74 */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 7)) { next = 0xc18f74; BR(10); }
+        else { next = 0xc113ec; BR(12); }
+        break;
+    case 0xc113ec: {                            /* tst.w $00D00060 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        m68k_logic_sr(&sr, hle_bus_read(m, 0xd00060, 2), 2);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x4A79); next = 0xc113f2;
+        break;
+    }
+    case 0xc113f2:                              /* bne.w $C11418 */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 6)) { next = 0xc11418; BR(10); }
+        else { next = 0xc113f6; BR(12); }
+        break;
+    case 0xc113f6: {                            /* move.b $00D00058,d5 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t v = (uint8_t)hle_bus_read(m, 0xd00058, 1);
+        d[5] = (d[5] & 0xffffff00u) | v;
+        m68k_logic_sr(&sr, v, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1A39); next = 0xc113fc;
+        break;
+    }
+    case 0xc113fc:                              /* bmi.b $C11418 */
+        if (m68k_cc_sr(ng_bios_hle_sr(m), 11)) { next = 0xc11418; BR(10); }
+        else { next = 0xc113fe; BR(8); }
+        break;
+    case 0xc113fe: {                            /* move.b d0,$003A001D */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x3a001d, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc11404;
+        break;
+    }
+    case 0xc11404: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc11f94; break;   /* jsr $C11F94(pc) */
+    case 0xc11408: {                            /* move.b #$3,$00320000 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x320000, 3);
+        m68k_logic_sr(&sr, 3, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13FC); next = 0xc11410;
+        break;
+    }
+    case 0xc11410: {                            /* move.b d0,$003A000D */
+        uint16_t sr = ng_bios_hle_sr(m);
+        ng_poke(m, 0x3a000d, (uint8_t)d[0]);
+        m68k_logic_sr(&sr, d[0], 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x13C0); next = 0xc11416;
+        break;
+    }
+    case 0xc11416: O(0x60BA); next = 0xc113d2; break;                      /* bra.b $C113D2 */
+    /* the request 2: $C123C4 and $C1268A are not in the image, only the jump is served */
+    case 0xc11418: {                            /* move.b #$2,$A81(a5) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[5] + 0xa81, 1, 2);
+        m68k_logic_sr(&sr, 2, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1B7C); next = 0xc1141e;
+        break;
+    }
+    case 0xc1141e: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc123c4; break;   /* jsr $C123C4(pc) */
+    case 0xc11422: {                            /* move.b $00D00108,d5 */
+        uint16_t sr = ng_bios_hle_sr(m);
+        const uint8_t v = (uint8_t)hle_bus_read(m, 0xd00108, 1);
+        d[5] = (d[5] & 0xffffff00u) | v;
+        m68k_logic_sr(&sr, v, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x1A39); next = 0xc11428;
+        break;
+    }
+    case 0xc11428: {                            /* clr.b $BBF(a5) */
+        uint16_t sr = ng_bios_hle_sr(m);
+        hle_bus_write(m, a[5] + 0xbbf, 1, 0);
+        m68k_logic_sr(&sr, 0, 1);
+        ng_bios_hle_set_sr(m, sr);
+        O(0x422D); next = 0xc1142c;
+        break;
+    }
+    case 0xc1142c: bios_jsr(s, a, pc); O(0x4EBA); next = 0xc1268a; break;   /* jsr $C1268A(pc) */
+    case 0xc11430: O(0x4E75); rts = 1; break;   /* rts */
+    default:
+        served = 0;
+    }
+    if (served) {
+        ng_bios_hle_set_regs(m, d, a);
+        if (rts) ng_bios_hle_return(m); else ng_set_pc(m, next);
+        ng_bios_hle_work(m, cycles, instructions);
+    }
+    return served;
+}
+
 int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
 {
     (void)op;
@@ -4064,7 +4387,7 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
         return 1;                       /* launched: PC is now $122 */
     }
     if (!h->keep_rom && (bios_routine(m, pc) || bios_video(m, pc) || bios_sound(m, pc) ||
-                        bios_cart_header(m, pc))) return 1;
+                        bios_cart_header(m, pc) || bios_handoff(m, pc))) return 1;
     if (pc == 0xc18462 && !h->keep_rom) {
         controller_setup(m, 0, 0);
         ng_bios_hle_return(m);
