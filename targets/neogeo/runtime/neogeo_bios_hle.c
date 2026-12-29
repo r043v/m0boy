@@ -2372,6 +2372,7 @@ static void logo_finish_setup(NgMachine *m)
     d[1] = 12;
     d[2] = blank;
     d[6] = 0xffff;
+    d[7] = 0xffff; /* MOVEQ #17,D7 at $C17FF0, then DBRA through -1. */
     a[1] = 0x3c0002;
     /* The palette selection subroutine returns to the phase update. */
     wram_wr32(s, a[7] - 4, 0xc18000);
