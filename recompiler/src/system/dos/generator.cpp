@@ -282,6 +282,11 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
         }
         write(src / "dos_config.h", config);
         copy_template(tpl / "host" / "dos_gen_host.c", o.output / "host" / "dos_gen_host.c");
+        /* the window every m0boy program opens */
+        for (const char* name : {"dos_window.c", "dos_window.h"})
+            copy_template(tpl / "host" / name, o.output / "host" / name);
+        for (const char* name : {"pc_frontend.c", "pc_frontend.h"})
+            copy_template(tpl.parent_path() / "consoles/pc" / name, o.output / "host" / name);
         std::string sources = "${SRC}/dos_x86.c ${SRC}/dos_le.c ${SRC}/dos_services.c "
                               "${SRC}/dos_stk.c ${SRC}/dos_assets.c ${SRC}/dos_cart.c";
         if (!native_source.empty()) sources += " ${SRC}/dos_gen.c";
@@ -294,7 +299,13 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
               "target_include_directories(" + o.name + "_host PRIVATE ${SRC})\n"
               "target_compile_definitions(" + o.name + "_host PRIVATE" + defs + ")\n"
               "target_compile_options(" + o.name + "_host PRIVATE -O2 -w)\n"
-              "target_link_libraries(" + o.name + "_host PRIVATE m)\n");
+              "target_link_libraries(" + o.name + "_host PRIVATE m)\n"
+              "find_package(SDL2 QUIET)\n"
+              "if(SDL2_FOUND)\n"
+              "    target_sources(" + o.name + "_host PRIVATE dos_window.c pc_frontend.c)\n"
+              "    target_compile_definitions(" + o.name + "_host PRIVATE DOS_HOST_SDL=1)\n"
+              "    target_link_libraries(" + o.name + "_host PRIVATE SDL2::SDL2)\n"
+              "endif()\n");
         write(o.output / "dos-project.txt", "desktop\n");
         write(o.output / "README.md",
               "# DOS project: " + o.name + "\n\n"
@@ -302,7 +313,7 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
               (native_source.empty() ? std::string("interpreter, --interp")
                                      : std::string("translated regions + interpreter fallback")) +
               ").\n\nHost: cmake -G Ninja -S host -B host/build && ninja -C host/build\n"
-              "Run: host/build/" + o.name + "_host [--steps N] [--frames N] [--interp] "
+              "Run: host/build/" + o.name + "_host [--video] [--steps N] [--frames N] [--interp] "
               "[--ram-dump f] [--ppm f]\n");
         return true;
     } catch (const std::exception& e) {

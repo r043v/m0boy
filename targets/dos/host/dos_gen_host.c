@@ -5,7 +5,8 @@
  * --ram-dump/--ppm give the RAM and VGA mode 13h image.  M0_COVERAGE=... writes
  * the interpreted instruction heads in deepeel's coverage v1 format.
  * --capture F records the machine (DRP1 stream, `desync ingest`) every
- * --capture-every instructions, in deepeel's DOS `cpu` and `ram` layout. */
+ * --capture-every instructions, in deepeel's DOS `cpu` and `ram` layout.
+ * --video opens the common PC window (dos_window.c). */
 #include "dos_hash.h"
 #include "dos_le.h"
 #include "dos_services.h"
@@ -14,6 +15,9 @@
 #include "dos_gen.h"
 #endif
 #include "m0_partial_cov.h"
+#ifdef DOS_HOST_SDL
+#include "dos_window.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +38,9 @@ typedef struct {
     uint32_t *source;
     uint64_t audio_hash;
     uint64_t audio_frames;
+#ifdef DOS_HOST_SDL
+    SDL_AudioDeviceID audio;
+#endif
 } DosGenHost;
 
 static uint8_t read_ram(void *context, uint32_t linear) {
@@ -50,6 +57,9 @@ static void host_audio(void *context, const int16_t *samples, unsigned frames) {
     DosGenHost *host = context;
     host->audio_hash = dos_hash64(host->audio_hash, samples, (size_t)frames * 4u);
     host->audio_frames += frames;
+#ifdef DOS_HOST_SDL
+    if (host->audio) pc_audio_queue(host->audio, samples, frames * 2, DOS_AUDIO_RATE);
+#endif
 }
 
 /* One DRP1 frame: the registers, then the first MiB (deepeel's DOS RAM). */
@@ -98,8 +108,10 @@ int main(int argc, char **argv) {
     uint64_t clock_limit = UINT64_MAX;
     const char *ram_dump = NULL, *ppm_path = NULL, *capture_path = NULL;
     uint64_t capture_every = 1;
+    int video = 0, bounded = 0;
     for (int i = 1; i < argc; ++i) {
-        if (!strcmp(argv[i], "--steps") && i + 1 < argc) steps = strtoull(argv[++i], NULL, 0);
+        if (!strcmp(argv[i], "--steps") && i + 1 < argc) steps = strtoull(argv[++i], NULL, 0), bounded = 1;
+        else if (!strcmp(argv[i], "--video")) video = 1;
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc)
             clock_limit = strtoull(argv[++i], NULL, 0) * (uint64_t)DOS_FRAME_STEPS;
         else if (!strcmp(argv[i], "--ram-dump") && i + 1 < argc) ram_dump = argv[++i];
@@ -111,12 +123,19 @@ int main(int argc, char **argv) {
             dos_native = 0;
 #endif
         } else {
-            fprintf(stderr, "usage: %s [--steps N] [--frames N] [--interp] "
+            fprintf(stderr, "usage: %s [--steps N] [--frames N] [--video] [--interp] "
                             "[--ram-dump F] [--ppm F] [--capture F [--capture-every N]]\n", argv[0]);
             return 2;
         }
     }
+    if (video && !bounded) steps = UINT64_MAX;
     if (clock_limit < steps) steps = clock_limit;
+#ifndef DOS_HOST_SDL
+    if (video) {
+        fprintf(stderr, "dos_gen_host: SDL2 video is unavailable in this build\n");
+        return 2;
+    }
+#endif
     uint8_t *ram = calloc(RAM_SIZE, 1);
     uint32_t *source = malloc((size_t)RAM_SIZE * sizeof *source);
     if (!ram || !source) return 2;
@@ -160,6 +179,16 @@ int main(int argc, char **argv) {
         fputs("DRP1", capture);
     }
     DosX86Result result = DOS_X86_OK;
+#ifdef DOS_HOST_SDL
+    static DosDisplay display;
+    if (video) {
+        if (!dos_window_open(&display)) {
+            fprintf(stderr, "dos_gen_host: SDL2: %s\n", SDL_GetError());
+            return 1;
+        }
+        host.audio = pc_audio_open(DOS_AUDIO_RATE);
+    }
+#endif
     while (step < steps && result == DOS_X86_OK) {
         if (capture && step >= capture_at) {
             capture_frame(capture, (uint32_t)step + 1, &cpu, ram); /* frames count from 1 */
@@ -170,8 +199,15 @@ int main(int argc, char **argv) {
             uint64_t ran = 0;
             /* a capture stops the translated code on its boundary */
             const uint64_t stop = capture && capture_at < steps ? capture_at : steps;
-            if (dos_gen_step(&cpu, &bus, stop - step, &ran)) {
+            uint64_t slice = stop - step;
+#ifdef DOS_HOST_SDL
+            if (video) slice = dos_window_slice(&display, &cpu, slice);
+#endif
+            if (dos_gen_step(&cpu, &bus, slice, &ran)) {
                 step += ran;
+#ifdef DOS_HOST_SDL
+                if (video && !dos_window_run(&display, &services, &bus, &cpu, ram)) break;
+#endif
                 continue;
             }
         }
@@ -189,8 +225,16 @@ int main(int argc, char **argv) {
         result = dos_x86_execute(&cpu, &bus, NULL);
         if (result != DOS_X86_OK) break;
         ++step;
+#ifdef DOS_HOST_SDL
+        if (video && !dos_window_run(&display, &services, &bus, &cpu, ram)) break;
+#endif
     }
     if (capture) fclose(capture);
+#ifdef DOS_HOST_SDL
+    if (host.audio) SDL_CloseAudioDevice(host.audio);
+    host.audio = 0;
+    if (video) dos_window_close(&display);
+#endif
     const uint32_t run_hash = dos_hash_u32_32(dos_image_hash(&services, ram, RAM_SIZE),
                                               (uint32_t)host.audio_hash)
                               ^ (uint32_t)(host.audio_hash >> 32);
