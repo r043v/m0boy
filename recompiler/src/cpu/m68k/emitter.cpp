@@ -756,7 +756,7 @@ void Emitter::plan() {
  * commits its cycles around them.  Memory (VDP status, HV counter, the Z80 sync behind a bus read) does the same, but its
  * region form commits by itself, when an access leaves plain memory (m68k_native.h). */
 bool reaches_clock(const std::string &body) {
-    for (const char *h : {"m68k_transfer_error(", "m68k_operand_error(", "m68k_branch_error(", "m68k_exception(", "m68k_mulu(", "m68k_muls(", "m68k_divu(", "m68k_divs(", "m68k_set_sr("})
+    for (const char *h : {"m68k_exception(", "m68k_mulu(", "m68k_muls(", "m68k_divu(", "m68k_divs(", "m68k_set_sr("})
         if (body.find(h) != std::string::npos) return true;
     return false;
 }
@@ -781,6 +781,35 @@ std::string region_flags(std::string body) {
     replace_all(body, "m68k_cc(m, ", "m68k_cc_sr(sr_, ");
     replace_all(body, "m->sr", "sr_");
     replace_all(body, "goto dyn;", "goto dyn_sr;");
+    return body;
+}
+
+/* Address errors are cold paths that leave the region: SR is published there only, and read back for the ways on that
+ * end in dyn_sr. */
+void sync_faults(std::string &body) {
+    for (const char *h : {"m68k_transfer_error(", "m68k_operand_error(", "m68k_branch_error("})
+        for (size_t at = 0; (at = body.find(h, at)) != std::string::npos;) {
+            body.insert(at, "m->sr = sr_, ");
+            at += std::strlen("m->sr = sr_, ");
+            size_t end = body.find('(', at), depth = 0;
+            do depth += body[end] == '(' ? 1 : body[end] == ')' ? size_t(-1) : 0; while (++end < body.size() && depth);
+            body.insert(end, ", sr_ = m->sr");
+            at = end;
+        }
+}
+/* The body without its odd-address guards, and where the last one ended in the original: their way out owes no flag of
+ * this instruction as long as they come before its flag helper. */
+std::string without_guards(std::string body, size_t &last) {
+    size_t removed = 0;
+    last = 0;
+    for (size_t at; (at = body.find(" & 1u) {")) != std::string::npos;) {
+        const size_t from = body.rfind("if (", at);
+        size_t end = body.find('{', at), depth = 0;
+        do depth += body[end] == '{' ? 1 : body[end] == '}' ? size_t(-1) : 0; while (++end < body.size() && depth);
+        last = from + removed + (end - from);
+        removed += end - from;
+        body.erase(from, end - from);
+    }
     return body;
 }
 
@@ -825,7 +854,9 @@ Flags deferrable_flags(std::string &body, const std::string &n) {
         at = p;
         op = h;
     }
-    if (op.empty() || !flags_killed(body) || body.find("sr_", body.find("sr_") + 1) != std::string::npos) return f;
+    size_t guarded = 0;
+    const std::string plain = without_guards(body, guarded);
+    if (op.empty() || at < guarded || !flags_killed(plain) || plain.find("sr_", plain.find("sr_") + 1) != std::string::npos) return f;
     /* the arguments, split at the commas outside parentheses */
     const size_t open = body.find('(', at), first = body.find(", ", open) + 2;
     std::vector<std::string> args{""};
@@ -981,6 +1012,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
             }
         }
     }
+    for (size_t i = 0; i < addrs.size(); ++i)
+        if (!clocked[i]) sync_faults(bodies[i]);
     const auto differs = [&](const Ins &in) {
         std::string s = "memcmp(code + " + hx(in.addr - base_) + ", \"";
         for (uint32_t k = in.addr; k < in.next; ++k) { char b[8]; std::snprintf(b, sizeof b, "\\%03o", rom_[k - base_]); s += b; }
@@ -1052,7 +1085,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
             continue;
         } else {
             if (in.op == 0x4e75u) {
-                o << " " << body << (calls ? " goto returned;\n" : " goto dyn;\n");
+                o << " " << body << (calls ? " /* direct return */ goto returned;\n" : " goto dyn;\n");
                 continue;
             }
             o << " " << body << "\n";
