@@ -1120,8 +1120,41 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
         auto it = owner.find({page, mode});
         return it == owner.end() ? "0" : fmt("region_%s_%08x", kMode[mode], it->second.first * PAGE);
     };
-    if (!regions.empty()) out << "static Page find(uint32_t pc, bool is_thumb)\n{\n    switch (pc / PAGE_BYTES) {\n";
+    if (!regions.empty()) out << "static Page find(uint32_t pc, bool is_thumb)\n{\n";
+    // Use one range check on the port's hot path. Keep sparse outliers
+    // in the switch and limit the table to two slots per covered page per ISA.
+    uint32_t base = 0, span = 0;
+    if (options.port) {
+        size_t best = 0;
+        for (auto first = regions.begin(); first != regions.end();) {
+            const uint32_t start = *first;
+            auto last = first++;
+            size_t count = 1;
+            while (first != regions.end() && *first - *last <= 16) {
+                last = first++;
+                ++count;
+            }
+            const uint32_t length = *last - start + 1;
+            if (count >= 8 && length <= 2 * count && count > best) {
+                best = count;
+                base = start;
+                span = length;
+            }
+        }
+    }
+    if (span) {
+        out << "    static Page const table[][2] = {\n";
+        for (auto it = regions.find(base); it != regions.end() && *it - base < span; ++it)
+            out << fmt("        [%u] = {", *it - base) << function(*it, ARM) << ", "
+                << function(*it, THUMB) << "},\n";
+        out << "    };\n"
+               "    unsigned page = pc / PAGE_BYTES;\n"
+            << fmt("    unsigned index = page - 0x%xu;\n", base)
+            << "    if (index < sizeof table / sizeof *table) return table[index][is_thumb];\n"
+               "    switch (page) {\n";
+    } else if (!regions.empty()) out << "    switch (pc / PAGE_BYTES) {\n";
     for (uint32_t page : regions) {
+        if (page - base < span) continue;
         const auto arm = function(page, ARM), thumb = function(page, THUMB);
         out << fmt("    case 0x%xu: return is_thumb ? ", page) << thumb << " : " << arm << ";\n";
     }
