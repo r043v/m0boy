@@ -1097,7 +1097,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
             continue;
         } else {
             if (in.op == 0x4e75u) {
-                o << " " << body << (calls ? " /* direct return */ goto returned;\n" : " goto dyn;\n");
+                /* an unrewritten body left the flags in m->sr; otherwise they are still in sr_ */
+                o << " " << body << (calls ? " /* direct return */ goto returned;\n" : flushes ? " goto dyn;\n" : " goto dyn_sr;\n");
                 continue;
             }
             o << " " << body << "\n";

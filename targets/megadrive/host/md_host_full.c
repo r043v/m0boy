@@ -42,6 +42,8 @@ static int write_ppm(const char *path, const uint32_t *pixels) {
     return fclose(f) == 0;
 }
 
+extern int md_lockstep;
+
 int main(int argc, char **argv) {
     unsigned frames = 60;
     int interp = 0, norender = 0;
@@ -50,8 +52,9 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--interp")) interp = 1;
         else if (!strcmp(argv[i], "--no-render")) norender = 1;
+        else if (!strcmp(argv[i], "--lockstep")) md_lockstep = 1;
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm = argv[++i];
-        else { fprintf(stderr, "usage: md_host [--frames N] [--interp] [--ppm FILE] [--no-render]\n"); return 2; }
+        else { fprintf(stderr, "usage: md_host [--frames N] [--interp] [--ppm FILE] [--no-render] [--lockstep]\n"); return 2; }
     }
     MdFull *m = (MdFull *)calloc(1, sizeof *m);
     uint32_t *pixels = (uint32_t *)calloc(320u * 240u, sizeof *pixels);

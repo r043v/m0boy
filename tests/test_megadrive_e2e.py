@@ -211,6 +211,20 @@ def sram_read_image():
     return bytes(rom)
 
 
+def rts_flags_image():
+    """The flags a subroutine sets just before RTS decide the caller's Bcc."""
+    rom = bytearray(rom_image())
+    emit_words(rom, 0x200, [0x7001,                     # MOVEQ #1,D0: Z clear
+                            0x4eb9, 0x0000, 0x0300,     # JSR $300
+                            0x6702,                     # BEQ.S over the count
+                            0x5241,                     # ADDQ.W #1,D1: a lost Z lands here
+                            0x23fc, 0xc000, 0x0000, 0x00c0, 0x0004,   # CRAM address 0
+                            0x33c1, 0x00c0, 0x0000,     # MOVE.W D1: the backdrop
+                            0x60e2])                    # BRA.S $200
+    emit_words(rom, 0x300, [0x7a00, 0x4e75])            # MOVEQ #0,D5; RTS
+    return bytes(rom)
+
+
 def run(*args, success=True, env=None):
     result = subprocess.run([str(x) for x in args], text=True, capture_output=True, env=env)
     if (result.returncode == 0) != success:
@@ -345,9 +359,9 @@ def main():
         # Random 68000 code (tests/md_fixture.py): the C from the static walk
         # alone and the C from an interpreter profile end on the
         # interpreter's run, image and sound; the profiled one never falls back.
-        for seed in (1, 2, 3):
+        for seed in (1, 2, 3, "rts_flags"):
             rand_rom = work / f"random{seed}.md"
-            rand_rom.write_bytes(random_code_image(seed))
+            rand_rom.write_bytes(rts_flags_image() if seed == "rts_flags" else random_code_image(seed))
             rand_pc = work / f"random{seed}_pc"
             run(exe, rand_rom, "--system", "megadrive", "--target", "pc", "-o", rand_pc)
             run("cmake", "-G", "Ninja", "-S", rand_pc, "-B", rand_pc / "build")

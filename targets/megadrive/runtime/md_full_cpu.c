@@ -95,6 +95,53 @@ static unsigned irq_latched_level(const MdFull *m) {
     return 0;
 }
 
+/* --lockstep: every native step is replayed by the interpreter from the same
+ * state up to the same cycle; the first difference is reported once. */
+int md_lockstep;
+static void step_checked(MdFull *m) {
+    static MdFull *before, *after;
+    if (!before) { before = malloc(sizeof *before); after = malloc(sizeof *after); }
+    if (md_lockstep != 1 || !before || !after) { md_full_step_native(m); return; }
+    memcpy(before, m, sizeof *m);
+    md_full_step_native(m);
+    memcpy(after, m, sizeof *m);
+    memcpy(m, before, sizeof *m);
+    while (!m->fault && m->frame_cycles < after->frame_cycles) md_full_step_interp(m);
+    const char *what = NULL;
+    if (m->pc != after->pc) what = "pc";
+    /* the CCR may differ where the translator proved the flags dead */
+    else if ((m->sr ^ after->sr) & 0xff00u) what = "sr";
+    else if (memcmp(m->d, after->d, sizeof m->d)) what = "d";
+    else if (memcmp(m->a, after->a, sizeof m->a)) what = "a";
+    else if (m->frame_cycles != after->frame_cycles) what = "cycles";
+    else if (memcmp(m->ram, after->ram, sizeof m->ram)) what = "ram";
+    else if (memcmp(m->vram, after->vram, sizeof m->vram)) what = "vram";
+    else if (memcmp(m->vdp_reg, after->vdp_reg, sizeof m->vdp_reg)) what = "vdp_reg";
+    else if (memcmp(m->cram, after->cram, sizeof m->cram)) what = "cram";
+    else if (memcmp(m->vsram, after->vsram, sizeof m->vsram)) what = "vsram";
+    else if (memcmp(m->zram, after->zram, sizeof m->zram)) what = "zram";
+    /* CCR: only when the next instruction reads it (Bcc, Scc, DBcc) */
+    if (!what && m->sr != after->sr && m->pc < 0x400000u && m->pc + 1u < md_rom_size && !(m->pc & 1u)) {
+        const unsigned op = (unsigned)md_rom[m->pc] << 8 | md_rom[m->pc + 1u];
+        if (((op >> 12) == 6 && ((op >> 8) & 15u) >= 2u) || ((op >> 12) == 5 && (op & 0xc0u) == 0xc0u && (op & 0x0f00u) >= 0x0200u))
+            what = "ccr";
+    }
+    if (what) {
+        md_lockstep = 2;
+        fprintf(stderr, "lockstep: frame %u entry %06x: %s differs\n", (unsigned)before->frames, (unsigned)before->pc, what);
+        fprintf(stderr, "  native pc %06x sr %04x cycles %u\n  interp pc %06x sr %04x cycles %u\n",
+                (unsigned)after->pc, (unsigned)after->sr, (unsigned)after->frame_cycles,
+                (unsigned)m->pc, (unsigned)m->sr, (unsigned)m->frame_cycles);
+        for (unsigned i = 0; i < 8; i++) {
+            if (m->d[i] != after->d[i]) fprintf(stderr, "  d%u native %08x interp %08x\n", i, (unsigned)after->d[i], (unsigned)m->d[i]);
+            if (m->a[i] != after->a[i]) fprintf(stderr, "  a%u native %08x interp %08x\n", i, (unsigned)after->a[i], (unsigned)m->a[i]);
+        }
+        for (unsigned i = 0; i < sizeof m->ram; i++)
+            if (m->ram[i] != after->ram[i]) { fprintf(stderr, "  ram %06x native %02x interp %02x\n", 0xff0000u + i, after->ram[i], m->ram[i]); break; }
+    }
+    memcpy(m, after, sizeof *m);
+}
+
 static void run_until(MdFull *m, uint32_t end, int native, uint32_t master_end) {
     static int latency = -1;
     if (latency < 0) latency = getenv("MD_IRQ_IMMEDIATE") == NULL;   /* default: the reference latency */
@@ -108,7 +155,7 @@ static void run_until(MdFull *m, uint32_t end, int native, uint32_t master_end) 
                  * entry (a region leaves after it, no idle loop spins).  Masked: run on, the code leaves
                  * right after any instruction that lowers the mask. */
                 m->slice_limit = latched > ((m->sr >> 8) & 7u) ? m->frame_cycles : end;
-                if (native) md_full_step_native(m); else md_full_step_interp(m);
+                if (native) { if (md_lockstep) step_checked(m); else md_full_step_native(m); } else md_full_step_interp(m);
                 if (m->fault) break;
                 if (latched > ((m->sr >> 8) & 7u)) interrupt(m);
                 continue;
@@ -116,7 +163,7 @@ static void run_until(MdFull *m, uint32_t end, int native, uint32_t master_end) 
         } else interrupt(m);
         if (m->stopped) { m68k_spend(m, end - m->frame_cycles); break; }
         m->slice_limit = end;
-        if (native) md_full_step_native(m); else md_full_step_interp(m);
+        if (native) { if (md_lockstep) step_checked(m); else md_full_step_native(m); } else md_full_step_interp(m);
         if (m->instructions > 2000000000u) { m->fault = 6; break; }
     }
 }
