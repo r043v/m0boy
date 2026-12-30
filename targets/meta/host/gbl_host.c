@@ -45,6 +45,9 @@
 
 #include <setjmp.h>
 #include <stdio.h>
+#if GBL_SGB
+#include "gbl_sgb.h"
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -490,6 +493,15 @@ static void finish(void) {
     if (wav) { wav_header(); fclose(wav); }
     printf("frames %u run_hash %016llx interp_instrs %u\n", f,
            (unsigned long long)run_hash, gbl_interp_instrs);
+#if GBL_SGB
+    /* sound, data transfer and SNES code commands: a game using them shows here */
+    if (gbl_sgb_core() && gbl_sgb_core()->ignored) {
+        printf("sgb_ignored %u commands", (unsigned)gbl_sgb_core()->ignored);
+        for (unsigned c = 0; c < 32; c++)
+            if (gbl_sgb_core()->ignored_ids >> c & 1) printf(" %02x", c);
+        printf("\n");
+    }
+#endif
     uint64_t wh = 1469598103934665603ull;
     for (uint32_t i = 0; i < wram_hash_bytes && i < 0x2000; i++) { wh ^= gbl_wram[i]; wh *= 1099511628211ull; }
     printf("wram_hash %016llx\n", (unsigned long long)wh);

@@ -18,6 +18,7 @@ typedef struct {
     uint16_t map[32 * 32];  /* PCT_TRN: its tile map... */
     uint16_t border[3 * 16];/* ...and SNES palettes 4-6 */
     uint32_t ignored;       /* complete commands this module does not run */
+    uint32_t ignored_ids;   /* one bit per command number among them */
     uint16_t system[512][4]; /* PAL_TRN: the palettes PAL_SET picks from */
     uint8_t files[45][90];  /* ATTR_TRN: the screens ATTR_SET picks from */
 } GblSgb;

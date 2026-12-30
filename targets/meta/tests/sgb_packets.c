@@ -100,7 +100,7 @@ int main(void) {
     memset(p, 0, sizeof p);
     p[0] = 0x08 << 3 | 2;
     CHECK(send(&s, p) == -1);
-    CHECK(send(&s, p) == 0x08 && s.ignored == 1);
+    CHECK(send(&s, p) == 0x08 && s.ignored == 1 && s.ignored_ids == 1u << 0x08);
     printf("sgb packets ok\n");
     return 0;
 }

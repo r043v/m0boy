@@ -136,7 +136,7 @@ static int run(GblSgb *s) {
         if (s->packet[1] & 0x40) s->mask = 0;
         break;
     case 0x17: s->mask = s->packet[1] & 3; break;
-    default: s->ignored++; break;
+    default: s->ignored++; s->ignored_ids |= 1u << command; break;
     }
     return command;
 }
