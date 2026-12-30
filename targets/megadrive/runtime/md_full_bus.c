@@ -108,17 +108,15 @@ static unsigned vdp_line(const MdFull *m) {
     return (vdp_master_time(m) / (m->line_master ? m->line_master : 3420u) + (m->gpgx_bus ? md_frame_lines(m) - 1 : md_active_lines(m))) % md_frame_lines(m);
 }
 
-static uint16_t vdp_status(const MdFull *m) {
+static void fifo_update(MdFull *m, int write);
+
+static uint16_t vdp_status(MdFull *m) {
     const unsigned line = vdp_line(m), active = md_active_lines(m);
     const unsigned odd = (m->vdp_reg[12] & 2u) && (m->frames & 1u); /* interlaced: the odd field */
     unsigned fifo = 0;
     if (md_gpgx_clock(m)) {
-        /* The head is the oldest entry, its predecessor the newest. */
-        const uint32_t now = vdp_master_time(m);
-        if (m->fifo_frame != m->frames || m->fifo_ready[(m->fifo_head + 3u) & 3u] <= now)
-            fifo = 0x0200u;
-        else if (m->fifo_ready[m->fifo_head] > now)
-            fifo = 0x0100u;
+        fifo_update(m, 0);
+        fifo = !m->fifo_count ? 0x0200u : m->fifo_count == 4 ? 0x0100u : 0;
     }
     return (uint16_t)(0x3400u | fifo | (m->gens_dma && m->gdma_rem ? 0x0002u : 0u) | (line >= active ? 0x0008u : 0u) |
                       (line >= active && m->irq_pending ? 0x0080u : 0u) | (odd ? 0x0010u : 0u) | (m->mul_fixed & MD_PAL));
@@ -433,6 +431,7 @@ static void vdp_control(MdFull *m, uint16_t v) {
     if (!m->vdp_pending) { m->vdp_first = v; m->vdp_pending = 1; return; }
     m->vdp_addr = (m->vdp_first & 0x3fffu) | ((v & 3u) << 14);
     m->vdp_code = (uint8_t)((m->vdp_first >> 14) | ((v >> 2) & 0x3cu));
+    m->fifo_word_access = (m->vdp_code & 15u) >= 3u;
     m->vdp_pending = 0;
     if ((m->vdp_code & 0x20u) && (m->vdp_reg[1] & 0x10u)) vdp_dma(m);   /* DMA enable bit: with it clear the command only sets the address */
 }
@@ -500,12 +499,48 @@ void md_full_write8(MdFull *m, uint32_t addr, uint8_t v) {
     m->fault = 1; m->fault_pc = m->pc; m->slice_limit = 0;
 }
 
+static const uint16_t fifo_narrow[] = {230,510,810,970,1130,1450,1610,1770,2090,2250,2410,2730,2890,3050,3350,3370};
+static const uint16_t fifo_wide[] = {352,820,948,1076,1332,1460,1588,1844,1972,2100,2356,2484,2612,2868,2996,3124,3364,3380};
+
+/* GPGX applies the current command width to all unconsumed slots.
+ * Keep a half-finished VRAM word until a complete word can leave. */
+static void fifo_update(MdFull *m, int write) {
+    unsigned wide = m->vdp_reg[12] & 1u;
+    const uint16_t *slots = wide ? fifo_wide : fifo_narrow;
+    unsigned count = wide ? 18 : 16;
+    uint32_t now = vdp_master_time(m);
+    unsigned pos = 0;
+    while (pos < count && slots[pos] <= now % 3420u) ++pos;
+    unsigned elapsed = now / 3420u * count + pos;
+    unsigned width = m->fifo_word_access ? 1 : 2;
+    if (m->fifo_frame != m->frames || (write && !(m->vdp_reg[1] & 0x40))) {
+        m->fifo_frame = m->frames;
+        m->fifo_count = 0;
+    }
+    if (elapsed < m->fifo_slots) m->fifo_slots = elapsed;
+    unsigned done = (elapsed - m->fifo_slots) / width;
+    if (done >= m->fifo_count) {
+        m->fifo_count = 0;
+        m->fifo_slots = elapsed;
+    } else {
+        m->fifo_count -= done;
+        m->fifo_slots += done * width;
+    }
+    if (!write || !(m->vdp_reg[1] & 0x40) || m->line > md_active_lines(m)) return;
+    if (m->fifo_count < 4) {
+        ++m->fifo_count;
+    } else {
+        m->fifo_slots += width;
+        unsigned next = m->fifo_slots - 1;
+        gpgx_wait_until(m, next / count * 3420u + slots[next % count]);
+    }
+}
+
 /* Active display external access slots in master clocks (Genesis Plus GX
  * timing reference). VRAM uses two byte slots per word, CRAM/VSRAM one.
  * Track completion times independently of the immediate memory update. */
 static void fifo_write(MdFull *m) {
-    static const uint16_t narrow[] = {230,510,810,970,1130,1450,1610,1770,2090,2250,2410,2730,2890,3050,3350,3370};
-    static const uint16_t wide[] = {352,820,948,1076,1332,1460,1588,1844,1972,2100,2356,2484,2612,2868,2996,3124,3364,3380};
+    if (md_gpgx_clock(m)) { fifo_update(m, 1); return; }
     if (m->fifo_frame != m->frames || !(m->vdp_reg[1] & 0x40)) {
         memset(m->fifo_ready, 0, sizeof m->fifo_ready);
         m->fifo_frame = m->frames;
@@ -520,7 +555,7 @@ static void fifo_write(MdFull *m) {
     uint32_t last = m->fifo_ready[(head + 3) & 3];
     if (last > now) now = last;
     int h40 = m->vdp_reg[12] & 1;
-    const uint16_t *slots = h40 ? wide : narrow;
+    const uint16_t *slots = h40 ? fifo_wide : fifo_narrow;
     unsigned count = h40 ? 18 : 16, pos = 0;
     unsigned period = m->line_master ? m->line_master : 3420;
     while (pos < count && slots[pos] <= now % period) ++pos;

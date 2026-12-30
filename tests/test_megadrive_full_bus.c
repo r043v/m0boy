@@ -467,6 +467,34 @@ static void test_gpgx_dma_phase(void) {
     }
 }
 
+static void test_gpgx_fifo_width(void) {
+    for (unsigned phase = 0; phase < 7; ++phase) {
+        boot();
+        md.mul_fixed = md.exact_clock = 0;
+        md.gpgx_bus = 1;
+        md.line_master = 3420;
+        md.line = 1;
+        reg(1, 0x44);
+        reg(12, 0);
+        md.frame_cycles = 500;
+        md.clock_off = phase;
+        command(1, 0);
+        data(0); data(0); data(0); data(0);
+        md.frame_cycles = 521;
+        CHECK("VRAM needs two slots", md_full_read16(&md, 0xc00004) & 0x300, 0x100);
+        command(3, 0);
+        CHECK("CRAM counts partial VRAM slot", md_full_read16(&md, 0xc00004) & 0x300,
+              phase < 3 ? 0x100 : 0);
+        data(0);
+        CHECK("CRAM fifth write", md.frame_cycles * 7u + md.clock_off, phase < 3 ? 3650 : 3647 + phase);
+        data(0);
+        CHECK("CRAM sixth write", md.frame_cycles * 7u + md.clock_off, 3930);
+        command(1, 0);
+        data(0);
+        CHECK("VRAM resumes two slots", md.frame_cycles * 7u + md.clock_off, 4390);
+    }
+}
+
 static void test_gpgx_vdp_phase(void) {
     for (unsigned phase = 0; phase < 7; ++phase) {
         boot();
@@ -488,7 +516,7 @@ static void test_gpgx_vdp_phase(void) {
         command(5, 0);
         data(0);
         CHECK("GPGX FIFO partial", md_full_read16(&md, 0xc00004) & 0x300, 0);
-        CHECK("GPGX FIFO next slot", md.fifo_ready[0], phase < 3 ? 3650 : 3930);
+
         data(0); data(0); data(0);
         CHECK("GPGX FIFO full", md_full_read16(&md, 0xc00004) & 0x300, 0x100);
         data(0);
@@ -558,6 +586,7 @@ int main(void) {
     test_z80_bus_wait();
     test_gpgx_clock();
     test_gpgx_vdp_phase();
+    test_gpgx_fifo_width();
     test_gpgx_dma_phase();
     test_gpgx_dma_blank();
     printf("megadrive_full_bus: %d failure(s)\n", failures);
