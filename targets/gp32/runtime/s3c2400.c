@@ -1645,6 +1645,21 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
 #endif
             result = arm920t_aot_run(&s->cpu, &run);
 #ifdef M0_ARM_PORT
+            /* Reuse the one-step grant only inside a quiet device span.
+               Leave the last step to the common path at every boundary. */
+            if (streaming && handler) {
+                while (result == ARM920T_INSTRUCTION && steps > 1 && !run.wait_span &&
+                       s->idle_budget > cost && !s->hle_waiting && !s->hle_exited &&
+                       s->frames == frame && (s->cpu.cpsr & 31u) == mode &&
+                       audio_running(s) && !gp32_interp_only) {
+                    ++s->steps;
+                    --steps;
+                    s->idle_budget -= cost;
+                    run.pc = s->cpu.r[15];
+                    run.port_spins = 0;
+                    result = arm920t_aot_run(&s->cpu, &run);
+                }
+            }
             m0_arm_port_run = NULL;
 #endif
             const uint64_t retired = granted - run.left;

@@ -12,6 +12,7 @@ static const uint8_t bios[GP32_BIOS_SIZE] = {0xfe, 0xff, 0xff, 0xea}; /* b . */
 static unsigned translated, seen[3];
 static uint64_t seen_cycle;
 static bool busy, streaming;
+static bool leave_irq;
 
 void m0_gp32_missed(uint32_t pc, bool thumb, unsigned reason)
 {
@@ -28,6 +29,9 @@ Arm920tStep arm920t_aot_run(Arm920t *cpu, Arm920tAot *run)
     if (streaming && (mode == 0x11 || mode == 0x12)) {
         assert(run->left == 1);
         assert(!m0_arm_port_run); /* no additional MMIO charge */
+        assert(!run->port_spins && run->pc == cpu->r[15]);
+        ++run->port_spins;
+        if (leave_irq && translated == 1) cpu->cpsr = 0xd3;
     } else {
         assert(m0_arm_port_run == run);
     }
@@ -71,6 +75,15 @@ int main(void)
         s3c2400_run(s, 1000);
         assert(translated && s->steps - steps == 1000 && s->cycles - cycles >= 1000);
     }
+    translated = 0;
+
+    /* Returning from IRQ must restore normal port accounting immediately. */
+    s->cpu.cpsr = 0xd2;
+    s->granted_clocks = s->idle_budget = 100;
+    leave_irq = true;
+    s3c2400_run(s, 4);
+    leave_irq = false;
+    assert(translated == 4 && s->cpu.cpsr == 0xd3);
     translated = 0;
 
     /* Any other mode, interrupts masked or not, stays on the translated code. */
