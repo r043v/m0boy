@@ -6,6 +6,10 @@
   meta-usb.py write --elf E SYMBOL VALUE    a 32-bit word (--byte: a byte), RAM only
   meta-usb.py prof  --elf E [--seconds 5]   PC samples (SysTick, meta_usb_pc) by function
   meta-usb.py press --elf E KEYS [--ms 150] hold buttons: down,left,right,up,a,b,menu,home
+  meta-usb.py play  --elf E SCRIPT          replay inputs frame by frame: lines
+                                            "FRAME BUTTONS" (the bits of press),
+                                            played from the first line's frame
+                                            (firmware built with -DMETA_USB_PLAY=1)
   meta-usb.py fault --elf E                 the last fault (kept across the automatic
                                             restart that follows it), with addr2line
   meta-usb.py eram  --elf E [--watch]       cartridge RAM read-table divergences
@@ -556,6 +560,47 @@ def cmd_flash(port: str | None, firmware: str) -> None:
     subprocess.run([bossac, "-p", boot, "-o", "0x4000", "-e", "-w", "-v", firmware, "-R"], check=True)
 
 
+def cmd_play(c: "Console", elf: str, path: str) -> None:
+    """Feed MetaUsbPlay (meta_usb.h): armed, head, tail, late, queue[64]."""
+    keys: dict[int, int] = {}
+    with open(path) as f:
+        for line in f:
+            if line.strip() and not line.startswith("#"):
+                frame, mask = line.split()[:2]
+                keys[int(frame)] = int(mask, 0)
+    if not keys:
+        sys.exit("empty script: " + path)
+    first = min(keys)
+    total = max(keys) - first + 1
+    addr, size = address("meta_usb_play", elf)
+    slots = size - 16
+    for off in (0, 4, 8, 12):
+        c.write(addr + off, 0)
+    head = 0
+
+    def fill(tail: int) -> None:
+        nonlocal head
+        start = head
+        while head < total and head - tail < slots:
+            c.write(addr + 16 + head % slots, keys.get(first + head, 0), 1)
+            head += 1
+        if head != start:
+            c.write(addr + 4, head)
+
+    fill(0)
+    c.write(addr, 1)
+    try:
+        while True:
+            tail, late = struct.unpack("<II", c.read(addr + 8, 8))
+            if tail >= total:
+                break
+            fill(tail)
+            time.sleep(0.05)
+    finally:
+        c.write(addr, 0)
+    print("%d frames played, %d reads after the end or with an empty queue" % (total, late))
+
+
 def main() -> int:
     global BAUD, PREFIX
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -583,6 +628,9 @@ def main() -> int:
     k.add_argument("--elf", required=True)
     k.add_argument("--ms", type=int, default=150)
     k.add_argument("keys", help="comma-separated: " + ",".join(BUTTONS))
+    pl = sub.add_parser("play")
+    pl.add_argument("--elf", required=True)
+    pl.add_argument("script")
     q = sub.add_parser("fault")
     q.add_argument("--elf", required=True)
     e = sub.add_parser("eram")
@@ -636,6 +684,8 @@ def main() -> int:
         c.write(addr, a.value, 1 if a.byte else 4)
     elif a.cmd == "prof":
         cmd_prof(c, a.elf, a.seconds, a.top)
+    elif a.cmd == "play":
+        cmd_play(c, a.elf, a.script)
     elif a.cmd == "fault":
         cmd_fault(c, a.elf)
     elif a.cmd == "restart":

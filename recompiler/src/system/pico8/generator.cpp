@@ -101,7 +101,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
         /* ESPboy: 6 KiB of continuation stack in .bss (the PICO-8 code needs about 1 KiB of C
          * stack, measured on the META) and 4 KiB left to the SDK's heap; AKA: the ESP32-S3's
          * RAM is ample, under the block headers' 32 KiB ceiling */
-        const unsigned heap = o.heap_bytes ? o.heap_bytes : pc ? 65536u : esp ? 22528u : aka ? 30720u : 18432u;
+        const unsigned heap = o.heap_bytes ? o.heap_bytes : pc ? 65536u : esp ? 22528u : aka ? 30720u : o.target == TargetId::meta ? 17408u : 18432u;
         config << "#ifndef P8_HEAP_BYTES /* the host harness takes more: its values are twice as large */\n#define P8_HEAP_BYTES " << heap << "\n#endif\n";
         /* values on the Lua stack: PICO-8 recursion goes deep; the 72 of the runtime's default is what
          * the 32 KiB consoles afford */
@@ -190,6 +190,12 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
             }
             /* the audio driver counts frames of 1/30 s */
             project::write_audio(t, o.target, src, "1u", "30u", "p8_audio.h", "p8_audio_render", "p8_audio_set_rate");
+            if (o.target == TargetId::meta) {
+                /* a 30 fps cartridge renders 735 samples between two pictures: 1024 bytes of samples,
+                 * the RAM of the shared ring of 512 DAC values */
+                const std::string driver = read(src / "meta_audio.cpp");
+                write(src / "meta_audio.cpp", "#define META_AUDIO_RING 1024u\n#define META_AUDIO_RING_8BIT 1\n" + driver);
+            }
             project::write_config(o.target, src);
             /* the audio ring in the Pokitto's 2 KiB bank: the heap and the
              * screen leave the main RAM tight */

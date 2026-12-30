@@ -80,16 +80,9 @@ typedef struct Clo {
     UpV *up[1];
 } Clo;
 
-/* Hash node (Lua 5.2's chained scatter table, no load factor): the two
- * payloads, then the types of key and value and the offset of the next node
- * of the chain (in nodes) in one word: 12 bytes on the console. */
-typedef struct Node {
-    VU key, val;
-    uint32_t meta; /* value type: bits 0-2, key type: bits 3-5, next: bits 16-31 (signed) */
-} Node;
-
 /* 12 bytes on the console, like every object the program holds a pointer to.
  * The capacity of arr is the size of its block. */
+typedef struct Node Node;
 typedef struct Tab {
     Val *arr;
     Node *node;
@@ -123,6 +116,33 @@ extern P8Resume resume[];
 #endif
 #ifndef P8_STACK_VALS
 #define P8_STACK_VALS 72
+#endif
+
+/* ---- hash nodes ---- */
+/* Lua 5.2's chained scatter table, no load factor.  A node holds the two
+ * payloads, the types of key and value and the link to the next node of its
+ * chain.  A console with a small heap (32-bit) packs them into 10 bytes: the
+ * link is then the next node's index + 1 in 10 bits, so a table holds at most
+ * 1023 hash keys (10 KiB). */
+#ifndef P8_COMPACT_NODES
+#if P8_HEAP_BYTES <= 20480 && UINTPTR_MAX == 0xffffffffu
+#define P8_COMPACT_NODES 1
+#else
+#define P8_COMPACT_NODES 0
+#endif
+#endif
+#if P8_COMPACT_NODES
+#define P8_MAX_NODES 1023u
+struct Node {
+    uint16_t key[2], val[2];
+    uint16_t meta; /* value type: bits 0-2, key type: bits 3-5, next + 1: bits 6-15 */
+};
+#else
+#define P8_MAX_NODES 65535u
+struct Node {
+    VU key, val;
+    uint32_t meta; /* value type: bits 0-2, key type: bits 3-5, next: bits 16-31 (signed) */
+};
 #endif
 
 /* ---- state ---- */

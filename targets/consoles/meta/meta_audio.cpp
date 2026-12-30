@@ -131,7 +131,25 @@ static void timer_stop(void) {
 #define META_AUDIO_DMA 0
 #endif
 
-static uint16_t ring[RING] __attribute__((aligned(4)));
+/* META_AUDIO_RING_8BIT (interrupt path only): the ring holds the source's
+ * samples and TC4 applies the volume, so twice as many fit in the same RAM.
+ * The source is then only asked for what fits: its time is the samples it
+ * renders, nothing is dropped. */
+#if META_AUDIO_RING_8BIT
+#if META_AUDIO_DMA
+#error "META_AUDIO_RING_8BIT needs the interrupt path"
+#endif
+typedef uint8_t ring_t;
+#define RING_SAMPLE(s) ((ring_t)(s))
+#define RING_SILENCE ((ring_t)128)
+#define RING_DAC(v) DAC_VALUE(v)
+#else
+typedef uint16_t ring_t;
+#define RING_SAMPLE(s) DAC_VALUE(s)
+#define RING_SILENCE DAC_MID
+#define RING_DAC(v) (v)
+#endif
+static ring_t ring[RING] __attribute__((aligned(4)));
 /* The path, chosen at build time: the branches on it fold away. */
 #define audio_dma_mode META_AUDIO_DMA
 
@@ -163,7 +181,7 @@ extern "C" void TC4_Handler(void) {
     TC4->COUNT16.INTFLAG.reg = TC_INTFLAG_MC0;
     uint16_t t = ring_tail;
     if (t != head) {
-        DAC->DATA.reg = ring[t];
+        DAC->DATA.reg = RING_DAC(ring[t]);
         ring_tail = (uint16_t)(t + 1u == RING ? 0u : t + 1u);
     }
 }
@@ -242,7 +260,7 @@ static void irq_output_on(void) {
 
 void m0_audio_init(void) {
     dac_start();
-    for (unsigned i = 0; i < RING; i++) ring[i] = DAC_MID;
+    for (unsigned i = 0; i < RING; i++) ring[i] = RING_SILENCE;
 #ifndef META_AUDIO_PUSH_RATE
     gbl_apu_set_rate(AUDIO_RATE);
 #endif
@@ -268,7 +286,7 @@ void m0_audio_push(uint8_t sample) {
     unsigned next = at + 1 == RING ? 0 : at + 1;
     if (next == ring_tail)
         return;
-    ring[at] = DAC_VALUE(sample);
+    ring[at] = RING_SAMPLE(sample);
     __DMB();
     head = next;
 }
@@ -311,14 +329,16 @@ void m0_audio_frame(void) {
         unsigned used = head >= tail ? head - tail : head + RING - tail;
         unsigned room = RING - 1u - used;
         if (n > room) {
+#if !META_AUDIO_RING_8BIT
             drop_samples(n - room);
+#endif
             n = room;
         }
     }
     unsigned total = prefix + n;
 
     unsigned start = head;
-    uint16_t last = ring[head ? head - 1u : RING - 1u];
+    const ring_t last = ring[head ? head - 1u : RING - 1u];
     for (unsigned i = 0; i < prefix; i++) {
         ring[head] = last;
         if (++head == RING) head = 0;
@@ -329,7 +349,7 @@ void m0_audio_frame(void) {
         gbl_apu_render(buf, k);
         n -= k;
         for (unsigned i = 0; i < k; i++) {
-            ring[head] = DAC_VALUE(buf[i]);
+            ring[head] = RING_SAMPLE(buf[i]);
             if (++head == RING) head = 0;
         }
     }

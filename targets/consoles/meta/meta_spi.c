@@ -28,6 +28,9 @@ static uint8_t baud = 0xFF; /* not configured */
 
 /* meta_usb.c, when the firmware has it: buttons the host presses (tests). */
 extern volatile uint8_t meta_usb_buttons __attribute__((weak));
+#if META_USB_PLAY
+#include "meta_usb.h"
+#endif
 static uint32_t sercom_hz = 48000000u;
 
 static void pin_function_d(unsigned group, unsigned pin) {
@@ -106,6 +109,16 @@ uint8_t meta_pad_read(void) {
     PORT->Group[1].OUTSET.reg = PAD_CS_MASK;
     uint8_t pressed = (uint8_t)~raw; /* active low */
     if (&meta_usb_buttons) pressed |= meta_usb_buttons;
+#if META_USB_PLAY
+    if (meta_usb_play.armed) {
+        const uint32_t tail = meta_usb_play.tail;
+        if (tail == meta_usb_play.head) ++meta_usb_play.late;
+        else {
+            pressed |= meta_usb_play.queue[tail % META_USB_PLAY_SIZE];
+            meta_usb_play.tail = tail + 1u;
+        }
+    }
+#endif
     return pressed;
 }
 

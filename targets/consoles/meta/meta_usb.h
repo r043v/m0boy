@@ -24,6 +24,13 @@ extern volatile uint8_t meta_usb_bootloader_request;
  * n is at [1 + n % META_USB_PROF_SAMPLES]. */
 #define META_USB_PROF_SAMPLES 32
 extern volatile uint8_t meta_usb_buttons;
+/* -DMETA_USB_PLAY=1: input replay over USB, one entry per pad read
+ * (tools/meta-usb.py play).  The host fills queue[head % size] and advances
+ * head, the pad read advances tail; late counts the reads that found the
+ * queue empty while armed. */
+#define META_USB_PLAY_SIZE 64
+typedef struct { uint32_t armed, head, tail, late; uint8_t queue[META_USB_PLAY_SIZE]; } MetaUsbPlay;
+extern volatile MetaUsbPlay meta_usb_play;
 extern volatile uint32_t meta_usb_prof[1 + META_USB_PROF_SAMPLES];
 void meta_reset_to_bootloader(void);
 

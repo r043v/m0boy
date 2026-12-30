@@ -174,6 +174,10 @@ change de mode d'affichage.
   (`p8_rom.h`). Tas de 28 Kio. Pas encore essayé sur la console, ni mesuré en
   vitesse ni en son.
 
+Sur META, Celeste manque de mémoire au niveau 4 (tas de 17 408 octets, environ 21,5 Ko nécessaires).
+Des entrées se rejouent par USB, une par lecture de manette : firmware construit avec `-DMETA_USB_PLAY=1`, puis
+`tools/meta-usb.py play --elf firmware.elf script.txt` (lignes « image boutons »).
+
 ## Utilisation
 
 ```bash

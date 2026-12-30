@@ -241,6 +241,47 @@ size_t p8_heap_free_bytes(void) {
 
 size_t p8_heap_total_bytes(void) { return P8_HEAP_BYTES; }
 
+static inline unsigned node_vt(const Node *n) { return n->meta & 7u; }
+static inline unsigned node_kt(const Node *n) { return (n->meta >> 3) & 7u; }
+#if P8_COMPACT_NODES
+static inline VU node_load(const uint16_t *half) {
+    VU u;
+    u.n = (fix32_t)(half[0] | (uint32_t)half[1] << 16);
+    return u;
+}
+static inline void node_store(uint16_t *half, VU u) {
+    half[0] = (uint16_t)(uint32_t)u.n;
+    half[1] = (uint16_t)((uint32_t)u.n >> 16);
+}
+static inline VU node_ku(const Node *n) { return node_load(n->key); }
+static inline VU node_vu(const Node *n) { return node_load(n->val); }
+static inline void node_set_val(Node *n, Val v) { node_store(n->val, v.u); n->meta = (uint16_t)((n->meta & ~7u) | v.t); }
+static inline void node_set_key(Node *n, Val k) { node_store(n->key, k.u); n->meta = (uint16_t)((n->meta & ~(7u << 3)) | (k.t << 3)); }
+static inline Node *node_next(const Tab *t, const Node *n) {
+    const unsigned at = n->meta >> 6;
+    return at ? &t->node[at - 1] : 0;
+}
+static inline void node_set_next(const Tab *t, Node *n, const Node *to) {
+    n->meta = (uint16_t)((n->meta & 0x3fu) | (to ? (unsigned)(to - t->node + 1) << 6 : 0u));
+}
+#else
+static inline VU node_ku(const Node *n) { return n->key; }
+static inline VU node_vu(const Node *n) { return n->val; }
+static inline void node_set_val(Node *n, Val v) { n->val = v.u; n->meta = (n->meta & ~7u) | v.t; }
+static inline void node_set_key(Node *n, Val k) { n->key = k.u; n->meta = (n->meta & ~(7u << 3)) | (k.t << 3); }
+static inline Node *node_next(const Tab *t, const Node *n) {
+    const int off = (int16_t)(n->meta >> 16);
+    (void)t;
+    return off ? (Node *)n + off : 0;
+}
+static inline void node_set_next(const Tab *t, Node *n, const Node *to) {
+    (void)t;
+    n->meta = (n->meta & 0xffffu) | ((uint32_t)(uint16_t)(to ? to - n : 0) << 16);
+}
+#endif
+static inline Val node_key(const Node *n) { Val v; v.u = node_ku(n); v.t = node_kt(n); return v; }
+static inline Val node_val(const Node *n) { Val v; v.u = node_vu(n); v.t = node_vt(n); return v; }
+
 /* node slots in use and allocated, for tuning */
 void p8_node_usage(size_t *used, size_t *total) {
     *used = *total = 0;
@@ -251,7 +292,7 @@ void p8_node_usage(size_t *used, size_t *total) {
             const Node *nd = (const Node *)(h + 1);
             const size_t n = (size_t)(H_UNITS(h) - 1) * UNIT / sizeof(Node);
             *total += n;
-            for (size_t k = 0; k < n; k++) *used += (nd[k].meta & 7u) != P8_NIL;
+            for (size_t k = 0; k < n; k++) *used += node_vt(&nd[k]) != P8_NIL;
         }
         if (H_UNITS(h) == 0) break;
     }
@@ -304,15 +345,6 @@ static void mark_vu(unsigned type, VU u) {
 }
 static void mark_val(const Val *v) { mark_vu(v->t, v->u); }
 
-static inline unsigned node_vt(const Node *n) { return n->meta & 7u; }
-static inline unsigned node_kt(const Node *n) { return (n->meta >> 3) & 7u; }
-static inline int node_next(const Node *n) { return (int16_t)(n->meta >> 16); }
-static inline Val node_key(const Node *n) { Val v; v.u = n->key; v.t = node_kt(n); return v; }
-static inline Val node_val(const Node *n) { Val v; v.u = n->val; v.t = node_vt(n); return v; }
-static inline void node_set_val(Node *n, Val v) { n->val = v.u; n->meta = (n->meta & ~7u) | v.t; }
-static inline void node_set_key(Node *n, Val k) { n->key = k.u; n->meta = (n->meta & ~(7u << 3)) | (k.t << 3); }
-static inline void node_set_next(Node *n, int off) { n->meta = (n->meta & 0xffffu) | ((uint32_t)(uint16_t)off << 16); }
-
 /* Tables never move. Reuse the header owner field for the metatable's
  * payload unit, just as buffers use it for their owning table. */
 Tab *p8_tab_meta(const Tab *t) {
@@ -352,8 +384,8 @@ static void scan_block(Hdr *h) {
     case K_NODES: {
         Node *nd = payload;
         for (size_t i = 0, n = (size_t)(H_UNITS(h) - 1) * UNIT / sizeof(Node); i < n; i++) {
-            mark_vu(node_kt(&nd[i]), nd[i].key);
-            mark_vu(node_vt(&nd[i]), nd[i].val);
+            mark_vu(node_kt(&nd[i]), node_ku(&nd[i]));
+            mark_vu(node_vt(&nd[i]), node_vu(&nd[i]));
         }
         break;
     }
@@ -507,6 +539,7 @@ static inline int str_eq(const Str *a, const Str *b) {
 /* ---------------------------------------------------------------- tables */
 Tab *p8_tab_new(unsigned narr, unsigned nhash) {
     Tab *t = alloc_imm(sizeof(Tab), K_TAB);
+    if (nhash > P8_MAX_NODES) nhash = P8_MAX_NODES;
     if (narr) t->arr = ROOTED(V_TAB(t), alloc_buf(t, (size_t)narr * sizeof(Val), K_VALS));
     if (nhash) {
         t->node = ROOTED(V_TAB(t), alloc_buf(t, (size_t)nhash * sizeof(Node), K_NODES));
@@ -550,10 +583,10 @@ static Node *hash_find(const Tab *t, Val k) {
     Node *n = main_position(t, k);
     for (;;) {
         if (node_kt(n) == k.t && key_eq(node_key(n), k)) return n;
-        const int next = node_next(n);
+        Node *next = node_next(t, n);
         if (!next) return 0;
         P8_COUNT_SITE(collisions);
-        n += next;
+        n = next;
     }
 }
 
@@ -586,15 +619,16 @@ static int newkey(Tab *t, Val k, Val v) {
         if (!f) return 0;
         Node *other = main_position(t, node_key(mp));
         if (other != mp) { /* the colliding node is out of its main position: move it to the free node */
-            while (other + node_next(other) != mp) other += node_next(other);
-            node_set_next(other, (int)(f - other));
+            while (node_next(t, other) != mp) other = node_next(t, other);
+            const Node *after = node_next(t, mp);
+            node_set_next(t, other, f);
             *f = *mp;
-            if (node_next(mp)) { node_set_next(f, node_next(f) + (int)(mp - f)); node_set_next(mp, 0); }
+            node_set_next(t, f, after);
+            node_set_next(t, mp, 0);
             node_set_val(mp, V_NIL);
         } else { /* the new node goes to the free position */
-            if (node_next(mp)) node_set_next(f, (int)(mp + node_next(mp) - f));
-            else node_set_next(f, 0);
-            node_set_next(mp, (int)(f - mp));
+            node_set_next(t, f, node_next(t, mp));
+            node_set_next(t, mp, f);
             mp = f;
         }
     }
@@ -606,7 +640,13 @@ static int newkey(Tab *t, Val k, Val v) {
 static void hash_rehash(Tab *t, Val root_t, Val k, Val v) {
     unsigned live = 0;
     for (unsigned i = 0; i < t->hcap; i++) live += node_vt(&t->node[i]) != P8_NIL;
-    const uint32_t cap = live + 1 + live / 2; /* some room for the keys a table keeps adding */
+    /* some room for the keys a table keeps adding: an eighth on a small heap, where
+     * the spare nodes of a game's objects cost more than another rehash */
+    uint32_t cap = live + 1 + (P8_COMPACT_NODES ? live / 8 : live / 2);
+    if (cap > P8_MAX_NODES) {
+        if (live >= P8_MAX_NODES) p8_error("out of memory", "(table keys)");
+        cap = P8_MAX_NODES;
+    }
     Node *fresh = ROOTED(root_t, alloc_buf(t, (size_t)cap * sizeof(Node), K_NODES));
     Node *old = t->node;
     const unsigned old_cap = t->hcap;
@@ -669,11 +709,10 @@ static Val raw_get_str(const Tab *t, const Str *k) {
     if (!t->hcap) return V_NIL;
     const Node *n = &t->node[node_index(k->hash, t->hcap)];
     for (;;) {
-        if (node_kt(n) == P8_STR && str_eq(n->key.s, k)) return node_val(n);
-        const int next = node_next(n);
-        if (!next) return V_NIL;
+        if (node_kt(n) == P8_STR && str_eq(node_ku(n).s, k)) return node_val(n);
+        n = node_next(t, n);
+        if (!n) return V_NIL;
         P8_COUNT_SITE(collisions);
-        n += next;
     }
 }
 
@@ -777,6 +816,14 @@ int n_rawequal(Val *base, int nargs, Clo *cl) {
 /* Both walks match femto8's MAXTAGLOOP without consuming the C stack. */
 static const char *table_get(Val *out, Val tv, Val k) {
     for (int depth = 0; depth < 100; ++depth) {
+        /* PICO-8 0.2.5: str[i] is sub(str,i,i); i <= 0 counts from the end */
+        if (tv.t == P8_STR && k.t == P8_NUM) {
+            const Str *str = tv.u.s;
+            const int32_t i = k.u.n >> 16;
+            const uint32_t at = i > 0 ? (uint32_t)i - 1 : str->len + (uint32_t)i;
+            *out = at < str->len ? V_STR(p8_str_sub(str, at, 1)) : V_NIL;
+            return NULL;
+        }
         if (tv.t != P8_TAB) p8_error("attempt to index a", p8_typename(tv));
         const Val value = raw_get(tv.u.t, k);
         if (value.t != P8_NIL) { *out = value; return NULL; }
@@ -1134,14 +1181,13 @@ const char *p8_gets_p(Val *d, const Val *t, const Str *k) {
     if (t->t == P8_TAB && t->u.t->hcap) {
         const Node *n = &t->u.t->node[node_index(k->hash, t->u.t->hcap)];
         for (;;) {
-            if (n->key.s == k && node_kt(n) == P8_STR) {
+            if (node_ku(n).s == k && node_kt(n) == P8_STR) {
                 if (node_vt(n) == P8_NIL) break;
                 *d = node_val(n);
                 return 0;
             }
-            const int next = node_next(n);
-            if (!next) break;
-            n += next;
+            n = node_next(t->u.t, n);
+            if (!n) break;
         }
     }
     return table_get(d, *t, V_STR(k));
