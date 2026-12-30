@@ -695,6 +695,7 @@ int n_stat(Val *base, int nargs, Clo *cl) {
     case 7: case 8: RET_INT((int)p8_fps);
     case 4: case 6: base[0] = str_val("", 0); return 1; /* clipboard, run parameter */
     case 1: case 2: case 3: case 9: RET_INT(n == 9 ? 1 : 0); /* CPU use unmeasured, one display */
+    case 57: RET_BOOL(p8_audio_stat(n)); /* music playing: a boolean, 0 would be true in Lua */
     }
     RET_INT(p8_audio_stat(n));
 }

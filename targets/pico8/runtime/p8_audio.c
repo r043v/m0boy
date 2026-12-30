@@ -59,7 +59,8 @@ static void channel_start(Chan *c, int n, int start, int end, int mode) {
     c->sfx = (uint8_t)n;
     c->note = (uint8_t)start;
     c->end = (uint8_t)end;
-    c->samples_per_note = (uint32_t)((uint64_t)sample_rate * (sfx_speed(n) + 1) / 128u);
+    const unsigned speed = sfx_speed(n); /* ticks of 183 samples at 22050 Hz per note */
+    c->samples_per_note = (uint32_t)((uint64_t)sample_rate * 183u * (speed ? speed : 1u) / 22050u);
     if (!c->samples_per_note) c->samples_per_note = 1;
     c->into = 0;
     c->held_key = 0xffff;
