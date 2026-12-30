@@ -29,6 +29,7 @@
  * touch the I/O window, so the dispatcher samples the interrupt lines
  * where the interpreter does; the fast mode checks only at labels and at
  * most every `check_cycles` cycles. */
+#include "m0boy/cpu/regions.h"
 #include "m0boy/snes_emitter.h"
 #include "m0boy/call.h"
 #include <cstdio>
@@ -561,57 +562,18 @@ void Emitter::plan() {
             op == Op::wai || op == Op::stp)
             mark(in.next, key.ctx);
     }
-    /* regions: runs of neighbouring instructions under one context — a
-     * mapping the walk could not prove (PLB, PLD, an unknown TCD or XCE,
-     * a native PLP) ends its run.  The runs are built context first, then
-     * pc: the map's (pc, ctx) order interleaves the instances of one span
-     * under its several contexts (K, DBR, D, M, X) and shatters the
-     * regions down to ~1 instruction, one function call per executed
-     * instruction.  A run never spans two contexts: the dispatcher only
-     * enters an entry whose context bytes still match, and the joins keep
-     * requiring back.follow_ctx == key.ctx. */
-    const size_t cap = 256;
-    std::vector<Key> order;
-    order.reserve(ins_.size());
-    for (const auto& [key, in] : ins_) order.push_back(key);
-    std::sort(order.begin(), order.end(), [](const Key& a, const Key& b) {
-        return a.ctx != b.ctx ? a.ctx < b.ctx : a.pc < b.pc;
+    /* regions: a mapping the walk could not prove (PLB, PLD, an unknown TCD
+     * or XCE, a native PLP) ends its run.  A run never spans two contexts:
+     * the dispatcher only enters an entry whose context bytes still match,
+     * and the joins keep requiring back.follow_ctx == key.ctx. */
+    form_regions(ins_, regions_, [&](const Key& back_key, const Key& key) {
+        const Ins& back = ins_.at(back_key);
+        return back.falls && !back.breaks && back.next == key.pc && back.follow_ctx == key.ctx;
     });
-    for (const Key& key : order) {
-        Ins& in = ins_.at(key);
-        const bool joins = !regions_.empty() && regions_.back().size() < cap &&
-                           [&] {
-                               const Ins& back = ins_.at(regions_.back().back());
-                               return back.falls && !back.breaks && back.next == key.pc &&
-                                      back.follow_ctx == key.ctx;
-                           }();
-        if (!joins) {
-            regions_.emplace_back();
-            in.label = true;
-        }
-        in.region = int(regions_.size() - 1);
-        regions_.back().push_back(key);
-    }
     if (!opt_.precise)
-        for (const auto& r : regions_) {
-            unsigned run = 0;
-            for (const Key& k : r) {
-                Ins& in = ins_.at(k);
-                if (in.label) run = 0;
-                if (run > opt_.check_cycles) { in.label = true; run = 0; }
-                run += cycles(in) + 1;
-            }
-        }
-    for (const auto& r : regions_) {
-        unsigned local = 0;
-        for (const Key& k : r) {
-            Ins& in = ins_.at(k);
-            if (in.label) in.local = local++;
-        }
-    }
-    unsigned global = 0;
-    for (auto& [key, in] : ins_)
-        if (in.label) in.global = global++;
+        place_checks(ins_, regions_, opt_.check_cycles,
+                     [&](const Ins& in) { return cycles(in) + 1; });
+    number_entries(ins_, regions_);
 }
 
 /* where control goes to reach `to24` from the from-instance's context

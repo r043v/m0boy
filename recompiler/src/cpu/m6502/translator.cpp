@@ -6,6 +6,7 @@
  * removes the page-cross penalties and carries the mednafen-derived cycle
  * counts.  Everything after the table is platform-independent except the
  * strings the Platform hooks emit. */
+#include "m0boy/cpu/regions.h"
 #include "m0boy/cpu/m6502/translator.h"
 
 #include <algorithm>
@@ -460,48 +461,14 @@ std::string translate(Platform& platform, std::vector<ProfileEntry> profile,
     }
 
     std::vector<std::vector<Key>> regions;
-    std::vector<Key> planned;
-    planned.reserve(ins.size());
-    for (const auto& [key, in] : ins) planned.push_back(key);
-    std::sort(planned.begin(), planned.end(), [](const Key& a, const Key& b) {
-        return a.ctx != b.ctx ? a.ctx < b.ctx : a.pc < b.pc;
-    });
     const std::set<Key> starts = platform.region_starts(ins);
-    const size_t cap = 256;
-    for (const Key& key : planned) {
-        Ins& in = ins.at(key);
-        const bool joins = !regions.empty() && regions.back().size() < cap && !starts.count(key) &&
-                           platform.can_join(ins.at(regions.back().back()), key);
-        if (!joins) {
-            regions.emplace_back();
-            in.label = true;
-        }
-        in.region = int(regions.size() - 1);
-        regions.back().push_back(key);
-    }
+    form_regions(ins, regions, [&](const Key& back, const Key& key) {
+        return !starts.count(key) && platform.can_join(ins.at(back), key);
+    });
     if (!opt.precise)
-        for (const auto& r : regions) {
-            unsigned run = 0;
-            for (const Key& k : r) {
-                Ins& in = ins.at(k);
-                if (in.label) run = 0;
-                if (run > opt.check_cycles) {
-                    in.label = true;
-                    run = 0;
-                }
-                run += platform.cycle_weight(in);
-            }
-        }
-    for (const auto& r : regions) {
-        unsigned local = 0;
-        for (const Key& k : r) {
-            Ins& in = ins.at(k);
-            if (in.label) in.local = local++;
-        }
-    }
-    unsigned global = 0;
-    for (auto& [key, in] : ins)
-        if (in.label) in.global = global++;
+        place_checks(ins, regions, opt.check_cycles,
+                     [&](const auto& in) { return platform.cycle_weight(in); });
+    number_entries(ins, regions);
     if (!opt.precise)
         for (const auto& r : regions) {
             uint8_t live = FNZ_ALL;
