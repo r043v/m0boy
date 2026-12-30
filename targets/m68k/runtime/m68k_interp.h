@@ -232,7 +232,7 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         case 1: { const uint32_t r = old & imm; m68k_rmw_write(m, dst, r, size); m68k_logic(m, r, size); break; }
         case 2: m68k_rmw_write(m, dst, m68k_sub(m, old, imm, size), size); break;
         case 3: m68k_rmw_write(m, dst, m68k_add(m, old, imm, size), size); break;
-        case 5: { const uint32_t r = old ^ imm; m68k_operand_write(m, dst, r, size); m68k_logic(m, r, size); break; }
+        case 5: { const uint32_t r = old ^ imm; m68k_rmw_write(m, dst, r, size); m68k_logic(m, r, size); break; }
         default: m68k_cmp(m, old, imm, size); break;
         }
         return;
@@ -442,7 +442,7 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
             size = 1u << (opmode - 4u);
             const M68kEa dst = m68k_operand(m, bits, size);
             const uint32_t r = m68k_operand_read(m, dst, size) ^ m->d[reg];
-            m68k_operand_write(m, dst, r, size);
+            m68k_rmw_write(m, dst, r, size);
             m68k_logic(m, r, size);
             return;
         }

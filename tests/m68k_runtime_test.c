@@ -275,6 +275,30 @@ int main(void) {
         CHECK("immediate high second", write_addr[1], 0x6000);
         CHECK("immediate increment", cpu.a[0], 0x6004);
     }
+    /* EOR.L and EORI.L with identical operands, first to (A0)+ then to D1. */
+    static const uint16_t eor[] = {0xb198, 0xb181};
+    static const uint16_t eori[] = {0x0a98, 0x8000, 0x1234, 0x0a81, 0x8000, 0x1234};
+    for (unsigned i = 0; i < 2; ++i) {
+        boot(i ? eori : eor, i ? 6 : 2);
+        cpu.a[0] = 0x6000;
+        cpu.d[0] = cpu.d[1] = 0x80001234u;
+        cpu.sr = 0x201f;
+        m68k_wr32(&cpu, 0x6000, 0x12345678);
+        write_count = reads_before_write = 0;
+        m68k_step_interp(&cpu);
+        CHECK("EOR reads before write", reads_before_write, 2);
+        CHECK("EOR writes", write_count, 2);
+        CHECK("EOR low first", write_addr[0], 0x6002);
+        CHECK("EOR high second", write_addr[1], 0x6000);
+        CHECK("EOR memory result", m68k_rd32(&cpu, 0x6000), 0x9234444cu);
+        CHECK("EOR increment once", cpu.a[0], 0x6004);
+        CHECK("EOR flags", cpu.sr, 0x2018);
+        write_count = 0;
+        m68k_step_interp(&cpu);
+        CHECK("EOR register result", cpu.d[1], 0);
+        CHECK("EOR register writes", write_count, 0);
+        CHECK("EOR register flags", cpu.sr, 0x2014);
+    }
     check_autovectors();
     CHECK("constant shifts", constant_shifts(), 0);
     if (!failures) puts("m68k runtime: ok");
