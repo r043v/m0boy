@@ -198,18 +198,17 @@ if(BUILD_TESTS OR (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND BUILD_
 endif()
 
 find_package(SDL2 QUIET CONFIG)
-find_package(OpenGL QUIET)
 set(M0_GP32_SDL SDL2::SDL2)
 option(M0_GP32_STATIC_SDL "Link SDL2 statically" OFF)
 if((MINGW OR M0_GP32_STATIC_SDL) AND TARGET SDL2::SDL2-static)
     set(M0_GP32_SDL SDL2::SDL2-static)
 endif()
-if((UNIX OR MINGW) AND TARGET ${M0_GP32_SDL} AND TARGET OpenGL::GL)
-    add_executable(m0_gp32_sdl gp32_sdl.c gp32_menu.c)
+if((UNIX OR MINGW) AND TARGET ${M0_GP32_SDL})
+    add_executable(m0_gp32_sdl gp32_sdl.c gp32_menu.c ${CMAKE_CURRENT_SOURCE_DIR}/../../consoles/pc/pc_frontend.c)
     # The font of the option menu shared by the m0boy frontends.
     target_include_directories(m0_gp32_sdl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../common/platform)
     target_compile_definitions(m0_gp32_sdl PRIVATE SDL_MAIN_HANDLED)
-    target_link_libraries(m0_gp32_sdl PRIVATE m0_gp32_host ${M0_GP32_SDL} OpenGL::GL m)
+    target_link_libraries(m0_gp32_sdl PRIVATE m0_gp32_host ${M0_GP32_SDL} m)
 endif()
 
 if(NOT DEFINED M0_GP32_BUNDLE)

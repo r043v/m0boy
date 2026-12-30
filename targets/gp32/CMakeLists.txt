@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(m0boy_gp32 LANGUAGES C)
 include(gp32_defaults.cmake)
-option(M0_GP32_WINDOW "Build the SDL2/OpenGL frontend" ${M0_GP32_WINDOW_DEFAULT})
+option(M0_GP32_WINDOW "Build the SDL2 frontend" ${M0_GP32_WINDOW_DEFAULT})
 set(M0_GP32_CARD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/smartmedia" CACHE PATH "Local SmartMedia folder")
 set(M0_GP32_CARD_IDENTITY "" CACHE FILEPATH "32 MiB image supplying the local card identity")
 set(M0_GP32_PDUID "" CACHE STRING "Console ID as 32 hexadecimal digits")
@@ -81,7 +81,7 @@ add_custom_target(run_headless
     DEPENDS m0_gp32_boot ${card_dependency} VERBATIM)
 if(M0_GP32_WINDOW)
     if(NOT TARGET m0_gp32_sdl)
-        message(FATAL_ERROR "The GP32 window requires SDL2 and OpenGL")
+        message(FATAL_ERROR "The GP32 window requires SDL2")
     endif()
     add_custom_target(run COMMAND $<TARGET_FILE:m0_gp32_sdl> ${window} ${media}
                       DEPENDS m0_gp32_sdl ${card_dependency} VERBATIM)

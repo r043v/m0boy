@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 #include "gp32_capture.h"
+#include "gp32_frame.h"
 #include "gp32_lcd_spirv.h"
 #include "m0_vk.h"
 
@@ -69,6 +70,8 @@ int main(void)
             while (s->frames < from + 2)
                 CHECK(s3c2400_run(s, 100000) <= S3C2400_STOP_FRAME);
             gp32_capture_frame(&capture, &raw->frames[raw->back ^ 1u]);
+            static uint32_t turned[PIXELS];
+            gp32_frame_turned(&raw->frames[raw->back ^ 1u], turned);
             s->lcd_capture = NULL;
             s3c2400_screen(s, want);
 
@@ -78,6 +81,8 @@ int main(void)
                 const uint32_t c = want[i];
                 const uint32_t shown = (uint32_t)curve[c >> 16 & 255] << 16 | (uint32_t)curve[c >> 8 & 255] << 8 |
                                        curve[c & 255];
+                const unsigned px = i % GP32_LCD_WIDTH, py = i / GP32_LCD_WIDTH;
+                CHECK(turned[(GP32_LCD_WIDTH - 1 - px) * GP32_LCD_HEIGHT + py] == shown);
                 if ((got[i] & 0xffffffu) != shown) {
                     fprintf(stderr, "mode %u swap %u pixel %u,%u: %06x instead of %06x\n", mode, swap,
                             i % GP32_LCD_WIDTH, i / GP32_LCD_WIDTH, got[i] & 0xffffffu, shown);

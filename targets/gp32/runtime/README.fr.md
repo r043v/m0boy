@@ -80,13 +80,13 @@ build/gp32-bus/m0_gp32_sdl /chemin/vers/bios.bin
 La fenêtre est construite sur les hôtes POSIX qui disposent de SDL2.
 Elle applique une courbe de puissance 1,22 sur les canaux RVB, avec un blanc à
 235/255, pour atténuer les hautes lumières et assombrir les tons moyens.
-La fenêtre capture les lignes LCD brutes (`lcd_capture`) : le cœur copie à
-chaque ligne les mots lus en mémoire et la palette quand elle change. Le
-fragment shader OpenGL décode les formats, la palette et la correction de
-couleur. La rotation du tampon en colonnes 240 × 320 vers l'écran 320 × 240
-est faite elle aussi par le GPU, avec les coordonnées de texture du quad.
-Sans capture, le cœur convertit l'image en ARGB côté CPU, comme pour
-`m0_gp32_boot`. Un observateur du bus voit les lectures LCD dans les deux cas.
+La fenêtre est celle de tous les programmes PC (`consoles/pc/pc_frontend.c`) :
+F8 filtres, F10 mise à l'échelle, F11 plein écran, F12 capture d'écran. Elle
+capture les lignes LCD brutes (`lcd_capture`) ; `gp32_frame.h` les décode sur
+le processeur et tourne la dalle 240 × 320, balayée en colonnes, en 320 × 240.
+Le même décodage existe en shader de composition Vulkan
+(`video/gp32_lcd.comp`), vérifié identique, pas encore branché sur la fenêtre.
+Un observateur du bus voit les lectures LCD.
 Les touches sont lues par position (disposition QWERTY de référence) : les
 flèches pilotent la direction, Q et W correspondent à L et R, Z et X à B et A,
 Entrée à Start et Retour arrière à Select. Sur un clavier AZERTY, ces
@@ -94,8 +94,7 @@ positions portent A, Z, W et X. Une manette SDL permet aussi d'utiliser la
 croix ou le stick gauche. P met en pause, F11 bascule en plein écran, Tab
 maintenu accélère l'émulation et Échap ferme la fenêtre.
 
-L'émulation tourne dans son propre fil. L'image passe au GPU par des PBO et
-la cadence suit l'audio, avec un asservissement de ±2 %. Le nombre de cycles
+L'émulation tourne dans son propre fil. La cadence suit l'audio, avec un asservissement de ±2 %. Le nombre de cycles
 FCLK par instruction s'adapte entre 2 et 16 selon la charge de l'hôte ;
 `--cpi N` le fixe. `--fullscreen` démarre en plein écran et `--stats` affiche
 la vitesse et le CPI courants.

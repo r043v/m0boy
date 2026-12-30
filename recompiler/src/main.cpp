@@ -81,7 +81,7 @@ static void copy_gp32_runtime(const fs::path& gp32, const fs::path& output) {
         fs::copy_file(gp32.parent_path().parent_path() / name, output / name, overwrite);
     }
     fs::create_directories(output / "gp32/runtime");
-    for (const char *name : {"consoles/pc/pc_frontend.h", "common/host/m0_native_code.h"}) {
+    for (const char *name : {"consoles/pc/pc_frontend.h", "consoles/pc/pc_frontend.c", "common/host/m0_native_code.h"}) {
         fs::create_directories((output / name).parent_path());
         fs::copy_file(gp32.parent_path() / name, output / name, overwrite);
     }
@@ -178,12 +178,7 @@ static bool write_gp32_native_project(const fs::path& gp32, const fs::path& appl
                 p.sdl2 = true;
                 p.includes.push_back("common/platform");
                 p.defines.push_back("SDL_MAIN_HANDLED");
-                p.sources.insert(p.sources.end(), {rt + "gp32_sdl.c", rt + "gp32_menu.c"});
-#ifdef _WIN32
-                p.libs.push_back("opengl32");
-#else
-                p.libs.push_back("GL");
-#endif
+                p.sources.insert(p.sources.end(), {rt + "gp32_sdl.c", rt + "gp32_menu.c", "consoles/pc/pc_frontend.c"});
             } else {
                 p.sources.push_back(rt + (std::string(name) == "m0_gp32_bench" ? "gp32_bench.c" : "gp32_boot.c"));
             }
