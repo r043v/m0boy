@@ -22,7 +22,7 @@ void nes_capture_line(M0VCapture *capture, const nes_ppu_t *ppu, unsigned line)
     regs[1] = ppu->mask;
     regs[2] = ppu->x;
     regs[3] = ppu->v;
-    regs[4] = ppu->vertical_mirror ? 1u : 0u;
+    regs[4] = ppu->vertical_mirror;
     m0_vc_dirty(capture, line, NES_CAPTURE_CHR, ppu->chr ? ppu->chr : no_chr, 8192, nes_chr_dirty);
     m0_vc_dirty(capture, line, NES_CAPTURE_NT, ppu->nametable ? ppu->nametable : no_mem, 2048,
                 nes_video_nt_dirty);

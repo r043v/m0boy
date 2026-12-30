@@ -107,7 +107,7 @@ int main(void)
 
     unsigned n = 0;
     for (unsigned round = 0; round < 24; round++) {
-        machine.ppu.vertical_mirror = (uint8_t)(round & 1);
+        machine.ppu.vertical_mirror = round & 3u; /* horizontal, vertical, either single screen */
         nes_ppu_write(&machine.ppu, 0, 0);
         nes_ppu_write(&machine.ppu, 6, 0x20);
         nes_ppu_write(&machine.ppu, 6, 0x00);

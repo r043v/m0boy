@@ -41,6 +41,13 @@ uint argb565(uint c)
     return 0xff000000u | ((c & 0xf800u) << 8) | ((c & 0x07e0u) << 5) | ((c & 0x001fu) << 3);
 }
 
+// 0 horizontal, 1 vertical, 2 and 3 the single screen's page (runtime/ppu.c)
+uint nt_mirror(uint at, uint vm)
+{
+    if (vm >= 2u) return (at & 0x03ffu) | ((vm - 2u) << 10);
+    return vm != 0u ? (at & 0x07ffu) : ((at & 0x03ffu) | ((at & 0x0800u) >> 1));
+}
+
 uint bg_pixel_index(uint screen_x, uint ctrl, uint mask, uint v, uint vm, uint fine_x)
 {
     if ((mask & 0x08u) == 0u) return 0u;
@@ -55,12 +62,10 @@ uint bg_pixel_index(uint screen_x, uint ctrl, uint mask, uint v, uint vm, uint f
     const uint coarse_y = (v >> 5) & 31u;
     const uint fine_y = (v >> 12) & 7u;
     const uint at = 0x2000u | table | (coarse_y << 5) | coarse_x;
-    const uint tile_at = vm != 0u ? (at & 0x07ffu)
-                                  : ((at & 0x03ffu) | ((at & 0x0800u) >> 1));
+    const uint tile_at = nt_mirror(at, vm);
     const uint tile = nt(tile_at);
     const uint aa = 0x2000u | table | 0x03c0u | ((coarse_y & 0x1cu) << 1) | ((coarse_x & 0x1cu) >> 2);
-    const uint attr_at = vm != 0u ? (aa & 0x07ffu)
-                                  : ((aa & 0x03ffu) | ((aa & 0x0800u) >> 1));
+    const uint attr_at = nt_mirror(aa, vm);
     const uint attr = nt(attr_at);
     const uint shift = (coarse_x & 2u) | ((coarse_y & 2u) << 1);
     const uint palette = (attr >> shift) & 3u;

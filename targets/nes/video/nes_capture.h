@@ -17,7 +17,7 @@ enum {
     NES_CAPTURE_PALETTE = 0x2800,   /* 32 palette bytes */
     NES_CAPTURE_OAM = 0x2820,       /* 256 OAM bytes */
     NES_CAPTURE_MEMORY = 0x2920,
-    NES_CAPTURE_REG_WORDS = 5       /* ctrl, mask, fine x, v, vertical mirror */
+    NES_CAPTURE_REG_WORDS = 5       /* ctrl, mask, fine x, v, mirroring mode */
 };
 
 int nes_capture_init(M0VCapture *capture);
