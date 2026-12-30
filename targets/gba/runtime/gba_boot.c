@@ -108,6 +108,7 @@ int main(int argc, char **argv)
     const char *trace_path = NULL, *code_path = NULL, *sound_path = NULL, *dump_path = NULL;
     const char *mgba_prefetch = NULL;
     const char *no_pixels = NULL;
+    const char *polls_out = NULL, *polls_path = NULL;
     const char *eeprom_cycles = NULL; /* old emulators stored at once: 0 replays their movies */
     const char *rom_path = NULL, *video_arg = NULL, *ppm_path = NULL;
     unsigned long frames = 600, every = 0;
@@ -133,6 +134,8 @@ int main(int argc, char **argv)
         if (!strcmp(opt, "--bios")) bios_path = v;
         else if (!strcmp(opt, "--frames")) { frames = strtoul(v, NULL, 10); frames_given = 1; }
         else if (!strcmp(opt, "--input")) input_path = v;
+        else if (!strcmp(opt, "--polls-out")) polls_out = v;
+        else if (!strcmp(opt, "--polls")) polls_path = v;
         else if (!strcmp(opt, "--save")) save_path = v;
         else if (!strcmp(opt, "--picture")) picture = v;
         else if (!strcmp(opt, "--every")) every = strtoul(v, NULL, 10);
@@ -167,6 +170,7 @@ int main(int argc, char **argv)
     if (bad || !rom_path) {
         fprintf(stderr, "Usage: %s [ROM] [--play] [--interp] [--frames N] [--input MASKS] [--save FILE] [--bios FILE]\n"
                 "  [--picture PREFIX [--every N]] [--trace FILE] [--sound FILE] [--dump FILE]\n"
+                "  [--polls-out FILE] [--polls FILE]\n"
                 "  [--eeprom-cycles N] [--mgba-prefetch 1] [--no-pixels 1] [--video sdl|vulkan] [--ppm FILE]"
 #ifdef M0_GBA_AOT
                 " [--coverage MISSES]\n", argv[0]);
@@ -223,9 +227,31 @@ int main(int argc, char **argv)
         return 1;
     }
 #endif
+    /* A movie holds one entry per video frame, lag frames included. A run
+       without lag (--polls, the record of a faithful run) takes the next
+       entry only after the game has read the keys. */
+    FILE *polls = polls_out ? fopen(polls_out, "wb") : NULL;
+    if (polls_path) {
+        size_t polls_size = 0, kept = 0;
+        uint8_t *record = read_file(polls_path, &polls_size);
+        if (!record || (polls_out && !polls)) {
+            fprintf(stderr, "Unable to read %s\n", polls_path);
+            return 1;
+        }
+        for (size_t i = 0; i < polls_size && 2 * i + 1 < input_size; ++i)
+            if (record[i]) {
+                memmove(input + 2 * kept, input + 2 * i, 2);
+                ++kept;
+            }
+        input_size = 2 * kept;
+        free(record);
+    }
+    size_t entry = 0;
     clock_t begin = clock();
     for (unsigned long frame = 0; frame < frames; ++frame) {
-        gba_keys(g, 2 * frame + 1 < input_size ? number(input + 2 * frame) & 1023 : 0);
+        const size_t at = polls_path ? entry : frame;
+        gba_keys(g, 2 * at + 1 < input_size ? number(input + 2 * at) & 1023 : 0);
+        gba_keys_read = 0;
 #ifndef M0_GBA_AOT
         while (code && !(g->attention & GBA_VBLANK)) {
             gba_code_add(code, g);
@@ -233,6 +259,8 @@ int main(int argc, char **argv)
         }
 #endif
         gba_run_frame(g);
+        entry += gba_keys_read;
+        if (polls) fputc((int)gba_keys_read, polls);
         images = hash(images, g->pixels, sizeof g->pixels);
         samples = hash(samples, g->audio.out, g->audio.count * sizeof *g->audio.out);
         if (sound) fwrite(g->audio.out, sizeof *g->audio.out, g->audio.count, sound);
@@ -251,6 +279,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s: not written\n", ppm_path);
         played = 0;
     }
+    if (polls) fclose(polls);
     double seconds = (double)(clock() - begin) / CLOCKS_PER_SEC;
     const uint32_t scalars[] = {g->now, g->cpu.cpsr, g->ie, g->pending, g->ime, g->vcount,
                                 g->dispcnt, g->dispstat, g->waitcnt};

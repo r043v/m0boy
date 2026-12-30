@@ -151,6 +151,11 @@ BizHawk compte autrement deux durées, dont ses films dépendent :
   la mémoire vidéo, sauf en mode 2 avec ses deux fonds : l'option la suit ;
 - l'écriture EEPROM, à rejouer avec `--eeprom-cycles 115000`.
 
+Un film contient une entrée par trame vidéo, trames de lag comprises. Le portage n'en a presque plus : rejoué trame à
+trame, il se décale au premier chargement. Il se rejoue avec le relevé des lectures de touches d'un passage fidèle,
+sans modifier le film : `--polls-out F` en fidèle (un octet par trame), puis `--polls F` en portage, qui ne passe à
+l'entrée suivante qu'après une lecture de KEYINPUT. Seulement sans fenêtre pour l'instant, et pour la GBA seule.
+
 Ces règles ont été mesurées par un programme de test chronométrant les mêmes
 instructions sur les deux émulateurs. Deux écarts restent : `swp`, et un `ldm` lu
 dans la cartouche avec huit cycles d'attente.

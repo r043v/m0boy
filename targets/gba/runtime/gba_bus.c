@@ -1,6 +1,8 @@
 /* Memories, bus timing, timers, DMA, LCD timing and interrupts of the GBA. */
 #include "gba_core.h"
 
+unsigned gba_keys_read;
+
 /* A line in the order of its effects. The flags change first; the channels,
    then the interrupts, hear of it a little later. */
 enum { LCD_LINE, LCD_MATCH, LCD_VBLANK_IRQ, LCD_MATCH_IRQ, LCD_VIDEO,
@@ -551,7 +553,7 @@ static int32_t read_register(GbaBus *g, unsigned a)
     case 0x120: case 0x122: case 0x124: case 0x126: case 0x128: case 0x12a:
     case 0x134: case 0x140: case 0x150: case 0x152: case 0x154: case 0x156: case 0x158:
         return (int32_t)sio_read(g, a);
-    case 0x130: return g->keys;
+    case 0x130: gba_keys_read = 1; return g->keys;
     case 0x132: return g->keycnt;
     case 0x200: return g->ie;
     case 0x202: return g->pending;
