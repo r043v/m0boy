@@ -1333,7 +1333,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.meta_templates = resolve_meta_dir(argv[0], meta_dir);
         options.compiler = meta_compiler;
         options.coverage = coverage_paths;
-        options.precise = meta_precise;
+        options.precise = !nes_port; /* faithful by default, the port is the fast mode */
         options.interpret = nes_interp;
         options.port = nes_port;
         options.code_budget_bytes = g_meta_code_budget;
@@ -1350,7 +1350,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         else
             std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played)\n"
                       << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
-                      << (meta_precise ? "  mode:               precise (budget checked after every instruction)\n" : "")
+                      << (options.precise ? "  mode:               precise (budget checked after every instruction)\n" : "")
                       << (options.port ? "  mode:               true port (direct calls, constant registers, waits to events)\n" : "")
                       << (options.port ? "  waits skipped:      " + std::to_string(stats.waits) + "\n" : "");
         return 0;
