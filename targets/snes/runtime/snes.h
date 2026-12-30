@@ -762,6 +762,12 @@ typedef struct {
     /* the display frame boundary, at the wrap to line 0: the frame the DSP
      * rendered is complete in the ring, a host collects it here */
     void (*frame_flip)(void *ctx);
+    /* the S-SMP's own execution and A-RAM stores, for the sound-driver
+     * discovery: smp_exec forces instruction-at-a-tick stepping */
+    void (*smp_exec)(void *ctx, uint16_t pc, uint8_t op);
+    void (*smp_store)(void *ctx, uint16_t addr, uint8_t value);
+    /* a taken JMP (abs+X): the table's base and the target it chose */
+    void (*smp_ind)(void *ctx, uint16_t table, uint16_t target);
 } snes_sinks_t;
 extern snes_sinks_t snes_sinks;
 extern uint8_t snes_access_kind; /* the purpose of the next bus read */

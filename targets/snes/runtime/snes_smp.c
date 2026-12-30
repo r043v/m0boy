@@ -182,7 +182,10 @@ static void smp_write(uint16_t at, uint8_t v) {
     const int skip_ports = !machine.spc_ports_in_ram && at >= 0xF4 && at <= 0xF7;
     const int skip_s9x = machine.s9x_idle_skip &&
         (at == 0xF3 || (at >= 0xFD && at <= 0xFF));
-    if (!skip_ports && !skip_s9x) machine.smp.ram[at] = v;
+    if (!skip_ports && !skip_s9x) {
+        machine.smp.ram[at] = v;
+        SNES_SINK(smp_store, at, v);
+    }
     switch (at & 0xFFF0u) {
     case 0x00F0:
         if ((at & 0xF) >= 0xA && (at & 0xF) <= 0xC && spc_stats())
@@ -600,7 +603,8 @@ static SMP_INLINE unsigned smp_exec(const uint8_t op, uint16_t pc) {
 
     /* ---- the jumps and the calls ---- */
     case 0x5F: pc = P16(); break;
-    case 0x1F: { const uint16_t w = P16(); pc = WORD((uint16_t)(w + x_)); } break;
+    case 0x1F: { const uint16_t w = P16(); pc = WORD((uint16_t)(w + x_));
+                 SNES_SINK(smp_ind, w, pc); } break;
     case 0x3F: CALL(P16()); break;
     case 0x4F: CALL((uint16_t)(0xFF00u | P8())); break;               /* PCALL */
     case 0x01: case 0x11: case 0x21: case 0x31: case 0x41: case 0x51:
@@ -952,6 +956,7 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit, int32_t trace_clock) {
      * false fires; the taken 2/4-cycle branches of the polling loops do */
     if (credit < (int)cycles) return 0;
     (void)trace_clock;
+    SNES_SINK(smp_exec, s->pc, 0);
     SNES_SINK(smp_timing, -1, trace_clock);
     smp_stat_ops++;
     const int taken = cycles == 4;
@@ -1018,6 +1023,7 @@ void snes_apu_compat_run(int32_t clock, int cpu_idle) {
             cycles = smp_ipl_step(s, INT_MAX, next);
         } else {
             smp_stat_ops++;
+            SNES_SINK(smp_exec, s->pc, s->ram[s->pc]);
             SNES_SINK(smp_timing, s->ram[s->pc], next);
             cycles = smp_step();
         }
@@ -1076,7 +1082,7 @@ static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
     /* a timing sink wants every instruction at its own tick */
     int stepped = 0;
 #ifdef SNES_TRACE
-    stepped = snes_sinks.smp_timing || snes_apu_trace_file();
+    stepped = snes_sinks.smp_timing || snes_sinks.smp_exec || snes_apu_trace_file();
 #endif
     while (ticks) {
         /* Nothing happens before the next timer step or DSP sample: go there
@@ -1131,6 +1137,7 @@ static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
                  * cross; the credit model keeps the same overshoot. */
             }
             smp_stat_ops++;
+            SNES_SINK(smp_exec, pc, op);
             SNES_SINK(smp_timing, op, credit);
             const unsigned cyc = smp_step();
             credit -= (int)cyc;
@@ -1312,6 +1319,7 @@ static void smp_run_master(uint32_t master_clocks) {
             }
         } else smp_yield_armed = 0;
         smp_stat_ops++;
+        SNES_SINK(smp_exec, s->pc, op);
         SNES_SINK(smp_timing, op, (int32_t)(s->debt / (int64_t)den));
         const unsigned cyc = smp_step();
         smp_yield_armed = 0;
