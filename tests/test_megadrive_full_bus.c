@@ -467,6 +467,35 @@ static void test_gpgx_dma_phase(void) {
     }
 }
 
+static void test_gpgx_fifo_h40_rollover(void) {
+    /* GPGX H40: last slot at 3420 + 3380 = 971 * 7 + 3.
+     * The next line starts with slots at 352, 820, 948 and 1076. */
+    const unsigned slots[] = {6800, 7192, 7660, 7788, 7916};
+    for (unsigned width = 1; width <= 2; ++width) {
+        for (unsigned phase = 0; phase < 7; ++phase) {
+            boot();
+            md.mul_fixed = md.exact_clock = 0;
+            md.gpgx_bus = 1;
+            md.line_master = 3420;
+            md.line = 1;
+            reg(1, 0x44);
+            reg(12, 1);
+            md.frame_cycles = 971;
+            md.clock_off = phase;
+            command(width == 1 ? 3 : 1, 0);
+            data(0); data(0); data(0); data(0);
+            CHECK("H40 FIFO full", md_full_read16(&md, 0xc00004) & 0x300, 0x100);
+            unsigned first = phase >= 3;
+            for (unsigned i = 1; i <= 2; ++i) {
+                data(0);
+                CHECK("H40 FIFO wait across lines", md.frame_cycles * 7u + md.clock_off,
+                      slots[first + i * width - 1]);
+                CHECK("H40 FIFO refilled", md_full_read16(&md, 0xc00004) & 0x300, 0x100);
+            }
+        }
+    }
+}
+
 static void test_gpgx_fifo_width(void) {
     for (unsigned phase = 0; phase < 7; ++phase) {
         boot();
@@ -587,6 +616,7 @@ int main(void) {
     test_gpgx_clock();
     test_gpgx_vdp_phase();
     test_gpgx_fifo_width();
+    test_gpgx_fifo_h40_rollover();
     test_gpgx_dma_phase();
     test_gpgx_dma_blank();
     printf("megadrive_full_bus: %d failure(s)\n", failures);
