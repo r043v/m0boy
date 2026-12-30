@@ -637,7 +637,7 @@ void md_full_state_io(MdFull *m, M0StateIo io, void *ctx, int load) {
 #define H(f) M0_HOST(MdFull, f)
     static const M0HostField host[] = {
         H(sound_cpu.user), H(sound_cpu.read), H(sound_cpu.write), H(sound_cpu.in), H(sound_cpu.out),
-        H(ym_log), H(ym_log_user), H(phase_hook), H(z80_native), H(z80_seen), H(coverage), H(coverage_bytes), H(coverage_locations),
+        H(ym_log), H(ym_log_user), H(snd_log), H(snd_log_user), H(phase_hook), H(z80_native), H(z80_seen), H(coverage), H(coverage_bytes), H(coverage_locations),
         H(screen), H(line_hook), H(hook_user), H(wait_ram), H(wait_horizon), H(wait_user),
     };
 #undef H

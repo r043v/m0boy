@@ -1204,7 +1204,8 @@ if(BUILD_TESTS)
         add_test(NAME megadrive_sonic_pc_native
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_megadrive_sonic_pc.py"
                     --recompiler "$<TARGET_FILE:m0recomp>"
-                    --rom "${PROJECT_SOURCE_DIR}/roms/md/Sonic The Hedgehog (USA, Europe).md")
+                    --rom "${PROJECT_SOURCE_DIR}/roms/md/Sonic The Hedgehog (USA, Europe).md"
+                    --replay "$<TARGET_FILE:md_audio_replay>")
     endif()
     # The YM2612 against ymfm (BSD-3, a test oracle only, never linked into a
     # generated project): clone https://github.com/aaronsgiles/ymfm there.
@@ -1257,6 +1258,19 @@ if(BUILD_TESTS)
     target_link_libraries(m68k_forms_emit PRIVATE m0recomp_core)
     add_custom_command(OUTPUT md_wake.c DEPENDS m68k_forms_emit COMMAND m68k_forms_emit md_wake.c)
     target_sources(test_megadrive_full_bus PRIVATE md_wake.c)
+    # the audio journal (--ym-log) replayed without the machine: the same
+    # chips and pipe (md_audio_core.h) on random schedules and real logs
+    add_executable(md_audio_replay tests/md_audio_replay.c targets/megadrive/runtime/md_ym2612.c)
+    target_include_directories(md_audio_replay PRIVATE targets/megadrive/runtime)
+    add_executable(test_md_audio_replay tests/test_md_audio_replay.c
+        targets/megadrive/runtime/md_full_bus.c targets/megadrive/runtime/md_full_audio.c
+        targets/megadrive/runtime/md_full_video.c targets/megadrive/runtime/md_full_cpu.c
+        targets/megadrive/runtime/md_ym2612.c md_wake.c)
+    target_compile_definitions(test_md_audio_replay PRIVATE MD_ROM_EXTERNAL=1)
+    target_include_directories(test_md_audio_replay PRIVATE targets/megadrive/runtime
+        targets/m68k/runtime targets/common/runtime)
+    target_link_libraries(test_md_audio_replay PRIVATE m0boy_z80_runtime m)
+    add_test(NAME megadrive_audio_replay COMMAND test_md_audio_replay)
     add_custom_command(OUTPUT ng_wake.c DEPENDS m68k_forms_emit COMMAND m68k_forms_emit --ng-wake ng_wake.c)
     add_executable(test_ng_wake tests/test_ng_wake.c ng_wake.c targets/neogeo/runtime/neogeo_m68k.c)
     target_compile_definitions(test_ng_wake PRIVATE NG_NATIVE=1 ng68k_irq_taken=ng_test_irq)

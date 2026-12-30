@@ -29,118 +29,61 @@
 #endif
 /* One clock for every sound part: the master clock (NTSC or PAL). The 68000 and the
  * YM2612 run at master/7, the Z80 and the PSG at master/15. The YM2612 makes
- * one sample every 144 of its clocks, the PSG ticks every 16 of its own. */
+ * one sample every 144 of its clocks, the PSG ticks every 16 of its own.
+ * The chip functions and the output pipe live in md_audio_core.h, shared
+ * with the journal replayer. */
 enum {
-    MASTER_NTSC = 53693175, MASTER_PAL = 53203425 /* 53.203424 MHz; a multiple of 75, see between() */, AUDIO_RATE = 44100, VINT_LENGTH = 228 * 15,
-    FM_MASTER = 144 * 7, PSG_MASTER = 16 * 15, PSG_AMP = 1800,
+    VINT_LENGTH = 228 * 15,
+    FM_MASTER = MD_FM_SPAN, PSG_MASTER = MD_PSG_SPAN,
 };
 
 static inline uint32_t frame_master(const MdFull *m) { return md_frame_lines(m) * 3420u; }
-static inline uint32_t master_hz(const MdFull *m) { return m->mul_fixed & MD_PAL ? MASTER_PAL : MASTER_NTSC; }
+static inline uint32_t master_hz(const MdFull *m) { return md_audio_hz(m->mul_fixed & MD_PAL); }
 
 static uint64_t m68k_time(const MdFull *m) {
     return (uint64_t)m->frames * frame_master(m) + (uint64_t)m->frame_cycles * 7u;
 }
 
 
-/* ---- SN76489 (Sega variant) ------------------------------------------- */
-
-static void psg_write(MdPsg *p, uint8_t value) {
-    if (value & 0x80u) p->latch = (value >> 4) & 7u;
-    const unsigned r = p->latch, ch = r >> 1;
-    if (r & 1u) p->volume[ch] = value & 15u;
-    else if (ch == 3u) { p->noise = value & 7u; p->lfsr = 0x8000u; }
-    else if (value & 0x80u) p->tone[ch] = (uint16_t)((p->tone[ch] & 0x3f0u) | (value & 15u));
-    else p->tone[ch] = (uint16_t)((p->tone[ch] & 15u) | ((value & 63u) << 4));
-}
-
-static void psg_tick(MdPsg *p) {
-    for (unsigned ch = 0; ch < 3; ++ch) {
-        if (p->tone[ch] <= 1u) { p->high[ch] = 1; continue; }   /* sample playback level */
-        if (p->counter[ch] <= 1u) { p->counter[ch] = p->tone[ch]; p->high[ch] ^= 1u; }
-        else --p->counter[ch];
-    }
-    if (p->counter[3] <= 1u) {
-        const unsigned rate = p->noise & 3u;
-        p->counter[3] = rate == 3u ? (p->tone[2] ? p->tone[2] : 1u) : 0x10u << rate;
-        p->high[3] ^= 1u;
-        if (p->high[3]) {
-            const unsigned bit = (p->noise & 4u) ? ((p->lfsr ^ (p->lfsr >> 3)) & 1u) : (p->lfsr & 1u);
-            p->lfsr = (uint16_t)((p->lfsr >> 1) | (bit << 15));
-        }
-    } else --p->counter[3];
-}
-
-static int psg_output(const MdPsg *p) {
-    /* lround(1800 * 10^(-i/10)), attenuation 15 off; fixed constants. */
-    static const int amp[16] = {
-        1800, 1430, 1136, 902, 717, 569, 452, 359, 285, 227, 180, 143, 114, 90, 72, 0,
-    };
-    int mix = 0;
-    for (unsigned ch = 0; ch < 3; ++ch) mix += p->high[ch] ? amp[p->volume[ch]] : -amp[p->volume[ch]];
-    return mix + ((p->lfsr & 1u) ? amp[p->volume[3]] : -amp[p->volume[3]]);
-}
-
-/* ---- Mixing and resampling -------------------------------------------- */
-
-static void audio_emit(MdFull *m, int left, int right) {
-    const int in[2] = {left, right};
-    int16_t s[2];
-    for (unsigned c = 0; c < 2; ++c) {
-        /* Remove DC (about 3 Hz), like the console's output capacitors. */
-        m->audio_dc[c] += ((in[c] * 256) - m->audio_dc[c]) / 2048;
-        const int32_t y = in[c] - m->audio_dc[c] / 256;
-        s[c] = (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
-        m->audio_hash = (m->audio_hash ^ (uint8_t)s[c]) * 16777619u;
-        m->audio_hash = (m->audio_hash ^ (uint8_t)((uint16_t)s[c] >> 8)) * 16777619u;
-    }
-    if (m->audio_frames < sizeof m->audio_out / sizeof m->audio_out[0] / 2u) {
-        m->audio_out[m->audio_frames * 2u] = s[0];
-        m->audio_out[m->audio_frames * 2u + 1u] = s[1];
-        ++m->audio_frames;
-    }
-}
-
-/* last + (now - last) * f / (FM_MASTER * AUDIO_RATE), truncated toward zero,
- * in 32-bit divisions.  f and the span are multiples of 75: f / 75 is an exact
- * product by the inverse of 75, and the rest of the span is 64 * 9261. */
-_Static_assert(MASTER_NTSC % 75 == 0 && MASTER_PAL % 75 == 0 && FM_MASTER * AUDIO_RATE == 75 * 64 * 9261, "audio span");
-static int between(int last, int now, uint32_t f) {
-    const uint32_t part = f * 0x962fc963u; /* f / 75 */
-    const int delta = now - last;
-    const uint32_t size = delta < 0 ? 0u - (uint32_t)delta : (uint32_t)delta;
-    const int step = (int)((uint32_t)((uint64_t)size * part >> 6) / 9261u);
-    return last + (delta < 0 ? -step : step);
-}
+/* ---- FM samples, mixing and resampling --------------------------------- */
 
 /* Produces every FM sample that ends at or before master clock `until`.
- * Output frame k sits at k * master_hz (scaled by AUDIO_RATE); that
- * position is tracked in audio_next, so a sample emits without any
+ * Output frame k sits at k * master_hz (scaled by MD_AUDIO_RATE); that
+ * position is tracked in audio.next, so a sample emits without any
  * division or 64-bit product — the FM step adds a constant span. */
 static void audio_run(MdFull *m, uint64_t until) {
 #if defined(MD_PERF)
     if (m->no_audio) return;
 #endif
-    while (m->audio_time + FM_MASTER <= until) {
-        int fm[2];
+    while (m->audio.time + FM_MASTER <= until) {
+        int fm[2] = {0, 0};
         MD_PERF_ADD(m, p_ym);
+#if defined(MD_PERF)
+        if (!m->no_ym)
+#endif
         md_ym_sample(&m->ym, &fm[0], &fm[1]);
         int psg = 0, ticks = 0;
-        for (m->psg_rest += FM_MASTER; m->psg_rest >= PSG_MASTER; m->psg_rest -= PSG_MASTER, ++ticks) {
-            psg_tick(&m->psg);
+#if defined(MD_PERF)
+        if (!m->no_psg)
+#endif
+        for (m->audio.psg_rest += FM_MASTER; m->audio.psg_rest >= PSG_MASTER; m->audio.psg_rest -= PSG_MASTER, ++ticks) {
+            md_psg_tick(&m->psg);
             MD_PERF_ADD(m, p_psg);
-            psg += psg_output(&m->psg);
+            psg += md_psg_output(&m->psg);
         }
         if (ticks) psg /= ticks;
         const int now[2] = {fm[0] * 3 / 4 + psg, fm[1] * 3 / 4 + psg};
-        const uint64_t start = m->audio_time * AUDIO_RATE;
-        for (; m->audio_next <= start + (uint64_t)FM_MASTER * AUDIO_RATE; m->audio_next += master_hz(m)) {
-            const uint32_t f = (uint32_t)(m->audio_next - start);
-            audio_emit(m, between(m->audio_last[0], now[0], f), between(m->audio_last[1], now[1], f));
-        }
-        m->audio_last[0] = now[0];
-        m->audio_last[1] = now[1];
-        m->audio_time += FM_MASTER;
+#if defined(MD_PERF)
+        if (m->no_mix) {   /* the resampler keeps its schedule, the frames are dropped */
+            const uint64_t start = m->audio.time * MD_AUDIO_RATE;
+            for (; m->audio.next <= start + (uint64_t)FM_MASTER * MD_AUDIO_RATE; m->audio.next += master_hz(m))
+                ++m->p_mix;
+            m->audio.time += FM_MASTER;
+        } else
+            m->p_mix += md_audio_pipe_emit(&m->audio, now[0], now[1], master_hz(m));
+#else
+        md_audio_pipe_emit(&m->audio, now[0], now[1], master_hz(m));
+#endif
     }
 }
 
@@ -387,7 +330,7 @@ static void sound_store(MdFull *m, uint16_t addr, uint8_t value, uint64_t at) {
         const unsigned bank = (addr >> 1) & 1u;
         if (!(addr & 1u)) m->ym.addr[bank] = value;
         else {
-            if (m->ym_log) m->ym_log(m->ym_log_user, m->audio_time / FM_MASTER, bank, m->ym.addr[bank], value);
+            if (m->ym_log) m->ym_log(m->ym_log_user, m->audio.time / FM_MASTER, bank, m->ym.addr[bank], value);
             md_ym_write(&m->ym, bank, m->ym.addr[bank], value);
             m->ym.busy_until = at + 32u * 6u * 7u;   /* 32 internal clocks of fM/6 */
         }
@@ -397,7 +340,11 @@ static void sound_store(MdFull *m, uint16_t addr, uint8_t value, uint64_t at) {
         m->z80_bank = ((m->z80_bank >> 1) | ((uint32_t)(value & 1u) << 23)) & 0xff8000u;
         return;
     }
-    if ((addr & 0xfff9u) == 0x7f11u) { audio_run(m, at); psg_write(&m->psg, value); }
+    if ((addr & 0xfff9u) == 0x7f11u) {
+        audio_run(m, at);
+        if (m->snd_log) m->snd_log(m->snd_log_user, m->audio.time / FM_MASTER, MD_SND_LOG_PSG, value);
+        md_psg_write(&m->psg, value);
+    }
 }
 
 static uint8_t sound_load(MdFull *m, uint16_t addr, uint64_t at) {
@@ -442,13 +389,8 @@ void md_full_audio_reset(MdFull *m) {
     m->sound_cpu.cycles = 0;
     m->z80_reset = 0;
     md_ym_reset(&m->ym);
-    memset(&m->psg, 0, sizeof m->psg);
-    m->psg.lfsr = 0x8000u;
-    for (unsigned i = 0; i < 4; ++i) m->psg.volume[i] = 15;
-    m->audio_time = 0;
-    m->audio_next = master_hz(m);   /* the first output frame k=1 */
-    m->audio_frames = 0;
-    m->audio_hash = 2166136261u;
+    md_psg_reset(&m->psg);
+    md_audio_pipe_reset(&m->audio, m->mul_fixed & MD_PAL);
 }
 
 /* 68000 side: the Z80 and the sound chips first catch up with its clock. */
@@ -517,6 +459,7 @@ void md_full_sound_control(MdFull *m, unsigned reset_line, uint8_t value) {
     } else if (!value && m->z80_reset) {
         /* The YM2612 shares the Z80 reset line. */
         audio_run(m, now);
+        if (m->snd_log) m->snd_log(m->snd_log_user, m->audio.time / FM_MASTER, MD_SND_LOG_YM_RESET, 0);
         md_ym_reset(&m->ym);
     }
     m->z80_reset = value;
@@ -548,9 +491,5 @@ void md_full_sound_frame(MdFull *m) {
 }
 
 unsigned md_full_audio_read(MdFull *m, int16_t *samples, unsigned max) {
-    const unsigned n = m->audio_frames < max ? m->audio_frames : max;
-    memcpy(samples, m->audio_out, n * 2u * sizeof *samples);
-    memmove(m->audio_out, m->audio_out + n * 2u, (m->audio_frames - n) * 2u * sizeof *samples);
-    m->audio_frames -= n;
-    return n;
+    return md_audio_pipe_read(&m->audio, samples, max);
 }

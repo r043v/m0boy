@@ -92,7 +92,13 @@ static int save_sram(const char *path, const MdFull *m) {
     return ok;
 }
 static void ym_log(void *user, uint64_t sample, unsigned bank, uint8_t reg, uint8_t value) {
-    fprintf((FILE *)user, "%llu %u %02x %02x\n", (unsigned long long)sample, bank, reg, value);
+    md_audio_journal_ym((FILE *)user, sample, bank, reg, value);
+}
+/* The PSG writes and the YM2612 resets, same sample dates as ym_log
+ * (`p`/`r` lines); the replayer reads all of them. */
+static void snd_log(void *user, uint64_t sample, unsigned kind, uint8_t value) {
+    if (kind == MD_SND_LOG_PSG) md_audio_journal_psg((FILE *)user, sample, value);
+    else md_audio_journal_reset((FILE *)user, sample);
 }
 static int save_coverage(const char *path, const MdFull *m) {
     FILE *f = fopen(path, "w");
@@ -134,7 +140,7 @@ static void trace_frame(const MdFull *m) {
     *p++ = m->sram_enable; *p++ = m->sram_protect; *p++ = m->z80_bus; *p++ = m->z80_reset;
     *p++ = m->irq_pending; *p = m->hint_pending;
     p = m0_desync_le(clocks, m->cycles, 4); p = m0_desync_le(p, m->frame_cycles, 4);
-    p = m0_desync_le(p, m->sound_cpu.cycles, 8); m0_desync_le(p, m->audio_time, 8);
+    p = m0_desync_le(p, m->sound_cpu.cycles, 8); m0_desync_le(p, m->audio.time, 8);
     const m0_block blocks[] = {
         {"wram", m->ram, sizeof m->ram}, {"vram", m->vram, sizeof m->vram}, {"vsram", m->vsram, sizeof m->vsram},
         {"cram", m->cram, sizeof m->cram}, {"zram", m->zram, sizeof m->zram}, {"sram", m->sram, sizeof m->sram},
@@ -240,6 +246,13 @@ int main(int argc, char **argv) {
     if (!m || !pixels) { free(m); free(pixels); free(events); return 1; }
     g_machine = m;
     md_full_reset(m);
+#if defined(MD_PERF)
+    m->no_audio = getenv("MDPERF_NOAUDIO") != NULL;
+    m->no_z80 = getenv("MDPERF_NOZ80") != NULL;
+    m->no_ym = getenv("MDPERF_NOYM") != NULL;
+    m->no_psg = getenv("MDPERF_NOPSG") != NULL;
+    m->no_mix = getenv("MDPERF_NOMIX") != NULL;
+#endif
     if (m->mul_fixed & MD_PAL) { m->mul_fixed |= MD_SCREEN_240; H = 240; }
     char save_name[1024];
     if (save_arg) snprintf(save_name, sizeof save_name, "%s", save_arg);
@@ -256,8 +269,11 @@ int main(int argc, char **argv) {
     if (ym_path) {
         ym_file = fopen(ym_path, "w");
         if (!ym_file) { perror(ym_path); return 1; }
+        md_audio_journal_header(ym_file, !!(m->mul_fixed & MD_PAL));
         m->ym_log = ym_log;
         m->ym_log_user = ym_file;
+        m->snd_log = snd_log;
+        m->snd_log_user = ym_file;
     }
     PcFrontend pc = {0};
     pc.video = video_arg;
@@ -416,17 +432,21 @@ int main(int argc, char **argv) {
     }
     if (record_file && fclose(record_file)) okay = 0;
     if (wav_file) { wav_header(wav_file, wav_samples); if (fclose(wav_file)) okay = 0; }
-    if (ym_file && fclose(ym_file)) okay = 0;
+    if (ym_file) {
+        /* the replayer's stop: the FM samples the machine produced */
+        md_audio_journal_trailer(ym_file, m->audio.time / MD_FM_SPAN);
+        if (fclose(ym_file)) okay = 0;
+    }
     printf("frames=%u pc=%06x fault=%u fault_pc=%06x opcode=%04x native_hits=%u fallback_hits=%u run_hash=%08x image_hash=%08x audio_hash=%08x sram_dirty=%u\n",
         m->frames, m->pc, m->fault, m->fault_pc, m->last_opcode,
-        m->native_hits, m->fallback_hits, md_full_hash(m), image_hash(pixels), m->audio_hash,
+        m->native_hits, m->fallback_hits, md_full_hash(m), image_hash(pixels), m->audio.hash,
         m->sram_dirty);
 #if defined(MD_PERF)
     {
         const double n = m->frames ? (double)m->frames : 1.0;
-        printf("bench_ms_avg=%.3f bench_ms_max=%.3f bench_render=%d p_z80=%.1f p_ym=%.1f p_psg=%.1f p_span=%.1f p_sat=%.1f p_sprite_px=%.1f instructions=%.1f\n",
+        printf("bench_ms_avg=%.3f bench_ms_max=%.3f bench_render=%d p_z80=%.1f p_ym=%.1f p_psg=%.1f p_mix=%.1f p_span=%.1f p_sat=%.1f p_sprite_px=%.1f instructions=%.1f\n",
             bench_total / n, bench_max, bench_render,
-            (double)m->p_z80 / n, (double)m->p_ym / n, (double)m->p_psg / n,
+            (double)m->p_z80 / n, (double)m->p_ym / n, (double)m->p_psg / n, (double)m->p_mix / n,
             (double)m->p_span / n, (double)m->p_sat / n, (double)m->p_sprite_px / n,
             (double)m->instructions / n);
     }

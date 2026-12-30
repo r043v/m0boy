@@ -25,6 +25,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--recompiler", required=True, type=Path)
     parser.add_argument("--rom", required=True, type=Path)
+    parser.add_argument("--replay", type=Path, help="md_audio_replay: the journal must replay to the run's audio_hash")
     args = parser.parse_args()
     env = os.environ.copy()
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
@@ -48,6 +49,10 @@ def main():
                        "--ppm", root / "game.ppm", "--wav", root / "interp.wav", env=env)
         if os.environ.get("MD_YM_COMPARE"):   # Sonic's own writes, through ymfm
             print(run(os.environ["MD_YM_COMPARE"], root / "ym.log", "--exact").strip())
+        if args.replay:   # the journal, without the machine: the same samples
+            replayed = run(args.replay, root / "ym.log")
+            print(replayed.strip())
+            assert field(replayed, "audio_hash") == field(gameplay, "audio_hash"), (gameplay, replayed)
         assert field(gameplay, "frames") == "1500", gameplay
         assert field(gameplay, "fault") == "0", gameplay
         run(args.recompiler, "--system", "megadrive", args.rom, "--target", "pc",

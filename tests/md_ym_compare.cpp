@@ -6,6 +6,9 @@
  *
  *   md_ym_compare LOG [--samples N] [--min-snr DB] [--window N] [--dump FILE] [--exact]
  *
+ * The journal may also carry the PSG writes and YM resets the audio replayer
+ * reads (md_audio_replay.h); the lines that are not YM writes are skipped.
+ *
  * Exits 1 when the whole-log ratio of either side falls under --min-snr,
  * or with --exact when any sample differs from ymfm's once scaled as ymfm
  * scales its 9-bit sum. */
@@ -61,8 +64,13 @@ int main(int argc, char **argv) {
     std::FILE *f = std::fopen(argv[1], "r");
     if (!f) { std::perror(argv[1]); return 2; }
     std::vector<Write> log;
-    unsigned long long at; unsigned bank, reg, value;
-    while (std::fscanf(f, "%llu %u %x %x", &at, &bank, &reg, &value) == 4) log.push_back({at, bank, reg, value});
+    char line[256];
+    while (std::fgets(line, sizeof line, f)) {
+        // the journal also carries PSG writes (`S p V`), YM resets (`S r`)
+        // and `#`/`samples` bookkeeping: only the YM write lines matter here
+        unsigned long long at; unsigned bank, reg, value;
+        if (std::sscanf(line, "%llu %u %x %x", &at, &bank, &reg, &value) == 4) log.push_back({at, bank, reg, value});
+    }
     std::fclose(f);
     if (log.empty()) { std::fprintf(stderr, "empty log\n"); return 2; }
     if (!samples) samples = log.back().sample + 53267;

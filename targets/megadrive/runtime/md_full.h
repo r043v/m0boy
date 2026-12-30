@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "z80.h"
 #include "md_ym2612.h"
+#include "md_audio_core.h"
 #if __has_include("m68k_cpu.h")   /* a generated project: every file in one directory */
 #include "m68k_cpu.h"
 #else
@@ -15,11 +16,6 @@
 #define MD_Z80_SEEN 65536u
 struct MdZ80Seen { uint16_t pc; uint8_t length, bytes[4]; };
 void z80_ram_run(z80_t *cpu, uint8_t *ram, uint64_t stop); /* md_full_z80.c, generated */
-
-typedef struct {
-    uint16_t tone[3], counter[4], lfsr;
-    uint8_t volume[4], noise, latch, high[4];
-} MdPsg;
 
 typedef M68kWait MdWait;
 
@@ -65,20 +61,17 @@ typedef struct MdFull {
     z80_t sound_cpu;
     MdYm2612 ym;
     MdPsg psg;
-    /* Audio time in master clocks (68000 x7, Z80 x15, one FM sample per
-     * 1008); output frames wait in audio_out until the frontend takes them. */
-    uint64_t audio_time;
-    /* master-clock position (x AUDIO_RATE) of the next 44.1 kHz output
-     * frame; runs between FM samples so no emitter keeps a division */
-    uint64_t audio_next;
-    uint32_t psg_rest;
-    int32_t audio_last[2], audio_dc[2];
-    /* one video frame of 44.1 kHz stereo: 735-736 frames at 60 Hz, 887 at 50 Hz */
-    int16_t audio_out[2 * 1024];
-    uint32_t audio_frames, audio_hash;
+    /* The sound chips' shared pipe (md_audio_core.h): FM sample clock,
+     * 44.1 kHz resampler, DC filters, output ring, audio hash. */
+    MdAudioPipe audio;
     /* Optional: every YM2612 data write, with the FM sample it precedes. */
     void (*ym_log)(void *user, uint64_t sample, unsigned bank, uint8_t reg, uint8_t value);
     void *ym_log_user;
+    /* Optional: the other dated sound events, with the FM sample they
+     * precede — kind MD_SND_LOG_PSG carries a PSG register write,
+     * MD_SND_LOG_YM_RESET the YM2612 reset of the Z80 reset line. */
+    void (*snd_log)(void *user, uint64_t sample, unsigned kind, uint8_t value);
+    void *snd_log_user;
     uint8_t exact_clock, clock_off;        /* Exact ClownMDEmu mode and master-clock carry shared with GPGX */
     void (*phase_hook)(void *user, const struct MdFull *m); uint16_t phase_line, phase_cycle; uint8_t phase_on_vint; /* optional: called once per frame, phase_cycle cycles into line phase_line */
     uint16_t line_master;                  /* master clocks per line (3420; 3419 with DP_MD_CLOWN_CLOCK, the reference core's 60 Hz frame) */
@@ -100,14 +93,15 @@ typedef struct MdFull {
     uint32_t fault_pc;
     /* Bench-only counters of an MD_PERF build (never hashed; bench variants
      * are the only consumers): Z80 instructions stepped, FM chip samples,
-     * PSG ticks, tile-run spans, sprite-table entries examined, sprite
-     * pixels written.  The runs' ratio, host instructions per unit, feed
-     * the split estimates in docs/MEGADRIVE.fr.md; nothing else reads them.
-     * no_* short-circuits of the bench itself (MDPERF_NOAUDIO/NOZ80 envs,
-     * cost models only): the audio chip or the Z80 catch-up gets skipped. */
+     * PSG ticks, 44.1 kHz frames emitted, tile-run spans, sprite-table
+     * entries examined, sprite pixels written.  The runs' ratio, host
+     * instructions per unit, feed the split estimates in
+     * docs/MEGADRIVE.fr.md; nothing else reads them.  no_* short-circuits
+     * of the bench itself (MDPERF_NOAUDIO/NOZ80/NOYM/NOPSG/NOMIX envs, cost
+     * models only): a sound part or the Z80 catch-up gets skipped. */
 #if defined(MD_PERF)
-    uint32_t p_z80, p_ym, p_psg, p_span, p_sat, p_sprite_px;
-    uint8_t no_audio, no_z80;
+    uint32_t p_z80, p_ym, p_psg, p_mix, p_span, p_sat, p_sprite_px;
+    uint8_t no_audio, no_z80, no_ym, no_psg, no_mix;
 #endif
     /* distinct PCs the interpreter started, the explorer's novelty
      * (m0_explore.h); moves with the coverage bitmap, host only */
@@ -232,6 +226,8 @@ unsigned md_full_audio_read(MdFull *m, int16_t *samples, unsigned max);
 #else
 #define MD_PERF_ADD(m, n) ((void)0)
 #endif
+/* The sound events snd_log reports. */
+enum { MD_SND_LOG_PSG, MD_SND_LOG_YM_RESET };
 uint32_t md_full_hash(const MdFull *m);
 #ifdef MD_VIDEO_CAPTURE
 /* A GPU compositor (../video/md_capture.h): every VRAM writer marks its

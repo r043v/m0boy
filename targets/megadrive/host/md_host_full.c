@@ -20,7 +20,7 @@ static void trace_frame(const MdFull *m) {
     *p++ = m->sram_enable; *p++ = m->sram_protect; *p++ = m->z80_bus; *p++ = m->z80_reset;
     *p++ = m->irq_pending; *p = m->hint_pending;
     p = m0_desync_le(clocks, m->cycles, 4); p = m0_desync_le(p, m->frame_cycles, 4);
-    p = m0_desync_le(p, m->sound_cpu.cycles, 8); m0_desync_le(p, m->audio_time, 8);
+    p = m0_desync_le(p, m->sound_cpu.cycles, 8); m0_desync_le(p, m->audio.time, 8);
     const m0_block blocks[] = {
         {"wram", m->ram, sizeof m->ram}, {"vram", m->vram, sizeof m->vram}, {"vsram", m->vsram, sizeof m->vsram},
         {"cram", m->cram, sizeof m->cram}, {"zram", m->zram, sizeof m->zram}, {"sram", m->sram, sizeof m->sram},
