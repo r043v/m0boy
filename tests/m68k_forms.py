@@ -58,8 +58,8 @@ for words in ((0x4ef8, 0x1001), (0x4ef9, 0x1234, 0x5679), (0x4efa, 1), (0x4ee8, 
         put(at, (opcode, *words[1:]))
         starts.append(at)
         at += 8
-# Odd absolute and displaced TST operands.
-for op in (0x4a68, 0x4aa8, 0x4a78, 0x4ab8):
+# Odd absolute and displaced TST and NOT operands.
+for op in (0x4a68, 0x4aa8, 0x4a78, 0x4ab8, 0x4668, 0x46a8, 0x4678, 0x46b8):
     put(at, (op, 1, 0x60fe))
     starts.append(at)
     at += 8

@@ -391,9 +391,9 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         size = (op >> 6) & 3u;
         size = 1u << size;
         const M68kEa dst = m68k_operand(m, bits, size);
-        if (k == 10u && size != 1u && (dst.addr & 1u)) {
-            m68k_spend(m, size == 4u ? 46u : 50u);
-            m68k_tst_error(m, op, start, dst.addr);
+        if ((k == 10u || k == 6u) && size != 1u && (dst.addr & 1u)) {
+            m68k_spend(m, m68k_unary_fault_extra(k, size));
+            m68k_unary_error(m, op, start, dst.addr);
             return;
         }
         const uint32_t old = m68k_operand_read(m, dst, size);

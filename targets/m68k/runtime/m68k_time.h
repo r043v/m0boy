@@ -12,6 +12,12 @@
 #define M0BOY_M68K_TIME_H
 #include <stdint.h>
 
+/* The nominal time includes the whole operand read and, except for TST,
+ * the write. A fault on the first word skips the remaining transfers. */
+static inline unsigned m68k_unary_fault_extra(unsigned kind, unsigned size) {
+    return 50u - (size == 4u ? 4u : 0u) - (kind == 10u ? 0u : size * 2u);
+}
+
 /* Effective-address calculation and operand fetch (table 8-1); `lng` for
  * a long operand.  Modes 7.0-7.4: abs.w, abs.l, d16(PC), d8(PC,Xn), #imm. */
 static inline unsigned m68k_ea(unsigned mode, unsigned reg, int lng) {

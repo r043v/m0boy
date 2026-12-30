@@ -276,7 +276,7 @@ static inline void m68k_branch_error(M68kMachine *m, uint16_t op, uint32_t pc, u
     m68k_address_error(m, op, (op >> 8) == 0x61u ? target : pc, target, 0x12u);
 }
 
-static __attribute__((noinline, cold, unused)) void m68k_tst_error(
+static __attribute__((noinline, cold, unused)) void m68k_unary_error(
         M68kMachine *m, uint16_t op, uint32_t start, uint32_t addr) {
     const unsigned mode = (op >> 3) & 7u;
     const int lng = (op & 0xc0u) == 0x80u;
