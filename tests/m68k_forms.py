@@ -58,8 +58,8 @@ for words in ((0x4ef8, 0x1001), (0x4ef9, 0x1234, 0x5679), (0x4efa, 1), (0x4ee8, 
         put(at, (opcode, *words[1:]))
         starts.append(at)
         at += 8
-# Odd displaced and absolute short operands for TST, NOT, NEG and NEGX.
-for base in (0x4a00, 0x4600, 0x4400, 0x4000):
+# Odd displaced and absolute short operands for TST, NOT, NEG, NEGX and CLR.
+for base in (0x4a00, 0x4600, 0x4400, 0x4000, 0x4200):
     for form in (0x68, 0xa8, 0x78, 0xb8):
         put(at, (base | form, 1, 0x60fe))
         starts.append(at)

@@ -549,7 +549,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         if (!parse(at, mode, ry, size, d)) return false;
         if (k == 10 ? (d.mode == 1 && size == 1) : !data_alterable(d)) return false;
         std::string pre, a, v;
-        if ((k == 10 || k == 6 || k == 4 || k == 0) && size != 1 && d.mode >= 2 && !(d.mode == 7 && d.reg == 4) &&
+        if (size != 1 && d.mode >= 2 && !(d.mode == 7 && d.reg == 4) &&
             (!d.constant_addr() || (d.value & 1u))) {
             a = address(d, size, pre);
             pre += "if (" + a + " & 1u) { fc_ += " + std::to_string(m68k_unary_fault_extra(k, size)) +

@@ -234,7 +234,7 @@ int main(void) {
         CHECK("RTE stacked SR", m68k_rd16(&cpu, 0x8000), restored);
         CHECK("RTE stacked PC", m68k_rd32(&cpu, 0x8002), 0x1002);
     }
-    static const uint16_t unary_postinc[] = {0x4a58, 0x4a98, 0x4658, 0x4698, 0x4458, 0x4498, 0x4058, 0x4098};
+    static const uint16_t unary_postinc[] = {0x4a58, 0x4a98, 0x4658, 0x4698, 0x4458, 0x4498, 0x4058, 0x4098, 0x4258, 0x4298};
     for (unsigned i = 0; i < sizeof unary_postinc / sizeof *unary_postinc; ++i) {
         const uint16_t *code = &unary_postinc[i];
         const int lng = (*code & 0x80u) != 0;
@@ -244,10 +244,12 @@ int main(void) {
         cpu.sr = sr;
         cpu.a[0] = 0x12345679;
         m68k_wr32(&cpu, 12, 0x2222);
+        ram[0x5679] = 0xa5;
         write_count = odd_word_reads = 0;
         m68k_step_interp(&cpu);
         CHECK("Unary no operand read", odd_word_reads, 0);
         CHECK("Unary frame writes only", write_count, 7);
+        CHECK("Unary unchanged operand", ram[0x5679], 0xa5);
         CHECK("Unary vector", cpu.pc, 0x2222);
         CHECK("Unary time", cpu.cycles, 58);
         CHECK("Unary postincrement", cpu.a[0], lng ? 0x12345679 : 0x1234567b);
