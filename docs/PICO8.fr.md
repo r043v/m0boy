@@ -299,3 +299,7 @@ Après régénération, un cycle par `__index` ou `__newindex` dans une
 coroutine fait aussi échouer `coresume` avec `false` et `loop in gettable` ou
 `loop in settable`, sans préfixe de localisation. Hors coroutine, cette erreur reste fatale. Les autres niveaux,
 le niveau implicite et les autres erreurs du moteur restent fatals.
+
+## Primitives ajoutées le 30 décembre 2026
+
+`ipairs`, `pack` et `stop` (le jeu s’arrête avec le message) ; `holdframe` et `extcmd` sont acceptées sans effet. Restent absentes et annoncées à la conversion : `load`, `cstore`, `serial`, `trace`.

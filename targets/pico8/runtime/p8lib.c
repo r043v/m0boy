@@ -316,6 +316,62 @@ int n_unpack(Val *base, int nargs, Clo *cl) {
     return last - first + 1;
 }
 
+/* pack(...): the arguments in a new table, their count in n */
+int n_pack(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (base + nargs + 2 > p8_stack + P8_STACK_VALS) p8_error("stack overflow", "");
+    /* the arguments, the table and the key stay below the collector's top */
+    Val *const top = p8_top;
+    if (p8_top < base + nargs + 2) p8_top = base + nargs + 2;
+    base[nargs] = base[nargs + 1] = p8_k_false;
+    base[nargs] = V_TAB(p8_tab_new(0, 0));
+    for (int i = 0; i < nargs; i++) p8_tab_seti(base[nargs].u.t, i + 1, base[i]);
+    base[nargs + 1] = str_val("n", 1);
+    p8_set(base[nargs], base[nargs + 1], V_NUM(fix32_from_int(nargs)));
+    base[0] = base[nargs];
+    p8_top = top;
+    return 1;
+}
+
+static int n_inext(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs < 2 || base[0].t != P8_TAB || base[1].t != P8_NUM) p8_error("bad argument to ipairs", "");
+    const int i = fix32_to_int(base[1].u.n) + 1;
+    const Val v = p8_tab_geti(base[0].u.t, i);
+    if (v.t == P8_NIL) { base[0] = V_NIL; return 1; }
+    base[0] = V_NUM(fix32_from_int(i));
+    base[1] = v;
+    return 2;
+}
+
+int n_ipairs(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs < 1 || base[0].t != P8_TAB) p8_error("bad argument to ipairs", "");
+    const Val t = base[0];
+    base[0] = V_CFN(n_inext);
+    base[1] = t;
+    base[2] = V_NUM(0);
+    return 3;
+}
+
+/* stop([message]): the cartridge ends here */
+int n_stop(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    static char message[64];
+    message[0] = 0;
+    if (nargs && base[0].t == P8_STR) {
+        const size_t n = base[0].u.s->len < sizeof message - 1 ? base[0].u.s->len : sizeof message - 1;
+        memcpy(message, base[0].u.s->s, n);
+        message[n] = 0;
+    }
+    p8_error("stop", message);
+    return 0;
+}
+
+/* requests to PICO-8's own shell (recording, screenshots, frame hold): nothing to do here */
+int n_holdframe(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; return 0; }
+int n_extcmd(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; return 0; }
+
 int n_next(Val *base, int nargs, Clo *cl) {
     (void)cl;
     if (nargs < 1 || base[0].t != P8_TAB) p8_error("bad argument to next", "");
