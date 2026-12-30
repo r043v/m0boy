@@ -358,17 +358,17 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         size = 1u << size;
         const M68kEa dst = m68k_operand(m, bits, size);
         const uint32_t old = m68k_operand_read(m, dst, size);
+        uint32_t result;
         switch (k) {
-        case 0: m68k_operand_write(m, dst, m68k_subx(m, 0, old, size), size); break;
-        case 2: /* CLR still reads the destination before clearing it. */
-            if (size == 4u && dst.kind >= 2u) m68k_wr32_low_first(m, dst.addr, 0);
-            else m68k_operand_write(m, dst, 0, size);
-            m68k_logic(m, 0, size);
-            break;
-        case 4: m68k_operand_write(m, dst, m68k_sub(m, 0, old, size), size); break;
-        case 6: m68k_operand_write(m, dst, ~old, size); m68k_logic(m, ~old, size); break;
-        default: m68k_logic(m, old, size); break;
+        case 0: result = m68k_subx(m, 0, old, size); break;
+        case 2: result = 0; break; /* CLR also reads the destination. */
+        case 4: result = m68k_sub(m, 0, old, size); break;
+        case 6: result = ~old; break;
+        default: m68k_logic(m, old, size); return; /* TST */
         }
+        if (size == 4u && dst.kind >= 2u) m68k_wr32_low_first(m, dst.addr, result);
+        else m68k_operand_write(m, dst, result, size);
+        if (k == 2u || k == 6u) m68k_logic(m, result, size);
         return;
     }
     case 8: case 9: case 11: case 12: case 13: {

@@ -201,6 +201,30 @@ int main(void) {
     m68k_step_interp(&cpu);
     CHECK("CLR register", cpu.d[0], 0);
     CHECK("CLR register writes", write_count, 0);
+    static const struct {
+        uint16_t op, sr, expected_sr;
+        uint32_t input, result;
+    } unary[] = {
+        {0x4498, 0x2000, 0x201b, 0x80000000u, 0x80000000u}, /* NEG overflow */
+        {0x4098, 0x2014, 0x2015, 0xffffffffu, 0},           /* NEGX retains Z */
+        {0x4098, 0x2010, 0x2011, 0xffffffffu, 0},           /* NEGX leaves Z clear */
+        {0x4698, 0x2017, 0x2018, 0x12345678, 0xedcba987u}, /* NOT preserves X */
+    };
+    for (unsigned i = 0; i < sizeof unary / sizeof *unary; ++i) {
+        boot(&unary[i].op, 1);
+        cpu.a[0] = 0x6000;
+        cpu.sr = unary[i].sr;
+        m68k_wr32(&cpu, 0x6000, unary[i].input);
+        write_count = reads_before_write = 0;
+        m68k_step_interp(&cpu);
+        CHECK("unary reads before write", reads_before_write, 2);
+        CHECK("unary writes", write_count, 2);
+        CHECK("unary low first", write_addr[0], 0x6002);
+        CHECK("unary high second", write_addr[1], 0x6000);
+        CHECK("unary result", m68k_rd32(&cpu, 0x6000), unary[i].result);
+        CHECK("unary increment once", cpu.a[0], 0x6004);
+        CHECK("unary flags", cpu.sr, unary[i].expected_sr);
+    }
     check_autovectors();
     CHECK("constant shifts", constant_shifts(), 0);
     if (!failures) puts("m68k runtime: ok");
