@@ -1284,7 +1284,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
         options.fill_bytes = meta_fill;
         options.rom_plan = rom_plan;
-        options.precise = meta_precise;
+        options.precise = !sg_port; /* faithful by default, the port is the fast mode */
         options.port = sg_port;
         if (g_meta_sync_cycles >= 0) options.sync_cycles = static_cast<unsigned>(g_meta_sync_cycles);
         options.compiler = meta_compiler;
@@ -1311,7 +1311,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                        std::to_string(stats.packed_sectors) + " LZSS, " + std::to_string(stats.pool_bytes) + " bytes" +
                        (stats.packed ? " (whole ROM in flash)\n" : " (SD fallback raw)\n") : std::string())
                   << (stats.pool_sectors && !rom_plan.empty() ? "  ROM plan:           " + rom_plan.string() + " (simulated card cache)\n" : std::string())
-                  << (meta_precise ? "  mode:               precise (sync per instruction)\n" : "")
+                  << (options.precise ? "  mode:               precise (sync per instruction)\n" : "")
                   << (options.port ? "  mode:               true port (direct calls, constant registers, waits to events)\n"
                                    "  waits skipped:      " + std::to_string(stats.waits) + "\n" : "");
         return 0;
