@@ -710,6 +710,11 @@ static void trace_frame(void) {
 }
 #endif
 
+#if !M0_TARGET_POKITTO
+/* The boot runs outside the main loop: it feeds the watchdog itself. */
+extern "C" void gbl_platform_boot_vblank(void) { m0_watchdog_feed(); }
+#endif
+
 extern "C" void gbl_platform_vblank(void) {
 #if !M0_TARGET_POKITTO
     m0_watchdog_feed(); /* once per frame (meta_startup.c) */

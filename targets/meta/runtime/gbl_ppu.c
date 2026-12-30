@@ -1113,9 +1113,13 @@ static void update_due(void) {
     gbl_ppu_due = lcd_on ? line_start + next_stage_off : off_start + FRAME_CYCLES;
 }
 
+/* A frame of the simulated boot: nothing is shown or counted. */
+__attribute__((weak)) void gbl_platform_boot_vblank(void) {}
+
 /* LCD off: a virtual frame clock (the assembly version jumps here too). */
 void gbl_ppu_vblank(void) {
     if (!gbl_booting) gbl_platform_vblank();
+    else gbl_platform_boot_vblank();
 }
 
 #if GBL_TIMING_ASM

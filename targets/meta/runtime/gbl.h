@@ -177,6 +177,9 @@ uint32_t gbl_sig_combine(uint32_t a, uint32_t b);
 void gbl_frame_invalidate(void);
 /* Entered VBlank.  The frontend presents, paces, and polls input here. */
 void gbl_platform_vblank(void);
+/* Each frame of the simulated boot (gbl_reset), which can outlast the
+ * platform's watchdog; optional (weak default). */
+void gbl_platform_boot_vblank(void);
 /* Set by the frontend: nonzero skips scanline rasterization this frame. */
 extern uint8_t gbl_skip_render;
 /* Joypad state, 1 = pressed.  bit0 A, 1 B, 2 Select, 3 Start,
