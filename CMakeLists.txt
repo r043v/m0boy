@@ -1271,6 +1271,12 @@ if(BUILD_TESTS)
         targets/m68k/runtime targets/common/runtime)
     target_link_libraries(test_md_audio_replay PRIVATE m0boy_z80_runtime m)
     add_test(NAME megadrive_audio_replay COMMAND test_md_audio_replay)
+    # the chip's dated writes and computed status (md_chip.h) against the
+    # per-sample core: random journals of writes, reads and renders
+    add_executable(test_md_chip_state tests/test_md_chip_state.c
+        targets/megadrive/runtime/md_ym2612.c)
+    target_include_directories(test_md_chip_state PRIVATE targets/megadrive/runtime)
+    add_test(NAME megadrive_md_chip_state COMMAND test_md_chip_state)
     add_custom_command(OUTPUT ng_wake.c DEPENDS m68k_forms_emit COMMAND m68k_forms_emit --ng-wake ng_wake.c)
     add_executable(test_ng_wake tests/test_ng_wake.c ng_wake.c targets/neogeo/runtime/neogeo_m68k.c)
     target_compile_definitions(test_ng_wake PRIVATE NG_NATIVE=1 ng68k_irq_taken=ng_test_irq)

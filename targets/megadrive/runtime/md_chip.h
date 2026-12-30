@@ -13,26 +13,44 @@
  *   chip_write(chip, k, bank, reg, value);   the write precedes sample k
  *   chip_render(chip, n, out);               n FM samples, writes applied at
  *                                            their sample (2 ints per sample)
- *   chip_status(chip, k);                    samples < k rendered, the writes
- *                                            dated k applied, status byte
+ *   chip_status(chip, k);                    the timers at k, no synthesis
  *
- * The machine (md_full_audio.c) catches up before every access, so its dates
- * equal `count` and the queue only holds the writes of the sample being
- * issued; the journal replayer dates ahead and chip_write renders the way to
- * its date first. */
+ * Two streams move through the same samples.  The renders advance `count`;
+ * the timers advance `timed`, in jumps between the dated writes
+ * (md_ym_timers_jump), so a status read computes its byte without
+ * synthesizing — and the CSM key-on effects (timer A overflows keying
+ * channel 3) reach the renders as dated sequences: a first sample and a
+ * period, stretching while the control registers hold.  A read ahead of
+ * the renders opens a stretch where the timers ran without synthesis;
+ * renders consume it block by block, so a journal never dates a write
+ * behind the
+ * timer stream (the machine and the replayer never do: their dates never
+ * go back past a read).  The busy flag stays the machine's: its window is
+ * 32*6*7 master clocks, four thirds of a sample — a sample date cannot
+ * carry it. */
 
-enum { MD_CHIP_PEND = 64 };   /* same-date burst cap; the machine never nears it */
+enum { MD_CHIP_PEND = 64, MD_CHIP_CSM = 256 };   /* same-date burst cap; the machine never nears it */
 
 typedef struct {
     uint64_t date;             /* the FM sample the write precedes */
     uint8_t bank, reg, value;
 } MdChipWrite;
 
+/* CSM key-on samples: first, first+period, ... before `until` (exclusive;
+ * the next stretch's key-ons start one sample past it, an overflow of the
+ * stretch's own last sample still keys inside). */
+typedef struct {
+    uint64_t first, until, period;
+} MdChipCsm;
+
 typedef struct {
     MdYm2612 ym;               /* first: MdFull keeps the offsets it had */
     uint64_t count;            /* FM samples rendered; the next is dated count */
     unsigned pend_n;
     MdChipWrite pend[MD_CHIP_PEND];
+    uint64_t timed;            /* FM samples the timers have stepped through */
+    unsigned csm_n;
+    MdChipCsm csm[MD_CHIP_CSM];
 } MdChip;
 
 static inline void md_chip_reset(MdChip *c) {
@@ -54,19 +72,89 @@ static inline void md_chip_flush(MdChip *c, uint64_t date) {
     c->pend_n = w;
 }
 
-/* The samples count..count+n-1, the queue applied at each sample's date.
- * Under MD_PERF the ablated machine calls md_chip_skip instead: no
- * synthesis, but the same writes and the same clock. */
+/* The timer stream to `k`: jumps between the queued writes (each applies
+ * before its sample's step, like the per-sample loop did), the CSM effects
+ * of each stretch recorded.  A write dated behind the stream applies at the
+ * render's flush; its register bits reach the synthesis, its timer bits
+ * would rewrite a history the stream already walked — the machine's and the
+ * journals' dates never go back, so this is a guard, not a path. */
+static inline void md_chip_timers_to(MdChip *c, uint64_t k) {
+    while (c->timed < k) {
+        uint64_t d = k;
+        for (unsigned i = 0; i < c->pend_n; ++i)
+            if (c->pend[i].date >= c->timed && c->pend[i].date < d) d = c->pend[i].date;
+        if (d > c->timed) {
+            uint64_t first, period;
+            md_ym_timers_jump(&c->ym, d - c->timed, c->timed, &first, &period);
+            if (period) {
+                /* a sequence continues the previous one when the dates line
+                 * up: one progression, longer (the per-sample renders would
+                 * overflow the table otherwise) */
+                MdChipCsm *const q = c->csm_n ? &c->csm[c->csm_n - 1] : 0;
+                if (q && q->period == period && first >= q->first && (first - q->first) % period == 0)
+                    q->until = d + 1;
+                else {
+                    if (c->csm_n == MD_CHIP_CSM) {
+                        unsigned w = 0;
+                        for (unsigned s = 0; s < c->csm_n; ++s)
+                            if (c->csm[s].until > c->count) c->csm[w++] = c->csm[s];
+                        c->csm_n = w;
+                        if (c->csm_n == MD_CHIP_CSM) {   /* unreachable in use: compact then drop */
+                            memmove(c->csm, c->csm + 1, (MD_CHIP_CSM - 1u) * sizeof *c->csm);
+                            c->csm_n = MD_CHIP_CSM - 1u;
+                        }
+                    }
+                    c->csm[c->csm_n++] = (MdChipCsm){first, d + 1, period};
+                }
+            }
+            c->timed = d;
+        }
+        if (d < k) md_chip_flush(c, d);
+    }
+}
+
+/* The CSM key bits sample `i` sees: the key-on an overflow of its previous
+ * sample's timer step produced, surviving a mode change the write in
+ * between made (the key-on was set, the per-sample loop samples it before
+ * the write's registers could say otherwise). */
+static inline unsigned md_chip_csm_at(const MdChip *c, uint64_t i) {
+    for (unsigned s = 0; s < c->csm_n; ++s) {
+        const MdChipCsm *const q = &c->csm[s];
+        if (i < q->first) break;
+        if (i < q->until && (i - q->first) % q->period == 0) return 15u;
+    }
+    return 0u;
+}
+
+/* The samples count..count+n-1, the queue applied at each sample's date,
+ * the timers brought ahead per stretch.  The render cuts at the queued
+ * writes: between two of them the block renderer (md_ym_block) runs with
+ * the registers fixed, the per-sample CSM key state in a table.  Under
+ * MD_PERF the ablated machine calls md_chip_skip instead: no synthesis,
+ * but the same writes and the same clock. */
 static inline void md_chip_render(MdChip *c, unsigned n, int *out) {
-    for (unsigned i = 0; i < n; ++i) {
+    unsigned done = 0;
+    while (done < n) {
+        uint64_t stop = c->count + (n - done);
+        for (unsigned i = 0; i < c->pend_n; ++i)
+            if (c->pend[i].date > c->count && c->pend[i].date < stop) stop = c->pend[i].date;
         md_chip_flush(c, c->count);
-        md_ym_sample(&c->ym, &out[2 * i], &out[2 * i + 1]);
-        ++c->count;
+        while (c->count < stop) {
+            unsigned m = (unsigned)(stop - c->count);
+            if (m > 256u) m = 256u;
+            md_chip_timers_to(c, c->count + m);
+            uint8_t csm_tab[256];
+            for (unsigned i = 0; i < m; ++i) csm_tab[i] = (uint8_t)md_chip_csm_at(c, c->count + i);
+            md_ym_block(&c->ym, m, out + 2 * done, 0x3f, 0, 0, csm_tab);
+            c->count += m;
+            done += m;
+        }
     }
 }
 
 static inline void md_chip_skip(MdChip *c, unsigned n) {
     md_chip_flush(c, c->count + n - 1u);
+    md_chip_timers_to(c, c->count + n);
     c->count += n;
 }
 
@@ -83,17 +171,23 @@ static inline void md_chip_write(MdChip *c, uint64_t date, unsigned bank, uint8_
     c->pend[c->pend_n++] = (MdChipWrite){date, (uint8_t)bank, reg, value};
 }
 
-/* The status byte at `date`: the samples before it rendered, the writes
- * dated it applied.  The busy flag stays the machine's (its clock is the
- * master clock, not the chip's samples). */
+/* The status byte at `date`: the timers jumped there, the writes dated it
+ * applied — no synthesis.  The busy flag stays the machine's (its clock is
+ * the master clock, not the chip's samples). */
 static inline uint8_t md_chip_status(MdChip *c, uint64_t date) {
-    if (date > c->count) {
-        int scratch[2 * 256];
-        while (date - c->count > 256u) md_chip_render(c, 256u, scratch);
-        md_chip_render(c, (unsigned)(date - c->count), scratch);
-    }
+    md_chip_timers_to(c, date);
     md_chip_flush(c, date);
     return c->ym.status;
+}
+
+/* The YM reset the Z80 reset line carries: the queued writes apply first,
+ * the CSM sequences die with the counters, the timer stream restarts at the
+ * renders. */
+static inline void md_chip_ym_reset(MdChip *c, uint64_t date) {
+    md_chip_flush(c, date);
+    c->csm_n = 0;
+    if (c->timed > c->count) c->timed = c->count;
+    md_ym_reset(&c->ym);
 }
 
 #endif

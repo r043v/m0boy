@@ -210,8 +210,8 @@ static void ym_key(MdYm2612 *y, unsigned ch, unsigned op, unsigned on) {
 static __attribute__((noinline)) void ym_keys_changed(MdYm2612 *y, unsigned ch, unsigned bits) {
     for (unsigned op = 0; op < 4; ++op) ym_key(y, ch, op, (bits >> op) & 1u);
 }
-static inline __attribute__((always_inline)) void ym_keys(MdYm2612 *y, unsigned ch) {
-    const unsigned bits = (y->reg_key[ch] | (ch == 2u ? y->csm_key : 0u)) & 15u;
+static inline __attribute__((always_inline)) void ym_keys(MdYm2612 *y, unsigned ch, unsigned csm) {
+    const unsigned bits = (y->reg_key[ch] | (ch == 2u ? csm : 0u)) & 15u;
     const MdFmOperator *const o = y->op[ch];
     /* Keys change on a few samples only: compare the four at once. */
     if ((unsigned)(o[0].key | o[1].key << 1 | o[2].key << 2 | o[3].key << 3) != bits)
@@ -344,20 +344,55 @@ static void ym_timers(MdYm2612 *y) {
     }
 }
 
+/* The timers of n samples in one jump: the same counters, flags and CSM
+ * overflows stepping them per sample would give, without the loop.  Both
+ * counters sit below their overflow (the reloads keep them there), so the
+ * first overflow, the period and a remainder give the final state. */
+void md_ym_timers_jump(MdYm2612 *y, uint64_t n, uint64_t at,
+                       uint64_t *csm_first, uint64_t *csm_period) {
+    *csm_first = 0;
+    *csm_period = 0;
+    if (!n) return;
+    const uint8_t control = y->reg[0][0x27];
+    if (control & 1u) {
+        const uint64_t reload = (uint64_t)(y->reg[0][0x24] << 2 | (y->reg[0][0x25] & 3u));
+        const uint64_t first = 1024u - y->timer_a;   /* samples to the first overflow */
+        if (n < first) y->timer_a = (uint16_t)(y->timer_a + n);
+        else {
+            const uint64_t period = 1024u - reload, rem = (n - first) % period;
+            y->timer_a = (uint16_t)(reload + rem);
+            if (control & 4u) y->status |= 1u;
+            /* CSM keys channel 3 on the sample after each overflow. */
+            if ((control & 0xc0u) == 0x80u) { *csm_first = at + first; *csm_period = period; }
+        }
+    }
+    if (control & 2u) {
+        const uint64_t reload = y->reg[0][0x26];
+        const uint64_t first = 4096u - (uint64_t)y->timer_b * 16u - y->timer_b_sub;
+        if (n < first) {
+            const uint64_t total = y->timer_b_sub + n;
+            y->timer_b = (uint16_t)(y->timer_b + total / 16u);
+            y->timer_b_sub = (uint8_t)(total % 16u);
+        } else {
+            const uint64_t period = (256u - reload) * 16u, rem = (n - first) % period;
+            y->timer_b = (uint16_t)(reload + rem / 16u);
+            y->timer_b_sub = (uint8_t)(rem % 16u);
+            if (control & 8u) y->status |= 2u;
+        }
+    }
+}
+
 static int clip_mix(int v, int opnb)
 {
     if (opnb) return v;
     return v > 256 ? 256 : v < -257 ? -257 : v;
 }
 
-/* Inlined into each chip's entry point, where the mask and the mix are constants. */
+/* The sample's synthesis, the keys and the timers already applied: the
+ * envelope counter, the LFO and the six channels.  Inlined into each entry
+ * point, where the mask and the mix are constants. */
 static inline __attribute__((always_inline))
-void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb, int mute) {
-    /* Key state is sampled once per sample: an off and on between two
-     * samples changes nothing. */
-    for (unsigned ch = 0; ch < 6; ++ch) ym_keys(y, ch);
-    y->csm_key = 0;
-    if (!opnb) ym_timers(y);
+void ym_body(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb, int mute) {
     /* The envelope runs on every third sample; its counter counts those. */
     if ((++y->env_counter & 3u) == 3u) ++y->env_counter;
     const int envelope = (y->env_counter & 3u) == 0u;
@@ -467,15 +502,213 @@ void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb, int 
 
 void md_ym_sample(MdYm2612 *y, int *left, int *right)
 {
-    ym_sample(y, left, right, 0x3f, 0, 0);
+    /* Key state is sampled once per sample: an off and on between two
+     * samples changes nothing.  The CSM key the timers set on the previous
+     * sample applies here, then the timers step for the next one. */
+    for (unsigned ch = 0; ch < 6; ++ch) ym_keys(y, ch, y->csm_key);
+    y->csm_key = 0;
+    ym_timers(y);
+    ym_body(y, left, right, 0x3f, 0, 0);
 }
 
 void md_ym_sample_opnb(MdYm2612 *y, int *left, int *right)
 {
-    ym_sample(y, left, right, 0x36, 1, 0);
+    for (unsigned ch = 0; ch < 6; ++ch) ym_keys(y, ch, 0);
+    ym_body(y, left, right, 0x36, 1, 0);
 }
 
 void md_ym_clock_opnb(MdYm2612 *y)
 {
-    ym_sample(y, 0, 0, 0x36, 1, 1);
+    for (unsigned ch = 0; ch < 6; ++ch) ym_keys(y, ch, 0);
+    ym_body(y, NULL, NULL, 0x36, 1, 1);
+}
+
+
+/* ---- The block renderer --------------------------------------------------
+ * The same samples, n of them between two register events, restructured:
+ * channel by channel over the whole block, the registers in locals, one
+ * loop per algorithm.  Each channel replays the per-sample order the
+ * reference keeps — key sampling, envelope counter, the S1 feedback
+ * shuffle, SSG-EG, envelope, phase — and the channels add up in the same
+ * order, so the output is md_ym_sample's to the byte.  The channels share
+ * no mutable state (the LFO and the envelope counter are replayed from
+ * their own counters), which is what lets the nesting flip. */
+
+/* One operator's per-sample state: a silent operator keeps only its
+ * envelope running to the floor, the others take SSG-EG, envelope and
+ * phase — the channel's F-num, or their own special-mode one. */
+static inline __attribute__((always_inline))
+void ym_op_step(MdYm2612 *y, unsigned ch, unsigned op, int envelope, uint32_t env_count,
+                int lfo_pm, int sp3, unsigned bf) {
+    MdFmOperator *const o = &y->op[ch][op];
+    if (op_silent(o)) {
+        if (envelope && o->att < EG_FLOOR) envelope_step(o, env_count);
+        return;
+    }
+    ssg_step(o);
+    if (envelope) envelope_step(o, env_count);
+    unsigned b = phase_base(y, ch, bf, lfo_pm);
+    if (sp3 && special_fnum_of_op[op] >= 0)
+        b = phase_base(y, ch, (unsigned)y->special_block[special_fnum_of_op[op]] << 11
+                             | y->special_fnum[special_fnum_of_op[op]], lfo_pm);
+    phase_advance(o, b);
+}
+
+/* alg 0..7: the algorithm; dac: the DAC replaces the output (the operator
+ * states still run, the feedback register keeps rotating).  One loop per
+ * algorithm — the caller dispatches on the block's registers, so `alg`
+ * folds to a constant. */
+static inline __attribute__((always_inline))
+void ym_channel_run(MdYm2612 *y, unsigned ch, unsigned n, int *out,
+                    const unsigned *am_tab, const int *pm_tab, const uint8_t *csm,
+                    uint32_t ec0, int opnb, int mute, int dac, int alg) {
+    MdFmOperator *const s1 = &y->op[ch][0];
+    const unsigned bank = ch / 3u, lane = ch % 3u;
+    const uint8_t b0 = y->reg[bank][0xb0 + lane], b4 = y->reg[bank][0xb4 + lane];
+    const int sp3 = ch == 2 && (y->reg[0][0x27] & 0xc0u);
+    const unsigned bf = (unsigned)y->block[ch] << 11 | y->fnum[ch];
+    const unsigned fb = (b0 >> 3) & 7u, am_shift = (1u << (((b4 >> 4) & 3u) ^ 3u)) - 1u;
+    const unsigned shift = opnb ? 1u : 5u;
+    /* The DAC's output is one value for the block; the ladder around it too. */
+    const int dac_out = ((int)y->reg[0][0x2a] - 128) * 2;
+    const int dac_l = (b4 & 0x80u ? (dac_out < 0 ? dac_out - 3 : dac_out + 4) : 4) * 32;
+    const int dac_r = (b4 & 0x40u ? (dac_out < 0 ? dac_out - 3 : dac_out + 4) : 4) * 32;
+    uint32_t ec = ec0;
+    for (unsigned i = 0; i < n; ++i) {
+        ym_keys(y, ch, csm ? csm[i] : 0u);
+        ++ec;
+        if ((ec & 3u) == 3u) ++ec;
+        const int envelope = (ec & 3u) == 0u;
+        const uint32_t env_count = ec >> 2;
+        s1->prev = s1->out; s1->out = s1->next;
+        int outv;
+        if (dac) {
+            for (unsigned op = 0; op < 4; ++op)
+                ym_op_step(y, ch, op, envelope, env_count, pm_tab[i], sp3, bf);
+            outv = dac_out;
+        } else {
+            const unsigned am = (am_tab[i] << 1) >> am_shift;
+            int dead = 1;
+            for (unsigned op = 0; op < 4; ++op)
+                if (!op_silent(&y->op[ch][op])) { dead = 0; break; }
+            for (unsigned op = 0; op < 4; ++op)
+                ym_op_step(y, ch, op, envelope, env_count, pm_tab[i], sp3, bf);
+            if (dead) {
+                s1->next = 0;   /* every op_volume below would return 0 */
+                outv = 0;
+            } else {
+                MdFmOperator *const s2 = &y->op[ch][1], *const s3 = &y->op[ch][2], *const s4 = &y->op[ch][3];
+                const int a = op_volume(s1, fb ? (s1->out + s1->prev) >> (10u - fb) : 0, am);
+                s1->next = (int16_t)a;
+                int b, c, d;
+                switch (alg) {
+                case 0: b = op_volume(s2, a >> 1, am); c = op_volume(s3, b >> 1, am);
+                        outv = clip_mix(op_volume(s4, c >> 1, am) >> shift, opnb); break;
+                case 1: b = op_volume(s2, 0, am); c = op_volume(s3, (a + b) >> 1, am);
+                        outv = clip_mix(op_volume(s4, c >> 1, am) >> shift, opnb); break;
+                case 2: b = op_volume(s2, 0, am); c = op_volume(s3, b >> 1, am);
+                        outv = clip_mix(op_volume(s4, (a + c) >> 1, am) >> shift, opnb); break;
+                case 3: b = op_volume(s2, a >> 1, am); c = op_volume(s3, 0, am);
+                        outv = clip_mix(op_volume(s4, (b + c) >> 1, am) >> shift, opnb); break;
+                case 4: b = op_volume(s2, a >> 1, am); c = op_volume(s3, 0, am);
+                        outv = clip_mix((op_volume(s4, c >> 1, am) >> shift) + (b >> shift), opnb); break;
+                case 5: b = op_volume(s2, a >> 1, am); c = op_volume(s3, a >> 1, am);
+                        d = op_volume(s4, a >> 1, am) >> shift;
+                        outv = clip_mix(clip_mix(d + (b >> shift), opnb) + (c >> shift), opnb); break;
+                case 6: b = op_volume(s2, a >> 1, am); c = op_volume(s3, 0, am);
+                        d = op_volume(s4, 0, am) >> shift;
+                        outv = clip_mix(clip_mix(d + (b >> shift), opnb) + (c >> shift), opnb); break;
+                default: b = op_volume(s2, 0, am); c = op_volume(s3, 0, am);
+                         d = op_volume(s4, 0, am) >> shift;
+                         outv = clip_mix(clip_mix(clip_mix(d + (a >> shift), opnb) +
+                                        (b >> shift), opnb) + (c >> shift), opnb); break;
+                }
+            }
+        }
+        if (mute) continue;
+        /* 9-bit DAC of the discrete YM2612 and its discontinuity around
+         * zero (the "ladder effect"): a muted side still outputs it. */
+        if (opnb) {
+            if (b4 & 0x80u) out[2 * i] += outv;
+            if (b4 & 0x40u) out[2 * i + 1] += outv;
+        } else {
+            const int ladder = outv < 0 ? outv - 3 : outv + 4;
+            out[2 * i] += ((b4 & 0x80u) ? ladder : 4) * 32;
+            out[2 * i + 1] += ((b4 & 0x40u) ? ladder : 4) * 32;
+        }
+    }
+}
+
+void md_ym_block(MdYm2612 *y, unsigned n, int *out, unsigned mask, int opnb,
+                 int mute, const uint8_t *csm) {
+    if (!mute)
+        for (unsigned i = 0; i < n; ++i) { out[2 * i] = 0; out[2 * i + 1] = 0; }
+    unsigned done = 0;
+    while (done < n) {
+        const unsigned m = n - done > 256u ? 256u : n - done;
+        int *const col = out + 2 * done;
+        const uint8_t *const cs = csm ? csm + done : NULL;
+        /* The LFO, once for the segment: both tables, then the counter. */
+        unsigned am_tab[256];
+        int pm_tab[256];
+        {
+            unsigned c = y->lfo_counter;
+            const uint8_t lfo = y->reg[0][0x22];
+            for (unsigned i = 0; i < m; ++i) {
+                unsigned lfo_am = 0x3f;   /* disabled: position 0, whose AM is 0x3f */
+                int lfo_pm = 0;
+                if (lfo & 8u) {
+                    const unsigned sub = c++ & 0xffu;
+                    if (sub >= lfo_period[lfo & 7u]) c += 0x101u - sub;
+                    lfo_am = (c >> 8) & 0x3fu;
+                    if (!((c >> 14) & 1u)) lfo_am ^= 0x3fu;
+                    lfo_pm = (int)((c >> 10) & 7u);
+                    if ((c >> 13) & 1u) lfo_pm ^= 7;
+                    if ((c >> 14) & 1u) lfo_pm = -lfo_pm;
+                } else c = 0;
+                am_tab[i] = lfo_am;
+                pm_tab[i] = lfo_pm;
+            }
+            y->lfo_counter = c;
+        }
+        /* The envelope counter steps once per sample; every channel's loop
+         * replays the same sequence from the block's value. */
+        const uint32_t ec0 = y->env_counter;
+        for (unsigned ch = 0; ch < 6; ++ch) {
+            if (!(mask & (1u << ch))) continue;
+            MdFmOperator *const s1 = &y->op[ch][0];
+            const unsigned bank = ch / 3u, lane = ch % 3u;
+            const int dac = ch == 5 && (y->reg[0][0x2b] & 0x80u);
+            /* Idle and keyless for the whole block (no key can rise inside
+             * it): only the feedback shuffle runs, the ladder constant. */
+            int idle = channel_idle(s1) && !y->reg_key[ch] && !dac;
+            for (unsigned i = 0; i < m && idle; ++i)
+                if (ch == 2 && cs && cs[i]) idle = 0;
+            if (idle) {
+                for (unsigned i = 0; i < m; ++i) {
+                    s1->prev = s1->out; s1->out = s1->next; s1->next = 0;
+                    if (!opnb && !mute) { col[2 * i] += 4 * 32; col[2 * i + 1] += 4 * 32; }
+                }
+                continue;
+            }
+            const unsigned alg = y->reg[bank][0xb0 + lane] & 7u;
+            if (dac) ym_channel_run(y, ch, m, col, am_tab, pm_tab, cs, ec0, opnb, mute, 1, 0);
+            else switch (alg) {
+            case 0: ym_channel_run(y, ch, m, col, am_tab, pm_tab, cs, ec0, opnb, mute, 0, 0); break;
+            case 1: ym_channel_run(y, ch, m, col, am_tab, pm_tab, cs, ec0, opnb, mute, 0, 1); break;
+            case 2: ym_channel_run(y, ch, m, col, am_tab, pm_tab, cs, ec0, opnb, mute, 0, 2); break;
+            case 3: ym_channel_run(y, ch, m, col, am_tab, pm_tab, cs, ec0, opnb, mute, 0, 3); break;
+            case 4: ym_channel_run(y, ch, m, col, am_tab, pm_tab, cs, ec0, opnb, mute, 0, 4); break;
+            case 5: ym_channel_run(y, ch, m, col, am_tab, pm_tab, cs, ec0, opnb, mute, 0, 5); break;
+            case 6: ym_channel_run(y, ch, m, col, am_tab, pm_tab, cs, ec0, opnb, mute, 0, 6); break;
+            default: ym_channel_run(y, ch, m, col, am_tab, pm_tab, cs, ec0, opnb, mute, 0, 7); break;
+            }
+        }
+        {   /* the envelope counter's own advance over the segment */
+            uint32_t c = ec0;
+            for (unsigned i = 0; i < m; ++i) { ++c; if ((c & 3u) == 3u) ++c; }
+            y->env_counter = c;
+        }
+        done += m;
+    }
 }

@@ -35,8 +35,25 @@ void md_ym_reset(MdYm2612 *y);
 /* A data write to register `reg` of part `bank` (0: ports 0/1, 1: ports 2/3). */
 void md_ym_write(MdYm2612 *y, unsigned bank, uint8_t reg, uint8_t value);
 /* One sample (fM/144): the six channels through the 9-bit DAC, summed, in
- * 14-bit channel units. */
+ * 14-bit channel units.  The timers step inside — the reference entry; the
+ * chip renders through md_ym_block. */
 void md_ym_sample(MdYm2612 *y, int *left, int *right);
+/* n samples between two register events, in one call: the channels run
+ * channel by channel over the whole block with the registers held in
+ * locals, one loop per algorithm — byte-identical to n calls of
+ * md_ym_sample, whose per-sample order each channel keeps.  `csm` holds
+ * the per-sample CSM key state channel 3 samples (NULL: none); the output
+ * accumulates into `out` (2 ints per sample, zeroed here), `mask` picks
+ * the channels, `mute` drops the mix. */
+void md_ym_block(MdYm2612 *y, unsigned n, int *out, unsigned mask, int opnb,
+                 int mute, const uint8_t *csm);
+/* The timers of n samples in one jump, exactly as stepping them per sample:
+ * counters, sticky overflow flags, and channel 3's CSM key-on effect the
+ * jump produces — the first key-on sample and the period of the following
+ * ones, *csm_period 0 when the jump produces none.  The caller splits at
+ * the dated writes, so the control and reload registers are the jump's. */
+void md_ym_timers_jump(MdYm2612 *y, uint64_t n, uint64_t at,
+                       uint64_t *csm_first, uint64_t *csm_period);
 void md_ym_sample_opnb(MdYm2612 *y, int *left, int *right);
 /* The same state change as md_ym_sample_opnb when the output is discarded. */
 void md_ym_clock_opnb(MdYm2612 *y);

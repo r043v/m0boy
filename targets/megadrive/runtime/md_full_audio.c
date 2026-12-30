@@ -474,8 +474,7 @@ void md_full_sound_control(MdFull *m, unsigned reset_line, uint8_t value) {
          * apply first (the machine's did at issue), then the chip resets. */
         audio_run(m, now);
         if (m->snd_log) m->snd_log(m->snd_log_user, m->audio.time / FM_MASTER, MD_SND_LOG_YM_RESET, 0);
-        md_chip_flush(&m->chip, m->audio.time / FM_MASTER);
-        md_ym_reset(&m->chip.ym);
+        md_chip_ym_reset(&m->chip, m->audio.time / FM_MASTER);
     }
     m->z80_reset = value;
 }
