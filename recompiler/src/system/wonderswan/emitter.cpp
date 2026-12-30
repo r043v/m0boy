@@ -303,6 +303,11 @@ int Emitter::hint_for(uint32_t off) const {
 
 /* ---- flow, flags, cycles ------------------------------------------------ */
 
+/* REP MOVS / CMPS / STOS / LODS / SCAS (not the port strings INS / OUTS) */
+static bool memory_rep(const x86::Insn& x) {
+    return x.rep && !x.ext && x.op >= 0xa4 && x.op <= 0xaf && x.op != 0xa8 && x.op != 0xa9;
+}
+
 Ins Emitter::make_ins(uint32_t off, const x86::Insn& x) const {
     Ins in;
     in.off = off;
@@ -310,9 +315,8 @@ Ins Emitter::make_ins(uint32_t off, const x86::Insn& x) const {
     in.next = off + x.len;
     const uint8_t op = x.op;
     /* forms the faithful translator leaves to the interpreter */
-    /* the port runs block copies and fills as plain loops */
-    const bool block_copy = port_ && x.rep && !x.ext && (op == 0xa4 || op == 0xa5 || op == 0xaa || op == 0xab);
-    if ((x.string_op && !block_copy) || op == 0xf4 || op == 0x62)
+    /* the port runs the repeated memory strings as plain loops */
+    if ((x.string_op && !(port_ && memory_rep(x))) || op == 0xf4 || op == 0x62)
         in.translatable = false;
     if (op == 0xf4) in.falls = false;
     if ((off & 0xffffu) + x.len >= 0x10000u)
@@ -429,6 +433,8 @@ void Emitter::analyze(Ins& in) const {
         alu_flags((op >> 3) & 7);
         break;
     case 0xa8: case 0xa9: clocks = 1; alu_flags(4); break;
+    /* CMPS / SCAS: a repeat with CX = 0 keeps the flags, so they are read too */
+    case 0xa6: case 0xa7: case 0xae: case 0xaf: fr = WS_ARITH; fw = WS_ARITH; break;
     case 0xe0: case 0xe1: {
         fr = WS_ZF;
         unsigned extra = 2;
@@ -1597,7 +1603,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         if (in.exits_region) exit_now(-1); else o << "\n";
         return;
     }
-    if (port_ && x.rep && (op == 0xa4 || op == 0xa5 || op == 0xaa || op == 0xab)) {
+    if (port_ && !x.ext && x.rep && (op == 0xa4 || op == 0xa5 || op == 0xaa || op == 0xab)) {
         /* REP MOVS / STOS of the port: the whole block at once */
         const bool copy = op <= 0xa5;
         const std::string w = word ? "16" : "8", step = word ? "2" : "1";
@@ -1609,6 +1615,39 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         else
             o << (word ? "ax_" : "(uint8_t)ax_") << ");";
         o << " di_ = (uint16_t)(di_ + d_); cx_ = (uint16_t)(cx_ - 1u); } }\n   ";
+        ip_next(o, in);
+        o << "\n";
+        return;
+    }
+    if (port_ && memory_rep(x) && (op == 0xac || op == 0xad)) {
+        const std::string step = word ? "2" : "1";
+        const std::string src = seg_expr(x.seg >= 0 ? x.seg : 3);
+        o << "    { const uint16_t d_ = (fl_ & WS_DF) ? (uint16_t)-" << step << " : (uint16_t)" << step << ";\n"
+          << "      while (cx_) { ";
+        if (word) o << "ax_ = (uint16_t)ws_gen_rd16(ws, ws_gen_addr(" << src << ", si_));";
+        else o << "ax_ = (uint16_t)((ax_ & 0xFF00u) | ws_gen_rd8(ws, ws_gen_addr(" << src << ", si_)));";
+        o << " si_ = (uint16_t)(si_ + d_); cx_ = (uint16_t)(cx_ - 1u); } }\n   ";
+        ip_next(o, in);
+        o << "\n";
+        return;
+    }
+    if (port_ && memory_rep(x)) {
+        /* REPE / REPNE CMPS and SCAS: the flags are those of the last pair */
+        const bool cmps = op <= 0xa7;
+        const std::string w = word ? "16" : "8", step = word ? "2" : "1";
+        o << "    { const uint16_t d_ = (fl_ & WS_DF) ? (uint16_t)-" << step << " : (uint16_t)" << step << ";\n"
+          << "      uint32_t l_ = 0, r_ = 0; const int any_ = cx_ != 0;\n"
+          << "      while (cx_) { l_ = ";
+        if (cmps) o << "ws_gen_rd" << w << "(ws, ws_gen_addr(" << seg_expr(x.seg >= 0 ? x.seg : 3) << ", si_));"
+                    << " si_ = (uint16_t)(si_ + d_);";
+        else o << (word ? "ax_;" : "(uint8_t)ax_;");
+        o << " r_ = ws_gen_rd" << w << "(ws, ws_gen_addr(es_, di_)); di_ = (uint16_t)(di_ + d_);"
+          << " cx_ = (uint16_t)(cx_ - 1u);"
+          << " if (l_ " << (x.rep == 0xf3 ? "!=" : "==") << " r_) break; }\n";
+        if (need)
+            o << "      if (any_) fl_ = ws_gen_flags_add(fl_, l_, r_, l_ - r_, " << (word ? "true" : "false")
+              << ", true, 0u, " << need << "u);\n";
+        o << "    }\n   ";
         ip_next(o, in);
         o << "\n";
         return;

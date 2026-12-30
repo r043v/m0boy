@@ -92,8 +92,18 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
         else:                       # a REP long enough for the VBlank interrupt to cut it, sometimes with a CS source
             a.e(0x51, 0x56, 0x57)                                   # push cx si di
             a.e(0xBF, word(0x2000 + 2 * rnd.randrange(64)), 0xB9, word(rnd.choice((0, 1, 7, 300, 1500))))
-            if rnd.randrange(2):
+            pick = rnd.randrange(3)
+            if pick == 0:
                 a.e(0xF3, rnd.choice((0xAA, 0xAB)))                 # rep stos
+            elif pick == 1:                                         # repe/repne cmps, scas, rep lods
+                a.e(0x50, 0xBE, word(2 * rnd.randrange(64)))        # push ax ; mov si
+                a.e(0xB9, word(rnd.choice((0, 1, 2, 9, 40))))
+                if rnd.randrange(2):
+                    a.e(0x2E)
+                a.e(rnd.choice((0xF2, 0xF3)), rnd.choice((0xA6, 0xA7, 0xAC, 0xAD, 0xAE, 0xAF)))
+                a.e(0x9C, 0x8F, 0x06, word(0x3240 + 2 * rnd.randrange(16)))  # the flags
+                a.e(0x89, 0x0E, word(0x3260), 0x89, 0x36, word(0x3262))      # cx, si
+                a.e(0x89, 0x3E, word(0x3264), 0xA3, word(0x3266), 0x58)      # di, ax ; pop ax
             else:
                 a.e(0xBE, word(2 * rnd.randrange(64)))
                 if rnd.randrange(2):
@@ -317,6 +327,7 @@ def port(cli, root, seed, frames):
     host = build_host(cli, root, rom, f'p{seed}_port', ('--coverage', cov, '--ws-port'))
     code = (root / f'p{seed}_port' / 'src' / 'ws_gen.c').read_text()
     assert 'while (cx_) { ws_gen_wr16' in code and 'while (cx_) { ws_gen_wr8' in code, 'block copies not shunted'
+    assert 'const int any_ = cx_ != 0' in code, 'compare strings not translated'
     run(host, '--frames', frames, '--ram-dump', root / 'got.ram')
     assert outside_stack(root / 'got.ram') == outside_stack(root / 'want.ram'), f'seed {seed} port: RAM'
 
