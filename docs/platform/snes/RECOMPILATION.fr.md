@@ -32,6 +32,34 @@ L'option explicite `--snes-port` (ou `--port`) écrit `SNES_PORT=1` dans
 - **Oracle** : le même binaire exécute tout par l'interpréteur avec
   `--interp`.
 
+## Capture du son (instruments du portage sonore)
+
+Le chantier « portage natif du son » (plan dans deepeel,
+`docs/platform/snes/PLAN-PORTAGE-SON.fr.md`) juge le portage à l'oreille avec
+`deepeel desync audible`.  Les deux hôtes SNES produisent la matière :
+
+- **Sink `dsp_write`** (`snes.h`) : chaque écriture d'un registre du S-DSP
+  depuis le S-SMP (`$F2`/`$F3`, un seul point d'entrée, `snes_dsp_write`)
+  l'annonce ; les fenêtres de rejeu spéculatif des tranches restent muettes
+  (`snes_quiet`), donc aucun doublon.
+- **Harnais `snes_host`** et **fenêtre de portage `snes_pc`** : avec
+  `DEEPEEL_REF_PIPE` posé, une trame DRP1 de deux blocs, « audio » (les
+  échantillons stéréo de la trame, l'anneau du DSP tel quel, 32 kHz) et
+  « events » (les écritures DSP de la trame en rangées de 16 octets de desync,
+  genre 4, registre dans la moitié haute de l'argument, horloge et pc nuls).
+  `deepeel desync ingest --aligned` en fait un `.dsy` que `desync audible`
+  compare (`--layout s16,s16`, `--write-kind 4`, ports $00-$7F).  Une rangée
+  perdue (bloc plein) est comptée et signalée en fin de course, jamais
+  silencieuse.
+- Le générateur copie `m0_desync.h` dans `src/` : le projet généré (fenêtre)
+  comme le harnais produit la même trace.
+
+Vérifié : `test_snes_audio.py` (répare au passage sa boucle `for` cassée :
+`(("precise", …),)`) et `test_snes_port.py` verts ; sur Actraiser (600 trames,
+hors dépôt) la trace porte 52 605 écritures sur 78 registres DSP et 114
+fenêtres audibles, la capture contre elle-même restant « same within
+tolerance ».
+
 ## Vérification
 
 `ctest -R snes_port_end_to_end` construit la fixture synthétique LoROM

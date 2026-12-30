@@ -252,7 +252,7 @@ add_executable(snes_host targets/snes/host/snes_host.c targets/snes/runtime/snes
     targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c targets/snes/runtime/snes_sdd1.c
     targets/snes/runtime/snes_spc7110.c targets/snes/runtime/snes_obc1.c targets/snes/runtime/snes_rtc.c targets/snes/runtime/snes_upd.c targets/snes/runtime/snes_cx4.c)
 target_compile_definitions(snes_host PRIVATE SNES_TRACE=1)
-target_include_directories(snes_host PRIVATE targets/consoles/pc targets/common/host)
+target_include_directories(snes_host PRIVATE targets/consoles/pc targets/common/host targets/common/runtime)
 target_link_libraries(snes_host PRIVATE m)
 # Card cache and flash residency simulated on host ROM traces (tools/profile).
 add_executable(m0romsim tools/profile/m0romsim.cpp)

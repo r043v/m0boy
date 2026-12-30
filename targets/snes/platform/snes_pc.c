@@ -13,6 +13,7 @@
 #include "snes.h"
 #include "snes_hash.h"
 #include "snes_firmware.h"
+#include "m0_desync.h"
 #include <SDL.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -58,6 +59,40 @@ static uint16_t snes_report(uint16_t b) {
 static const char *const snes_pad_names[12] = {
     "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r"
 };
+
+/* the sound reference (DEEPEEL_REF_PIPE, m0_desync.h): one DRP1 record per
+ * frame, the same blocks as the harness (snes_host.c), so a played session
+ * compares with a capture by `deepeel desync audible` */
+#define TRACE_BLOCK 16384
+static uint8_t trace_audio[TRACE_BLOCK], trace_events[TRACE_BLOCK];
+static uint32_t audio_fill, events_fill, trace_lost;
+static int trace_on;
+
+static void trace_append(uint8_t *block, uint32_t *fill, const void *data, unsigned n) {
+    if (*fill + n > TRACE_BLOCK) { ++trace_lost; return; }
+    memcpy(block + *fill, data, n);
+    *fill += n;
+}
+
+static void trace_dsp_write(void *ctx, uint8_t reg, uint8_t value) {
+    (void)ctx;
+    uint8_t e[16] = {0};
+    e[4] = 4u;              /* kind 4 = a register write; the register rides the argument half */
+    e[6] = reg;
+    e[12] = value;
+    trace_append(trace_events, &events_fill, e, sizeof e);
+}
+
+static void trace_frame(const int16_t *pcm, unsigned slots) {
+    if (!trace_on) return;
+    if (slots) trace_append(trace_audio, &audio_fill, pcm, slots * (unsigned)sizeof *pcm);
+    const m0_block blocks[] = {
+        {"audio", trace_audio, audio_fill},
+        {"events", trace_events, events_fill},
+    };
+    m0_desync_frame(machine.frames, blocks, sizeof blocks / sizeof *blocks);
+    audio_fill = events_fill = 0;
+}
 
 /* The battery: the header's SRAM bytes, as .srm files hold them.  SA-1
  * BW-RAM and GSU RAM have their own arrays and are not written yet. */
@@ -128,6 +163,7 @@ int main(int argc, char **argv) {
 
     snes_init(snes_rom, SNES_ROM_SIZE, SNES_MAP, SNES_SRAM_BYTES, SNES_DSP1, SNES_SA1, SNES_FX, SNES_SDD1);
     snes_firmware_load(0, argv[0]);
+    if ((trace_on = m0_desync_on())) snes_sinks.dsp_write = trace_dsp_write;
     /* a played session keeps its battery beside the program; a bounded or
      * scripted run starts blank unless --save names a file */
     static char default_save[1024];
@@ -184,6 +220,7 @@ int main(int argc, char **argv) {
             if (n < sizeof pcm / sizeof pcm[0]) pcm[n] = s;
         }
         pc_audio_queue(audio, pcm, n < sizeof pcm / sizeof pcm[0] ? n : sizeof pcm / sizeof pcm[0], AUDIO_RATE);
+        trace_frame(fill ? captured + captured_n - fill : pcm, fill);
 #ifdef M0BOY_PC_VULKAN
         if (snes_gpu_on) {
             if (pc_frontend_present_gpu(&pc, &snes_capture, 256, 224)) snes_gpu_last = 1;
@@ -246,6 +283,7 @@ int main(int argc, char **argv) {
     printf("frames=%u pc=%04x run_hash=%08x image_hash=%08x audio_hash=%08x\n",
            machine.frames, machine.cpu.pc, snes_run_hash(), snes_image_hash(),
            snes_audio_hash(captured, captured_n));
+    if (trace_lost) fprintf(stderr, "trace: %u sound rows lost (block full)\n", trace_lost);
     free(captured);
     if (record) {
         if (fflush(record) | pc_record_close(record))

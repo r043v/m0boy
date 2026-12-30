@@ -756,6 +756,9 @@ typedef struct {
     /* a transfer about to run: the channel, the A-bus address, the B-bus
      * register ($21xx), the bytes, DMAPx with bit 8 set for an HDMA unit */
     void (*dma)(void *ctx, unsigned channel, uint32_t abus, uint8_t bbus, uint32_t bytes, unsigned mode);
+    /* a sound register written by the S-SMP ($F2/$F3): the dated series the
+     * sound captures compare */
+    void (*dsp_write)(void *ctx, uint8_t reg, uint8_t value);
 } snes_sinks_t;
 extern snes_sinks_t snes_sinks;
 extern uint8_t snes_access_kind; /* the purpose of the next bus read */

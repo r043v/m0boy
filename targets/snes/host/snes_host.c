@@ -17,6 +17,7 @@
 #include "pc_input.h"
 #include "m0_explore_host.h"
 #include "m0_rom_trace.h"
+#include "m0_desync.h"
 
 #include "../runtime/snes.h"
 #include "../runtime/snes_header.h"
@@ -194,6 +195,32 @@ static void trace_cart(void *ctx, uint32_t offset, unsigned write) {
  * 32000 Hz stereo, for --wav and the audio_hash */
 static int16_t *audio;
 static size_t audio_n, audio_cap;
+
+/* the sound reference (DEEPEEL_REF_PIPE, m0_desync.h): one DRP1 record per
+ * frame with the ring's stereo samples ("audio") and the S-SMP's register
+ * writes as desync's 16-byte event rows ("events", kind 4, the register in
+ * the argument half, clock and pc zero), what `deepeel desync audible` and
+ * `desync events` read */
+enum { TRACE_BLOCK = 16384 };
+static uint8_t trace_audio[TRACE_BLOCK], trace_events[TRACE_BLOCK];
+static uint32_t audio_fill, events_fill, trace_lost;
+static int trace_on;
+
+static void trace_append(uint8_t *block, uint32_t *fill, const void *data, unsigned n) {
+    if (*fill + n > TRACE_BLOCK) { ++trace_lost; return; }
+    memcpy(block + *fill, data, n);
+    *fill += n;
+}
+
+static void trace_dsp_write(void *ctx, uint8_t reg, uint8_t value) {
+    (void)ctx;
+    uint8_t e[16] = {0};
+    e[4] = 4u;              /* kind 4 = a register write; the register rides the argument half */
+    e[6] = reg;
+    e[12] = value;
+    trace_append(trace_events, &events_fill, e, sizeof e);
+}
+
 static void run_frame(uint16_t report) {
     snes_set_joypad(report);
     snes_frame();
@@ -207,6 +234,15 @@ static void run_frame(uint16_t report) {
     for (unsigned i = 0; i < fill; i++) {
         audio[audio_n++] = machine.dsp.ring[machine.dsp.ring_r];
         machine.dsp.ring_r = (machine.dsp.ring_r + 1) & 8191;
+    }
+    if (trace_on && fill) {
+        trace_append(trace_audio, &audio_fill, audio + audio_n - fill, (unsigned)(fill * sizeof *audio));
+        const m0_block blocks[] = {
+            {"audio", trace_audio, audio_fill},
+            {"events", trace_events, events_fill},
+        };
+        m0_desync_frame(machine.frames, blocks, sizeof blocks / sizeof *blocks);
+        audio_fill = events_fill = 0;
     }
 }
 
@@ -372,6 +408,7 @@ int main(int argc, char **argv) {
         if (!io_log) { fprintf(stderr, "cannot write %s\n", io_path); return 2; }
         snes_io_trace = snes_io_log;
     }
+    if ((trace_on = m0_desync_on())) snes_sinks.dsp_write = trace_dsp_write;
     pc_input_t script = {0};
     if (input_path && !pc_input_load(&script, input_path, names, 12)) return 2;
     pc_input_t script2 = {0}; /* the second port's pad, plugged by --input2 */
@@ -496,5 +533,6 @@ int main(int argc, char **argv) {
     printf("frames=%u cycles=%u k=%02x pc=%04x run_hash=%08x image_hash=%08x audio_hash=%08x sram_dirty=%u\n",
            machine.frames, (unsigned)machine.cpu.cycles, machine.cpu.k, machine.cpu.pc, h, image_hash,
            audio_hash, machine.sram_dirty);
+    if (trace_lost) fprintf(stderr, "trace: %u sound rows lost (block full)\n", trace_lost);
     return 0;
 }

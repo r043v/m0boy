@@ -666,6 +666,7 @@ void snes_dsp_write(uint8_t at, uint8_t v) {
     if (machine.dsp_idle_pending) snes_dsp_flush_idle();
     machine.dsp_idle = 0;
     d->regs[at] = v;
+    SNES_SINK(dsp_write, at, v);
     if (at == R_KON) d->kon_written = v;
     else if (at == R_ENDX) d->regs[R_ENDX] = d->endx = 0; /* any write clears it */
     else if ((at & 15) == R_ENVX) d->envx = v; /* a value on its way out is lost */
