@@ -599,6 +599,10 @@ static void test_gpgx_clock(void) {
 }
 
 int main(void) {
+    setenv("DP_MD_GPGX_BUS", "1", 1);
+    boot();
+    CHECK("Standalone reset ignores TAS compatibility", md.gpgx_bus, 0);
+    unsetenv("DP_MD_GPGX_BUS");
     test_wake();
     memset(rom, 0, sizeof rom);
     test_dma_fill();

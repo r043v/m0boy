@@ -52,7 +52,6 @@ void md_full_reset(MdFull *m) {
     if (po && !strcmp(po, "gpgx")) { m->frame_cycles = (197u * 3420u + 1004u) / 7u; m->no_vint0 = 1; }
     if (po && !strcmp(po, "gens")) { m->frame_cycles = 38u * 488u; m->no_vint0 = 1; }   /* Gens: frame 1 starts at active line 0, its first V-int is at line 224 */
     m->vint_drop = getenv("DP_MD_VINT_DROP") != NULL;
-    m->gpgx_bus = getenv("DP_MD_GPGX_BUS") != NULL;
     m->gens_dma = getenv("DP_MD_GENS_DMA") != NULL;
 }
 
