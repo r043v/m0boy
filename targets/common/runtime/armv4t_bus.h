@@ -58,6 +58,10 @@ static inline uint32_t *armv4t_user_reg(Armv4tState *cpu, unsigned r)
     return &cpu->r[r];
 }
 
+/* A fixed bus binding can expose the word transfer to the optimizer. */
+#ifndef M0_ARMV4T_BLOCK_ACCESS
+#define M0_ARMV4T_BLOCK_ACCESS(bus) ((bus)->access)
+#endif
 M0_ARMV4T_SHARED Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus, uint32_t pc,
                                     unsigned rn, unsigned list, int load, int pre, int up,
                                     int writeback, int user)
@@ -79,7 +83,7 @@ M0_ARMV4T_SHARED Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus,
             v = end;
         /* ARM7 completes the bus sequence even after a late abort. The
          * memory controller decides which stores reach memory. */
-        if (!bus->access(bus->context, addr, 4, flags, &v)) {
+        if (!M0_ARMV4T_BLOCK_ACCESS(bus)(bus->context, addr, 4, flags, &v)) {
             aborted = 1;
             if (M0_ARMV4T_MODEL(cpu) != ARMV4T_ARM7TDMI) break;
         }
@@ -101,6 +105,7 @@ M0_ARMV4T_SHARED Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus,
     else armv4t_jump(cpu, target);
     return A4_REDIRECT;
 }
+#undef M0_ARMV4T_BLOCK_ACCESS
 
 M0_ARMV4T_FOLD Armv4tExit armv4t_arm_memory(Armv4tState *cpu, const Armv4tBus *bus,
                                          Armv4tArm t, uint32_t pc)

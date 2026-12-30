@@ -3,6 +3,11 @@
 #define M0_ARMV4T_MODEL(cpu) ARMV4T_ARM920T
 #define M0_ARMV4T_VECTORS(cpu) (((cpu)->control & 8192) ? 0xffff0000u : 0u)
 #define M0_ARMV4T_BANK_CHANGED(cpu) (++(cpu)->effects)
+#if defined(M0_ARM_PORT) && defined(M0_GP32_AOT) && defined(__GNUC__)
+static inline __attribute__((always_inline)) int gp32_access(void *, uint32_t, unsigned,
+                                                            unsigned, uint32_t *);
+#define M0_ARMV4T_BLOCK_ACCESS(bus) gp32_access
+#endif
 #ifdef M0_GP32_FLAT_RUNTIME
 #include "armv4t_bus.h"
 #else
