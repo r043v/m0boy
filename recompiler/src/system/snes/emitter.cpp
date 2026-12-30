@@ -1668,7 +1668,8 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
       << "#endif\n\n"
       << "/* the next entry a region left for the dispatcher (checked against pc and context) */\n"
       << "static int snes_gen_next = -1;\n"
-      << "const int snes_gen_precise = " << (opt_.precise ? 1 : 0) << ";\n";
+      << "const int snes_gen_precise = " << (opt_.precise ? 1 : 0) << ";\n"
+      << "const int snes_gen_portage = " << (opt_.port ? 1 : 0) << ";\n";
     /* noinline: one function per region, called by the dispatcher only */
     for (size_t r = 0; r < regions_.size(); r++)
         o << "static int32_t r_" << r << "(int32_t budget, unsigned entry) __attribute__((noinline));\n";

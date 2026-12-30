@@ -1637,10 +1637,17 @@ static void snes_gen_virt_begin(void) {
     snes_cur_bus_master = snes_gen_accesses * 6u;
     snes_virt_active = 1;
 }
+/* A port counts no time between two accesses, and the transfers to the sound
+ * processor rely on it: without a cost here the next byte is written before the
+ * SPC700 has read the last one. 36 master clocks is measured, not derived. */
+static inline void snes_gen_port_time(uint32_t at) {
+    if (snes_gen_portage && (at & 0x40FFFCu) == 0x2140u) machine.cpu.slow += 36u;
+}
 uint8_t snes_gen_io_read(uint32_t at) {
     snes_gen_virt_begin();
     const uint8_t v = direct_read(&machine.cpu, at, snes_gen_fetches);
     snes_virt_active = 0;
+    snes_gen_port_time(at);
     ++snes_gen_accesses;
     return v;
 }
@@ -1648,6 +1655,7 @@ void snes_gen_io_write(uint32_t at, uint8_t v) {
     snes_gen_virt_begin();
     timed_write(&machine.cpu, at, v);
     snes_virt_active = 0;
+    snes_gen_port_time(at);
     ++snes_gen_accesses;
 }
 

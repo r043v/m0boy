@@ -43,6 +43,7 @@ unsigned snes_gen_margin(int entry);
 unsigned snes_gen_entry_margin(int entry);
 /* 1 when the generated code checks the budget after every instruction */
 extern const int snes_gen_precise;
+extern const int snes_gen_portage; /* --snes-port: regions count no cycles */
 /* 0: everything through the interpreter (the reference) */
 extern int snes_native;
 /* The instruction in progress: its fetches and the bus accesses it made.

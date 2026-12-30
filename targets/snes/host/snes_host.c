@@ -260,7 +260,7 @@ static void explore_play(unsigned count) {
 
 
 int main(int argc, char **argv) {
-    const char *rom_path = 0, *input_path = 0, *input2_path = 0, *coverage = 0, *capture = 0, *wav_path = 0, *sync_path = 0, *io_path = 0;
+    const char *rom_path = 0, *input_path = 0, *input2_path = 0, *coverage = 0, *capture = 0, *wav_path = 0, *sync_path = 0, *io_path = 0, *aram_path = 0;
     const char *firmware = 0;
     const char *sa1_trace_path = 0;
     unsigned frames = 60;
@@ -283,6 +283,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--rom-trace-out") && i + 1 < argc) rom_trace_path = argv[++i];
         else if (!strcmp(argv[i], "--sync-log") && i + 1 < argc) sync_path = argv[++i];
         else if (!strcmp(argv[i], "--io-log") && i + 1 < argc) io_path = argv[++i];
+        else if (!strcmp(argv[i], "--aram") && i + 1 < argc) aram_path = argv[++i];
         else if (m0xh_arg(&xh, argc, argv, &i)) { /* --explore, --random */ }
         else rom_path = argv[i];
     }
@@ -415,6 +416,13 @@ int main(int argc, char **argv) {
         for (unsigned a = wram_dump; a < wram_dump + 64 && a < 0x20000u; a++)
             fprintf(stderr, "%s%02x", (a & 15) ? " " : "\nwram ", machine.wram[a]);
         fprintf(stderr, "\n");
+    }
+    if (aram_path) { /* the SPC700's memory, for `desync romcopy` */
+        FILE *out = fopen(aram_path, "wb");
+        if (!out || fwrite(machine.smp.ram, 1, sizeof machine.smp.ram, out) != sizeof machine.smp.ram || fclose(out)) {
+            fprintf(stderr, "cannot write %s\n", aram_path);
+            return 2;
+        }
     }
     uint8_t *image = malloc(256u * 224u * 3u);
     if (!image) { fprintf(stderr, "cannot allocate image\n"); return 2; }
