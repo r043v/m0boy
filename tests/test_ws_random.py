@@ -204,6 +204,8 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
         a.rel8(0x72, 'wait')                    # jb
         a.e(0xB8, word(0xA55A), 0xBF, word(0x3300), 0xB9, word(64), 0xF3, 0xAB)     # rep stosw
         a.e(0xBE, word(0x3300), 0xBF, word(0x3400), 0xB9, word(127), 0xF3, 0xA4)    # rep movsb
+        a.e(0xBE, word(0x3300), 0xBF, word(0x3400), 0xB9, word(127), 0xF3, 0xA6)    # repe cmpsb
+        a.e(0x9C, 0x8F, 0x06, word(0x3270), 0x89, 0x0E, word(0x3272))               # flags, cx
         a.label('end')
         a.rel16(0xE9, 'end')
         a.label('idle')
