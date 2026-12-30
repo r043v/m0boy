@@ -53,8 +53,16 @@ extern unsigned snes_gen_fetches, snes_gen_accesses;
 uint8_t snes_gen_io_read(uint32_t at);
 void snes_gen_io_write(uint32_t at, uint8_t v);
 
+/* set by a port's region, taken by snes_run */
+extern int snes_port_wait_pending;
+extern unsigned snes_port_turns;
+
 #ifdef SNES_PORT
 void snes_gen_port_wait_note(void);
+/* no cycle counting: a proven wait gives the slice back, and a turn count
+ * keeps an unrecognised poll from never returning */
+#define SNES_PORT_WAIT() (snes_port_wait_pending = 1, snes_port_turns = 0x10000u)
+#define SNES_PORT_TURN(t_) if (!--snes_port_turns) { SNES_PORT_WAIT(); pc_ = (t_); goto out; }
 static inline uint8_t snes_gen_port_rd(uint32_t at) { return snes_gen_io_read(at); }
 static inline void snes_gen_port_wr(uint32_t at, uint8_t v) { snes_gen_io_write(at, v); }
 static inline uint8_t snes_gen_port_rd_s(uint32_t at, uint32_t *slow) {

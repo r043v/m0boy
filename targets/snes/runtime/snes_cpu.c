@@ -1774,6 +1774,9 @@ static void __attribute__((noinline)) snes_self_branch_step(snes_cpu_t *cpu, uin
 uint32_t snes_gen_calls, snes_gen_steps, snes_gen_ram_steps; /* the harness prints them */
 #endif
 
+int snes_port_wait_pending;
+unsigned snes_port_turns = 0x10000u;
+
 void snes_run(snes_cpu_t *cpu, uint32_t until) {
     /* the recompiled code has no wait-mark hook: the idle-skip profile
      * runs the interpreter */
@@ -1849,7 +1852,9 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
                         if (snes_sync_trace) snes_sync_trace(at, until - (uint32_t)budget, cpu->slow);
                         /* SNES_NOW counts from `until`: the window's end */
                         cpu->until = until - (uint32_t)(budget - window);
-                        budget -= window - snes_gen_enter(entry, window);
+                        const int32_t left = snes_gen_enter(entry, window);
+                        budget -= window - left;
+                        if (snes_port_wait_pending) { snes_port_wait_pending = 0; budget -= left; }
 #ifdef SNES_GEN_STATS
                         snes_gen_calls++;
 #endif

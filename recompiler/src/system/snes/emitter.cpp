@@ -38,6 +38,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <regex>
 #include <sstream>
 
 namespace m0boy::snes {
@@ -391,6 +392,7 @@ private:
     void emit_ins(std::ostream& o, const Ins& in);
     std::string go(const Ins& from, uint32_t to24) const;
     bool port_tail(const Ins& from, uint32_t to24, std::string& out) const;
+    bool port_wait_loop(const Ins& br) const;
     std::string ea(const Ins& in, std::string& pre) const;
     std::string operand(const Ins& in, std::string& pre) const;
     std::string cross(const Ins& in, const char* base, const char* idx) const;
@@ -1312,6 +1314,17 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
                 const uint32_t t = in.addr + 2 + (uint32_t)(int8_t)in.o[0];
                 if (((in.addr + 2) & 0xFF00u) != (t & 0xFF00u)) taken = 4;
             }
+            if (opt_.port && (in.target & 0xFFFFu) <= (in.addr & 0xFFFFu)) {
+                o << "    if (" << cond[c] << ") { ";
+                if (port_wait_loop(in)) {
+                    o << "SNES_PORT_WAIT(); pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }\n";
+                    return;
+                }
+                std::string back;
+                if (!port_tail(in, in.target, back)) back = go(in, in.target);
+                o << "SNES_PORT_TURN(" << hex(in.target & 0xFFFF) << "); " << back << " }\n";
+                return;
+            }
             o << "    if (" << cond[c] << ") { budget -= " << taken << ";";
             if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
             std::string tail;
@@ -1335,6 +1348,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             }
             o << "    budget -= 3;";
             if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
+            if (opt_.port && (in.target & 0xFFFFu) < (in.addr & 0xFFFFu))
+                o << " SNES_PORT_TURN(" << hex(in.target & 0xFFFF) << ");";
             {
                 std::string tail;
                 if (port_tail(in, in.target, tail)) { o << "    { " << tail << " }\n"; return; }
@@ -1525,7 +1540,37 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     o << "\n";
 }
 
-void Emitter::emit_region(std::ostream& o, int r) {
+/* A backward branch over a body that only reads and tests: nothing in the
+ * loop can change what it sees, so the port gives the slice back. */
+bool Emitter::port_wait_loop(const Ins& br) const {
+    uint32_t at = br.target;
+    for (int n = 0; n < 16; n++) {
+        if (at == br.addr) return true;
+        auto p = ins_.find(Key{at, br.ctx});
+        if (p == ins_.end()) return false;
+        const Ins& in = p->second;
+        const Op op = in.info.op;
+        if (!in.falls || in.breaks ||
+            !(op == Op::lda || op == Op::ldx || op == Op::ldy || op == Op::and_ || op == Op::ora ||
+              op == Op::eor || op == Op::cmp || op == Op::cpx || op == Op::cpy || op == Op::bit))
+            return false;
+        at = (at & 0xFF0000u) | (in.next & 0xFFFFu);
+    }
+    return false;
+}
+
+/* The port counts no cycles: drop the debits and the budget checks from a
+ * region's text, and turn the idle spins into waits. */
+static std::string port_text(const std::string& code) {
+    static const std::regex spin("budget = SNES_SPIN\\([^;]*;");
+    static const std::regex check(" ?if \\(budget <= 0\\) (\\{[^{}]*\\}|goto out;)");
+    static const std::regex debit(" ?budget -= [^;]*;");
+    return std::regex_replace(
+        std::regex_replace(std::regex_replace(code, spin, "SNES_PORT_WAIT();"), check, ""), debit, "");
+}
+
+void Emitter::emit_region(std::ostream& out, int r) {
+    std::ostringstream o;
     const auto& keys = regions_[size_t(r)];
     o << "\nstatic int32_t r_" << r << "(int32_t budget, unsigned entry) {\n"
       << "    SNES_LOAD();\n    int ni;\n    switch (entry) {\n";
@@ -1561,6 +1606,7 @@ void Emitter::emit_region(std::ostream& o, int r) {
     o << "out:\n    SNES_SAVE(); machine.cpu.pc = pc_; return budget;\n"
       << "chain:\n    SNES_SAVE(); machine.cpu.pc = pc_; snes_gen_next = ni; return budget;\n"
       << "dyn:\n    SNES_SAVE(); machine.cpu.pc = pc_; return budget;\n}\n";
+    out << (opt_.port ? port_text(o.str()) : o.str());
 }
 
 std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& stats) {

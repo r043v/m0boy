@@ -32,6 +32,59 @@ def build(cli, work, tag, rom, cov, options):
     return p, b / (tag + '_host'), out
 
 
+def build_wait_rom():
+    """The usual game shape: the main loop waits for a flag the NMI sets, then
+    counts; the NMI shows the count as the backdrop colour."""
+    rom = bytearray(0x8000)
+    main = bytes([
+        0x78, 0x18, 0xFB, 0xE2, 0x30,        # SEI, native, SEP #$30
+        0x64, 0x10, 0x64, 0x11,              # STZ flag, count
+        0xA9, 0x0F, 0x8D, 0x00, 0x21,        # display on
+        0xA9, 0x80, 0x8D, 0x00, 0x42,        # NMI on
+        0xA5, 0x10, 0xF0, 0xFC,              # wait: LDA flag / BEQ wait
+        0x64, 0x10, 0xE6, 0x11,              # STZ flag / INC count
+        0x80, 0xF6,                          # BRA wait
+    ])
+    nmi = bytes([
+        0x48,                                # PHA
+        0x9C, 0x21, 0x21,                    # STZ $2121
+        0xA5, 0x11, 0x8D, 0x22, 0x21,        # colour = count
+        0x9C, 0x22, 0x21,
+        0xE6, 0x10,                          # INC flag
+        0xAD, 0x10, 0x42,                    # LDA $4210
+        0x68, 0x40,                          # PLA, RTI
+    ])
+    rom[:len(main)] = main
+    rom[0x100:0x100 + len(nmi)] = nmi
+    rom[0x7FC0:0x7FD5] = b"PORT WAIT".ljust(21)
+    rom[0x7FD5:0x7FDA] = bytes([0x20, 0x00, 0x05, 0x00, 0x01])
+    rom[0x7FDC:0x7FE0] = bytes([0xFF, 0xFF, 0x00, 0x00])
+    rom[0x7FEA:0x7FEC] = bytes([0x00, 0x81])
+    rom[0x7FFC:0x7FFE] = bytes([0x00, 0x80])
+    return bytes(rom)
+
+
+def wait_loop(cli, root):
+    root.mkdir(parents=True, exist_ok=True)
+    rom = root / 'wait.sfc'
+    rom.write_bytes(build_wait_rom())
+    seed = root / 'seed'
+    run(cli, '--system', 'snes', rom, '--target', 'desktop', '--nes-interp',
+        '--output-prefix', 'seed', '-o', seed)
+    sb = root / 'seed_b'
+    run('cmake', '-G', 'Ninja', '-S', seed / 'host', '-B', sb, '-DCMAKE_BUILD_TYPE=Release')
+    run('cmake', '--build', sb)
+    cov = root / 'wait.cov'
+    run(sb / 'seed_host', rom, '--frames', '40', '--interp', '--coverage', cov)
+    pp, hp, report = build(cli, root, 'port', rom, cov, ['--snes-port'])
+    assert 'SNES_PORT_WAIT' in (pp / 'src' / 'snes_gen.c').read_text(), 'wait loop not recognised'
+    run(sb / 'seed_host', rom, '--frames', '40', '--interp', '--capture', root / 'interp.ppm')
+    run(hp, rom, '--frames', '40', '--capture', root / 'port.ppm')
+    a, b = (root / 'interp.ppm').read_bytes(), (root / 'port.ppm').read_bytes()
+    assert a == b, 'the port and the interpreter show a different count'
+    assert any(a[-3:]), 'the NMI never ran'
+
+
 def main():
     cli, root = sys.argv[1], Path(sys.argv[2])
     root.mkdir(parents=True, exist_ok=True)
@@ -52,6 +105,7 @@ def main():
     waits = (pp / 'snes_waits.txt').read_text()
     assert 'self-branch' in waits, waits
     src = (pp / 'src' / 'snes_gen.c').read_text()
+    assert 'budget -=' not in src and 'budget <= 0' not in src, 'cycle budget left in port code'
     assert 'snes_gen_port_rd' in src and 'snes_gen_port_wr' in src, 'constant ports not resolved'
     nat = run(hf, rom, '--frames', '2', '--capture', root / 'faithful.ppm')
     por = run(hp, rom, '--frames', '2', '--capture', root / 'port.ppm')
@@ -64,6 +118,7 @@ def main():
     # --port selects the same mode
     p2, h2, rep2 = build(cli, root, 'alias', rom, cov, ['--port'])
     assert 'true port' in rep2 and (p2 / 'snes_waits.txt').is_file()
+    wait_loop(cli, root / 'wait')
     print('snes port ok')
 
 
