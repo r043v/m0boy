@@ -78,6 +78,33 @@ static void attr_chr(GblSgb *s) {
     }
 }
 
+/* an ATTR file: 18 rows of 5 bytes, the first tile in the high bits */
+static void attr_file(GblSgb *s, int n) {
+    if (n >= 45) return;
+    for (int i = 0; i < 360; i++) paint(s, i % 20, i / 20, s->files[n][i / 4] >> (6 - 2 * (i & 3)));
+}
+
+/* PAL_SET: four system palettes by number, then possibly an ATTR file */
+static void pal_set(GblSgb *s) {
+    for (int i = 0; i < 4; i++)
+        memcpy(s->palette[i], s->system[(s->packet[1 + 2 * i] | s->packet[2 + 2 * i] << 8) & 511], sizeof s->palette[i]);
+    for (int i = 1; i < 4; i++) s->palette[i][0] = s->palette[0][0];
+    if (s->packet[9] & 0x80) attr_file(s, s->packet[9] & 63);
+    if (s->packet[9] & 0x40) s->mask = 0;
+}
+
+int gbl_sgb_transfer(GblSgb *s, int command, const uint8_t data[4096]) {
+    if (command == 0x0b) {
+        for (int i = 0; i < 2048; i++) s->system[i / 4][i & 3] = color(data + 2 * i);
+        return 1;
+    }
+    if (command == 0x15) {
+        memcpy(s->files, data, sizeof s->files);
+        return 1;
+    }
+    return 0;
+}
+
 static int run(GblSgb *s) {
     const int command = s->packet[0] >> 3;
     switch (command) {
@@ -89,9 +116,15 @@ static int run(GblSgb *s) {
     case 0x05: attr_line(s); break;
     case 0x06: attr_divide(s); break;
     case 0x07: attr_chr(s); break;
+    case 0x0a: pal_set(s); break;
+    case 0x0b: case 0x15: break;    /* the caller brings the data: gbl_sgb_transfer */
     case 0x11:
         s->players = (s->packet[1] & 3) == 3 ? 4 : (uint8_t)((s->packet[1] & 1) + 1);
         s->player = 0;
+        break;
+    case 0x16:
+        attr_file(s, s->packet[1] & 63);
+        if (s->packet[1] & 0x40) s->mask = 0;
         break;
     case 0x17: s->mask = s->packet[1] & 3; break;
     default: s->ignored++; break;

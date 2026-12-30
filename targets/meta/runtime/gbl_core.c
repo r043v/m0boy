@@ -1572,6 +1572,22 @@ uint8_t gbl_joyp;
 #if GBL_SGB
 static GblSgb sgb;
 static uint8_t sgb_on;
+
+/* A transfer reads the picture: the first 256 tiles shown, in screen order.
+ * Read when the command ends, not over the following frames as the SNES does. */
+static void sgb_write(uint8_t v) {
+    const int command = gbl_sgb_write(&sgb, v);
+    if (command != 0x0B && command != 0x15) return;
+    static uint8_t data[4096];
+    const uint8_t lcdc = gbl_io[0x40];
+    const uint8_t *map = gbl_vram + (lcdc & 0x08 ? 0x1C00 : 0x1800);
+    for (unsigned i = 0; i < 256; i++) {
+        const uint8_t tile = map[i / 20 * 32 + i % 20];
+        const unsigned at = lcdc & 0x10 ? tile * 16u : (unsigned)(0x1000 + (int8_t)tile * 16);
+        memcpy(data + 16 * i, gbl_vram + at, 16);
+    }
+    gbl_sgb_transfer(&sgb, command, data);
+}
 #endif
 
 static void joypad_update(void) {
@@ -1703,7 +1719,7 @@ void gbl_io_wr(uint8_t n, uint8_t v) {
     switch (n) {
     case 0x00:
 #if GBL_SGB
-        if (sgb_on) gbl_sgb_write(&sgb, v);
+        if (sgb_on) sgb_write(v);
 #endif
         gbl_io[0x00] = v & 0x30; joypad_update(); return;
     case 0x01: gbl_sync_serial(gbr.cyc); gbl_io[0x01] = v; return;

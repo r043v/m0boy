@@ -61,5 +61,15 @@ int main(void) {
         CHECK(pad(0x30) != id);
     }
     CHECK(seen == 3);
+
+    /* ATTR_TRN reads the tiles on screen, ATTR_SET applies what was read:
+     * the first tile is file 0's first bytes */
+    gbl_wr(0xFF40, 0x11);                 /* LCD off, tiles at $8000 */
+    for (int i = 0; i < 16; i++) gbl_wr((uint16_t)(0x8010 + i), 0x55);
+    gbl_wr(0x9800, 1);
+    const uint8_t attr_trn[16] = {0x15 << 3 | 1};
+    const uint8_t attr_set[16] = {0x16 << 3 | 1};
+    send(attr_trn);
+    send(attr_set);
     return failures != 0;
 }

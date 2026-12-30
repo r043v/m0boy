@@ -45,6 +45,24 @@ int main(void) {
     memset(p, 0, sizeof p);             /* 3 tiles from (18,0), over the row's end */
     p[0] = 0x07 << 3 | 1; p[1] = 18; p[3] = 3; p[6] = 0x1b;
     CHECK(send(&s, p) == 0x07 && s.attr[0][18] == 0 && s.attr[0][19] == 1 && s.attr[1][0] == 2);
+    static uint8_t data[4096];
+    data[2 * 4 * 300] = 0x1f;           /* system palette 300, colour 0 */
+    data[2 * 4 * 300 + 2] = 0xe0;       /* colour 1 */
+    CHECK(gbl_sgb_transfer(&s, 0x0b, data));
+    memset(data, 0, sizeof data);
+    data[90 * 2 + 5] = 0x6c;            /* file 2, row 1: 1 2 3 0 */
+    CHECK(gbl_sgb_transfer(&s, 0x15, data) && !gbl_sgb_transfer(&s, 0x04, data));
+    memset(p, 0, sizeof p);             /* four times palette 300, file 2, mask off */
+    p[0] = 0x0a << 3 | 1;
+    for (int i = 0; i < 4; i++) { p[1 + 2 * i] = 300 & 255; p[2 + 2 * i] = 300 >> 8; }
+    p[9] = 0xc0 | 2;
+    s.mask = 2;
+    CHECK(send(&s, p) == 0x0a && s.palette[3][0] == 0x1f && s.palette[2][1] == 0xe0 && s.mask == 0);
+    CHECK(s.attr[1][0] == 1 && s.attr[1][1] == 2 && s.attr[1][2] == 3 && s.attr[1][3] == 0);
+    memset(s.attr, 0, sizeof s.attr);
+    memset(p, 0, sizeof p);
+    p[0] = 0x16 << 3 | 1; p[1] = 2;
+    CHECK(send(&s, p) == 0x16 && s.attr[1][2] == 3);
     memset(p, 0, sizeof p);
     p[0] = 0x08 << 3 | 2;
     CHECK(send(&s, p) == -1);
