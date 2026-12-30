@@ -66,6 +66,11 @@ static uint32_t m68k_operand_read(M68kMachine *m, M68kEa e, unsigned size) {
     if (e.kind == 8u) return e.imm & m68k_mask(size);
     return m68k_rd(m, e.addr, size);
 }
+/* MOVE.L and MOVEM.L to -(An) write the low word first. */
+static inline void m68k_wr32_low_first(M68kMachine *m, uint32_t addr, uint32_t v) {
+    m68k_wr16(m, addr + 2u, (uint16_t)v);
+    if (!m->fault) m68k_wr16(m, addr, (uint16_t)(v >> 16));
+}
 static void m68k_operand_write(M68kMachine *m, M68kEa e, uint32_t v, unsigned size) {
     if (e.kind == 0u) m68k_setd(m, e.reg, v, size);
     else if (e.kind == 1u) m->a[e.reg] = m68k_sext(v, size);
@@ -129,11 +134,8 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         const unsigned dmode = (op >> 6) & 7u;
         if (dmode == 1u) { m->a[reg] = m68k_sext(v, size); return; }
         const M68kEa dst = m68k_operand(m, dmode << 3 | reg, size);
-        if (size == 4u && dmode == 4u) {
-            /* MOVE.L to -(An) writes the low word first. */
-            m68k_wr16(m, dst.addr + 2u, (uint16_t)v);
-            if (!m->fault) m68k_wr16(m, dst.addr, (uint16_t)(v >> 16));
-        } else m68k_operand_write(m, dst, v, size);
+        if (size == 4u && dmode == 4u) m68k_wr32_low_first(m, dst.addr, v);
+        else m68k_operand_write(m, dst, v, size);
         m68k_logic(m, v, size);
         return;
     }
@@ -309,7 +311,10 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
                 uint32_t addr = m->a[ar];
                 for (unsigned r = 0; r < 16u; ++r) if (list & (1u << r)) {
                     addr -= size;
-                    m68k_wr(m, addr, size, r < 8u ? m->a[7u - r] : m->d[15u - r]);
+                    const uint32_t v = r < 8u ? m->a[7u - r] : m->d[15u - r];
+                    if (size == 4u) m68k_wr32_low_first(m, addr, v);
+                    else m68k_wr16(m, addr, (uint16_t)v);
+                    if (m->fault) break;
                 }
                 m->a[ar] = addr;
                 return;

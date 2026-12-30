@@ -38,6 +38,11 @@ std::string hx(uint32_t v) { char b[16]; std::snprintf(b, sizeof b, "0x%xu", v);
 std::string lbl(uint32_t v) { char b[16]; std::snprintf(b, sizeof b, "L_%06x", v); return b; }
 const char *mask_c(unsigned size) { return size == 1 ? "0xffu" : size == 2 ? "0xffffu" : "0xffffffffu"; }
 const char *rd_c(unsigned size) { return size == 1 ? "m68k_rd8" : size == 2 ? "m68k_rd16" : "m68k_rd32"; }
+/* Use the region's word accesses and sample the register only once. */
+std::string low_first(const std::string &addr, const std::string &value) {
+    return "{ const uint32_t data_ = " + value + "; m68k_wr16(m, " + addr +
+           " + 2u, (uint16_t)data_); if (!m->fault) m68k_wr16(m, " + addr + ", (uint16_t)(data_ >> 16)); } ";
+}
 const char *wr_c(unsigned size) { return size == 1 ? "m68k_wr8" : size == 2 ? "m68k_wr16" : "m68k_wr32"; }
 const char *wr_cast(unsigned size) { return size == 1 ? "(uint8_t)" : size == 2 ? "(uint16_t)" : ""; }
 const char *port_bits(unsigned size) { return size == 1 ? "8" : size == 2 ? "16" : "32"; }
@@ -255,9 +260,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         else {
             std::string a;
             if (d.memory()) a = address(d, size, pre);
-            const std::string write = size == 4 && dmode == 4
-                ? "m68k_wr16(m, " + a + " + 2u, (uint16_t)r_); if (!m->fault) m68k_wr16(m, " + a + ", (uint16_t)(r_ >> 16)); "
-                : store(d, size, "r_", a);
+            const std::string write = size == 4 && dmode == 4 ? low_first(a, "r_") : store(d, size, "r_", a);
             c = pre + "{ const uint32_t r_ = " + v + "; " + write + "m68k_logic(m, r_, " +
                 std::to_string(size) + "); }";
         }
@@ -474,9 +477,12 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (mode == 4) {
                 if (to_regs) return false;
                 c = extra + "{ uint32_t p_ = m->a[" + RY + "]; ";
-                for (unsigned r = 0; r < 16; ++r) if (list & (1u << r))
-                    c += "p_ -= " + S + "u; " + wr_c(size) + "(m, p_, " + wr_cast(size) + "(" +
-                         (r < 8 ? "m->a[" + std::to_string(7 - r) + "]" : "m->d[" + std::to_string(15 - r) + "]") + ")); ";
+                for (unsigned r = 0; r < 16; ++r) if (list & (1u << r)) {
+                    const std::string src = r < 8 ? "m->a[" + std::to_string(7 - r) + "]" : "m->d[" + std::to_string(15 - r) + "]";
+                    c += "if (!m->fault) { p_ -= " + S + "u; ";
+                    c += size == 4 ? low_first("p_", src) : "m68k_wr16(m, p_, (uint16_t)" + src + "); ";
+                    c += "} ";
+                }
                 c += "m->a[" + RY + "] = p_; }";
                 return finish();
             }

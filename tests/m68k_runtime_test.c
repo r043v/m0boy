@@ -8,7 +8,7 @@
 typedef M68kCpu M68kMachine;
 static uint8_t ram[0x10000];
 static unsigned device_writes;
-static uint32_t write_addr[3];
+static uint32_t write_addr[4];
 static unsigned write_count;
 
 static uint8_t m68k_rd8(M68kMachine *m, uint32_t a) { (void)m; return ram[a & 0xffffu]; }
@@ -18,7 +18,7 @@ static void m68k_wr8(M68kMachine *m, uint32_t a, uint8_t v) {
     ram[a & 0xffffu] = v;
 }
 static void m68k_wr16(M68kMachine *m, uint32_t a, uint16_t v) {
-    if (write_count < 3) write_addr[write_count] = a;
+    if (write_count < 4) write_addr[write_count] = a;
     ++write_count;
     m68k_wr8(m, a, (uint8_t)(v >> 8));
     m68k_wr8(m, a + 1u, (uint8_t)v);
@@ -163,6 +163,22 @@ int main(void) {
     CHECK("postincrement writes", write_count, 2);
     CHECK("high first", write_addr[0], 0x5000);
     CHECK("low second", write_addr[1], 0x5002);
+    static const uint16_t movem[] = {0x48e0, 0x8080, 0x48d1, 0x0101}; /* D0/A0 to -(A0), then (A1) */
+    boot(movem, 4);
+    cpu.a[0] = 0x12344008;
+    cpu.a[1] = 0x5000;
+    cpu.d[0] = 0x56789abc;
+    write_count = 0;
+    m68k_step_interp(&cpu);
+    CHECK("MOVEM predecrement writes", write_count, 4);
+    for (unsigned i = 0; i < 4; ++i) CHECK("MOVEM descending", write_addr[i], 0x12344006u - 2u * i);
+    CHECK("MOVEM original base", m68k_rd32(&cpu, 0x4004), 0x12344008);
+    CHECK("MOVEM data", m68k_rd32(&cpu, 0x4000), cpu.d[0]);
+    CHECK("MOVEM final base", cpu.a[0], 0x12344000);
+    write_count = 0;
+    m68k_step_interp(&cpu);
+    CHECK("MOVEM indirect writes", write_count, 4);
+    for (unsigned i = 0; i < 4; ++i) CHECK("MOVEM ascending", write_addr[i], 0x5000u + 2u * i);
     check_autovectors();
     CHECK("constant shifts", constant_shifts(), 0);
     if (!failures) puts("m68k runtime: ok");
