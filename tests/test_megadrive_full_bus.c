@@ -413,6 +413,31 @@ static void test_wake(void) {
     if (f) fclose(f);
 }
 
+static void test_gpgx_dma_blank(void) {
+    /* BizHawk 2.9.1 GPGX uses the full blanking rate for CRAM and VSRAM. */
+    for (unsigned wide = 0; wide < 2; ++wide) {
+        for (unsigned code = 0x23; code <= 0x25; code += 2) {
+            for (unsigned vblank = 0; vblank < 2; ++vblank) {
+                boot();
+                md.mul_fixed = md.exact_clock = 0;
+                md.gpgx_bus = 1;
+                md.line_master = 3420;
+                md.line = vblank ? 225 : 1;
+                unsigned start = md.line * 3420u;
+                md.frame_cycles = start / 7u;
+                md.clock_off = start % 7u;
+                reg(1, vblank ? 0x54 : 0x14);
+                reg(12, wide ? 0x81 : 0);
+                reg(19, 32);
+                command(code, 0);
+                unsigned elapsed = md.frame_cycles * 7u + md.clock_off - start;
+                CHECK("GPGX blank DMA duration", elapsed, 32u * 3420u / (wide ? 204u : 166u));
+                CHECK("GPGX blank DMA address", md.vdp_addr, 64);
+            }
+        }
+    }
+}
+
 static void test_gpgx_dma_phase(void) {
     for (unsigned phase = 0; phase < 7; ++phase) {
         boot();
@@ -519,6 +544,7 @@ int main(void) {
     test_gpgx_clock();
     test_gpgx_vdp_phase();
     test_gpgx_dma_phase();
+    test_gpgx_dma_blank();
     printf("megadrive_full_bus: %d failure(s)\n", failures);
     return failures != 0;
 }
