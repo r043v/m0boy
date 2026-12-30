@@ -9,10 +9,13 @@ typedef M68kCpu M68kMachine;
 static uint8_t ram[0x10000];
 static unsigned device_writes;
 static uint32_t write_addr[4];
-static unsigned write_count;
+static unsigned write_count, reads_before_write;
 
 static uint8_t m68k_rd8(M68kMachine *m, uint32_t a) { (void)m; return ram[a & 0xffffu]; }
-static uint16_t m68k_rd16(M68kMachine *m, uint32_t a) { return (uint16_t)(m68k_rd8(m, a) << 8 | m68k_rd8(m, a + 1u)); }
+static uint16_t m68k_rd16(M68kMachine *m, uint32_t a) {
+    if (!write_count && (a == 0x6000 || a == 0x6002)) ++reads_before_write;
+    return (uint16_t)(m68k_rd8(m, a) << 8 | m68k_rd8(m, a + 1u));
+}
 static void m68k_wr8(M68kMachine *m, uint32_t a, uint8_t v) {
     if ((a & 0xffffffu) == 0xff0000u) { ++device_writes; m->slice_limit = 0; return; }
     ram[a & 0xffffu] = v;
@@ -179,6 +182,25 @@ int main(void) {
     m68k_step_interp(&cpu);
     CHECK("MOVEM indirect writes", write_count, 4);
     for (unsigned i = 0; i < 4; ++i) CHECK("MOVEM ascending", write_addr[i], 0x5000u + 2u * i);
+    static const uint16_t clear[] = {0x4298, 0x4280}; /* clr.l (a0)+; clr.l d0 */
+    boot(clear, 2);
+    cpu.a[0] = 0x6000;
+    cpu.d[0] = 0x12345678;
+    cpu.sr = 0x201f;
+    m68k_wr32(&cpu, 0x6000, cpu.d[0]);
+    write_count = reads_before_write = 0;
+    m68k_step_interp(&cpu);
+    CHECK("CLR reads before write", reads_before_write, 2);
+    CHECK("CLR writes", write_count, 2);
+    CHECK("CLR low first", write_addr[0], 0x6002);
+    CHECK("CLR high second", write_addr[1], 0x6000);
+    CHECK("CLR memory", m68k_rd32(&cpu, 0x6000), 0);
+    CHECK("CLR increment once", cpu.a[0], 0x6004);
+    CHECK("CLR flags", cpu.sr, 0x2014);
+    write_count = 0;
+    m68k_step_interp(&cpu);
+    CHECK("CLR register", cpu.d[0], 0);
+    CHECK("CLR register writes", write_count, 0);
     check_autovectors();
     CHECK("constant shifts", constant_shifts(), 0);
     if (!failures) puts("m68k runtime: ok");

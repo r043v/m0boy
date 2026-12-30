@@ -66,7 +66,7 @@ static uint32_t m68k_operand_read(M68kMachine *m, M68kEa e, unsigned size) {
     if (e.kind == 8u) return e.imm & m68k_mask(size);
     return m68k_rd(m, e.addr, size);
 }
-/* MOVE.L and MOVEM.L to -(An) write the low word first. */
+/* Low word first for predecrement moves and long read-modify-write cycles. */
 static inline void m68k_wr32_low_first(M68kMachine *m, uint32_t addr, uint32_t v) {
     m68k_wr16(m, addr + 2u, (uint16_t)v);
     if (!m->fault) m68k_wr16(m, addr, (uint16_t)(v >> 16));
@@ -360,7 +360,11 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         const uint32_t old = m68k_operand_read(m, dst, size);
         switch (k) {
         case 0: m68k_operand_write(m, dst, m68k_subx(m, 0, old, size), size); break;
-        case 2: m68k_operand_write(m, dst, 0, size); m68k_logic(m, 0, size); break;
+        case 2: /* CLR still reads the destination before clearing it. */
+            if (size == 4u && dst.kind >= 2u) m68k_wr32_low_first(m, dst.addr, 0);
+            else m68k_operand_write(m, dst, 0, size);
+            m68k_logic(m, 0, size);
+            break;
         case 4: m68k_operand_write(m, dst, m68k_sub(m, 0, old, size), size); break;
         case 6: m68k_operand_write(m, dst, ~old, size); m68k_logic(m, ~old, size); break;
         default: m68k_logic(m, old, size); break;
