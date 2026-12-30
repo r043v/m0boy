@@ -339,6 +339,13 @@ int main(int argc, char **argv) {
         }
         fclose(out);
     }
+#ifdef PCE_GEN_STATS
+    {
+        extern uint32_t pce_gen_calls, pce_gen_falls, pce_gen_ram_falls;
+        printf("dispatch: %u calls into recompiled code, %u passes to the interpreter, %u of them starting in RAM\n",
+               (unsigned)pce_gen_calls, (unsigned)pce_gen_falls, (unsigned)pce_gen_ram_falls);
+    }
+#endif
     printf("frames=%u cycles=%u pc=%04x run_hash=%08x\n",
            machine.frames, (unsigned)machine.cpu.cycles, machine.cpu.pc, h);
     return 0;

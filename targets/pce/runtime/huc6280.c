@@ -711,6 +711,9 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
 #include "pce_gen.h"
 
 M0_TL int pce_native = 1;
+#ifdef PCE_GEN_STATS
+uint32_t pce_gen_calls, pce_gen_falls, pce_gen_ram_falls; /* the harness prints them */
+#endif
 #ifdef PCE_PORT
 M0_TL int pce_port_wait_pending;
 void pce_gen_port_wait_request(void) { pce_port_wait_pending = 1; }
@@ -812,6 +815,9 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
         }
         const int entry = pce_gen_lookup(cpu->pc, cpu->mpr_key);
         if (entry >= 0) {
+#ifdef PCE_GEN_STATS
+            pce_gen_calls++;
+#endif
             cpu->gen_until = until;
             budget = pce_gen_enter(entry, budget);
             continue;
@@ -839,6 +845,13 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
         cpu->cycles = until - (uint32_t)budget;
 #ifdef M0_COV_AVAILABLE
         if (m0_cov_on(PCE_COV_HEADER)) pce_cov_state = 2;
+#endif
+#ifdef PCE_GEN_STATS
+        {
+            const uint8_t *b = cpu->rbase[cpu->pc >> 13];
+            pce_gen_falls++;
+            if (b < cpu->rom || b >= cpu->rom + cpu->rom_bytes) pce_gen_ram_falls++; /* code in RAM */
+        }
 #endif
         huc6280_interp(cpu, until);
 #ifdef M0_COV_AVAILABLE

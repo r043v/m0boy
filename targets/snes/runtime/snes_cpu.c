@@ -1770,6 +1770,10 @@ static void __attribute__((noinline)) snes_self_branch_step(snes_cpu_t *cpu, uin
     snes_slice_phys_limit = 0;
 }
 
+#ifdef SNES_GEN_STATS
+uint32_t snes_gen_calls, snes_gen_steps, snes_gen_ram_steps; /* the harness prints them */
+#endif
+
 void snes_run(snes_cpu_t *cpu, uint32_t until) {
     /* the recompiled code has no wait-mark hook: the idle-skip profile
      * runs the interpreter */
@@ -1846,6 +1850,9 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
                         /* SNES_NOW counts from `until`: the window's end */
                         cpu->until = until - (uint32_t)(budget - window);
                         budget -= window - snes_gen_enter(entry, window);
+#ifdef SNES_GEN_STATS
+                        snes_gen_calls++;
+#endif
                         cpu->until = until;
 #ifdef M0_COV_AVAILABLE
                         cov_last = 0;
@@ -1863,6 +1870,11 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
 #endif
             }
         }
+#ifdef SNES_GEN_STATS
+        snes_gen_steps++;
+        if ((cpu->k & 0xFEu) == 0x7Eu || (!(cpu->k & 0x40u) && cpu->pc < 0x2000u))
+            snes_gen_ram_steps++; /* code in WRAM: never translated */
+#endif
         /* one instruction: a budget of one cycle is spent by any of them */
         const uint32_t limit = snes_slice_phys_limit;
         cpu->cycles = until - (uint32_t)budget;

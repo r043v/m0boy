@@ -462,6 +462,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "cannot write %s\n", sync_path);
         return 2;
     }
+#ifdef SNES_GEN_STATS
+    {
+        extern uint32_t snes_gen_calls, snes_gen_steps, snes_gen_ram_steps;
+        printf("dispatch: %u calls into recompiled code, %u interpreted steps, %u of them in WRAM\n",
+               (unsigned)snes_gen_calls, (unsigned)snes_gen_steps, (unsigned)snes_gen_ram_steps);
+    }
+#endif
     printf("frames=%u cycles=%u k=%02x pc=%04x run_hash=%08x image_hash=%08x audio_hash=%08x sram_dirty=%u\n",
            machine.frames, (unsigned)machine.cpu.cycles, machine.cpu.k, machine.cpu.pc, h, image_hash,
            audio_hash, machine.sram_dirty);
