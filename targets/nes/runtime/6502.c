@@ -252,18 +252,22 @@ void nes_coverage_init(unsigned banks) {
 /* MMC1 away from its usual mode: $C000 is not the last bank, nothing to record */
 #if NES_MMC3_ABLE /* 8 KiB banks: the slots below do not describe them */
 #define NES_FINE cpu->fine
+#define NES_WIN8(pc) (cpu->win[((pc) >> 13) & 3u] >> 13)
 #else
 #define NES_FINE 0
+#define NES_WIN8(pc) 0u
 #endif
-/* MMC3 records only $E000-$FFFF, always the last 8 KiB */
-#define NES_C000_MOVED(pc) (NES_FINE ? (pc) < 0xE000u : ((pc) >= 0xC000u && !cpu->wide && cpu->banked && \
+/* MMC3 keys a hit below $E000 by the 8 KiB bank mapped there */
+#define NES_C000_MOVED(pc) (NES_FINE ? 0 : ((pc) >= 0xC000u && !cpu->wide && cpu->banked && \
     cpu->fixed_base != (cpu->bank_count - 1u) * 0x4000u))
 #define COVER(pc) do { if ((pc) >= 0x8000u && !NES_C000_MOVED(pc)) { \
-    const unsigned slot_ = !cpu->banked ? 0u : cpu->wide ? cpu->bank : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
+    const unsigned slot_ = NES_FINE ? ((pc) >= 0xE000u ? 2u * cpu->bank_count : NES_WIN8(pc)) : \
+    !cpu->banked ? 0u : cpu->wide ? cpu->bank : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
     uint32_t *hit_ = &nes_coverage_hits[slot_ * 0x8000u + ((pc) - 0x8000u)]; \
     if (!(*hit_)++) nes_coverage_locations++; } } while (0)
 #define COVER_DYNAMIC(pc) do { if ((pc) >= 0x8000u && !NES_C000_MOVED(pc)) { \
-    const unsigned slot_ = !cpu->banked ? 0u : cpu->wide ? cpu->bank : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
+    const unsigned slot_ = NES_FINE ? ((pc) >= 0xE000u ? 2u * cpu->bank_count : NES_WIN8(pc)) : \
+    !cpu->banked ? 0u : cpu->wide ? cpu->bank : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
     nes_coverage_dynamic[slot_ * 0x8000u + ((pc) - 0x8000u)] = 1; } } while (0)
 #else
 #define COVER(pc) do { } while (0)

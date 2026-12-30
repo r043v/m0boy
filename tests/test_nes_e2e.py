@@ -923,6 +923,12 @@ reset:
         lda #1          ; horizontal
         sta $a000
 """ + mmc3_write(6, 2) + mmc3_write(7, 3) + """
+        jsr $8100       ; code in a switchable window (bank 2)
+        lda $12
+        cmp #5
+        beq routine_ran
+        jmp bad
+routine_ran:
         lda $8000       ; 8 KiB banks 2 and 3
         clc
         adc $a000
@@ -1002,6 +1008,9 @@ def mmc3(work):
         if bank == 7:
             page = bytearray(code.ljust(8192, b"\xEA"))
             page[-6:] = b"".join(bytes([labels[n] & 0xFF, labels[n] >> 8]) for n in ("idle", "reset", "irq"))
+        if bank == 2:
+            routine, _ = assemble("    lda #5\n    sta $12\n    rts\n", origin=0x8100)
+            page[0x100:0x100 + len(routine)] = routine
         prg += bytes(page)
     chr_rom = b"".join(bytes([0x30 + n]) * 1024 for n in range(16))
     rom = work / "mmc3.nes"
@@ -1017,6 +1026,14 @@ def mmc3(work):
         hashes.append((out.split("run_hash=")[1].split()[0], picture.read_bytes()))
     assert hashes[2] == hashes[0], "MMC3: precise translation differs from the interpreter"
     assert hashes[1][1] == hashes[0][1], "MMC3: fast translation shows another picture"
+    # the run's coverage names the 8 KiB bank: its code is translated in turn
+    coverage = work / "mmc3.cov"
+    run(work / "mmc3-precise" / "host" / "build" / "synth_host", "--frames", "30", "--coverage", coverage)
+    assert any(line.startswith("01 0100 ") for line in coverage.read_text().splitlines()), "MMC3: bank 2 not covered"
+    again = project(rom, work / "mmc3-profiled", "--meta-precise", "--coverage", coverage)
+    out = run(again, "--frames", "30")
+    assert out.split("run_hash=")[1].split()[0] == hashes[0][0], "MMC3: translated bank differs"
+    assert "0x8100" in (work / "mmc3-profiled" / "src" / "nes_gen.c").read_text(), "MMC3: bank 2 not translated"
 
 
 def main():
