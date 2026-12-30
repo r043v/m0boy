@@ -237,7 +237,7 @@ static inline uint16_t m68k_pop16(M68kMachine *m) { const uint16_t v = m68k_rd16
 static inline uint32_t m68k_pop32(M68kMachine *m) { const uint32_t v = m68k_rd32(m, m->a[7]); m->a[7] += 4u; return v; }
 /* Exception: supervisor mode, PC and SR stacked, the vector loaded.  `pc`
  * is the address stacked (the next instruction for traps). */
-static inline void m68k_exception(M68kMachine *m, unsigned vector, uint32_t pc) {
+static inline void m68k_exception_frame(M68kMachine *m, uint32_t pc) {
     const uint16_t old = m->sr;
     m68k_set_sr(m, (uint16_t)((old | M68K_S) & ~0x8000u));
     /* The 68000 writes PC low first, then SR, then PC high. */
@@ -247,8 +247,29 @@ static inline void m68k_exception(M68kMachine *m, unsigned vector, uint32_t pc) 
     m68k_wr16(m, m->a[7], old);
     if (m->fault) return;
     m68k_wr16(m, m->a[7] + 2u, (uint16_t)(pc >> 16));
+}
+
+static inline void m68k_exception(M68kMachine *m, unsigned vector, uint32_t pc) {
+    m68k_exception_frame(m, pc);
+    if (!m->fault) m->pc = m68k_rd32(m, vector * 4u);
+}
+
+/* Odd BRA/Bcc destination. The failed fetch uses the original program space.
+ * The caller has already charged the taken branch and 50 extra clocks. */
+static __attribute__((noinline, cold, unused)) void m68k_branch_error(
+        M68kMachine *m, uint16_t op, uint32_t pc, uint32_t target) {
+    const uint16_t status = (uint16_t)((op & 0xffe0u) | 0x12u | ((m->sr & M68K_S) ? 4u : 0u));
+    m68k_exception_frame(m, pc);
     if (m->fault) return;
-    m->pc = m68k_rd32(m, vector * 4u);
+    m68k_push16(m, op);
+    if (m->fault) return;
+    m68k_push16(m, (uint16_t)target);
+    if (m->fault) return;
+    m->a[7] -= 4u;
+    m68k_wr16(m, m->a[7], status);
+    if (m->fault) return;
+    m68k_wr16(m, m->a[7] + 2u, (uint16_t)(target >> 16));
+    if (!m->fault) m->pc = m68k_rd32(m, 12u);
 }
 
 /* Out of line, so that the path does not weigh on the compiled region around it. */

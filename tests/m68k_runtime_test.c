@@ -116,6 +116,19 @@ static void check_autovectors(void) {
 }
 
 int main(void) {
+    for (unsigned word = 0; word < 2; ++word) {
+        const uint16_t code[] = {word ? 0x6000 : 0x60fd, 0xfffd};
+        boot(code, 2);
+        m68k_wr32(&cpu, 12, 0x2222);
+        m68k_step_interp(&cpu);
+        CHECK("BRA vector", cpu.pc, 0x2222);
+        CHECK("BRA time", cpu.cycles, 60);
+        CHECK("BRA SSP", cpu.a[7], 0x7ff2);
+        CHECK("BRA status", m68k_rd16(&cpu, 0x7ff2), (code[0] & 0xffe0u) | 0x16u);
+        CHECK("BRA target", m68k_rd32(&cpu, 0x7ff4), 0xfff);
+        CHECK("BRA IR", m68k_rd16(&cpu, 0x7ff8), code[0]);
+        CHECK("BRA PC", m68k_rd32(&cpu, 0x7ffc), 0x1002);
+    }
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */
         0x7200,                 /* moveq #0,d1       4 */

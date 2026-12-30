@@ -277,13 +277,12 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         const unsigned cc = (op >> 8) & 15u;
         int32_t disp = int8_t(op);
         if (!(op & 255u)) { if (!in_rom(at, 2)) return false; disp = int16_t(w16(at)); at += 2; }
-        if ((op & 255u) == 0xffu) return false;               /* .l is 68020 */
         in.target = pc + 2 + uint32_t(disp);
         in.has_target = true;
         if (cc == 0) in.falls = false;
         if (code) *code = "";
         in.next = at;
-        return !(in.target & 1u);
+        return cc != 1u || !(in.target & 1u);
     }
     case 5:
         if ((op & 0x00c0u) == 0x00c0u) {
@@ -845,6 +844,9 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
     /* the interpreter's wait loop detection sees every short backward branch once (m68k_wait.h) */
     const auto branch = [&](const Ins &in) {
         std::string s;
+        if ((in.target & 1u) && ((in.op >> 8) & 15u) != 1u)
+            return "fc_ += 50u; M68K_FLUSH(); m->sr = sr_; m68k_branch_error(m, " + hx(in.op) +
+                   ", " + hx(in.addr + 2u) + ", " + hx(in.target) + "); goto dyn;";
         if (form.wait_loops && in.target <= in.addr && in.addr - in.target < 48u)
             s = "if (m->wait.rejected[" + std::to_string((in.addr >> 1) & 15u) + "] != " + hx(in.addr) + ") { m->branch_at = " + hx(in.addr) +
                 "; pc_ = " + hx(in.target) + "; goto out; } ";

@@ -8,7 +8,7 @@
  *   regs, sr, pc, memory, time   the state after the instruction;
  *   order                        same final state and time, writes on the bus in another order or size.
  * The compiled code is held to the interpreter by m68k_forms_test.c and saturn_sound_test.c.
- * Only address errors (vector 3) are counted separately without failing the test.
+ * Address errors are counted separately. BRA/Bcc faults must match, including write order.
  * A write order mismatch fails even when the final state and time agree.
  * Exit status: 0 no wrong vector, 1 wrong vectors, 77 no vectors. */
 #include "../targets/m68k/runtime/m68k_cpu.h"
@@ -228,7 +228,7 @@ static unsigned order_pattern(const Vector *v) {
     return LOW_FIRST;
 }
 static unsigned patterns[PATTERNS];
-static unsigned show = 3;
+static unsigned show = 3, branch_errors;
 
 static int run_file(const char *path) {
     FILE *in = fopen(path, "rb");
@@ -244,6 +244,7 @@ static int run_file(const char *path) {
     if (u32() != 0x1a3f5d71u) { fprintf(stderr, "%s: not a vector file\n", path); exit(2); }
     const uint32_t count = u32();
     Count c = {0};
+    unsigned shown_faults = 0;
     unsigned local[PATTERNS] = {0};
     unsigned by_kind[KINDS] = {0}, shown[KINDS] = {0};
     static Vector v;
@@ -254,9 +255,18 @@ static int run_file(const char *path) {
         const unsigned kinds = run_vector(&v, text, sizeof text);
         ++c.total;
         if (v.address_error) {                          /* vector 3, counted apart */
+            if (kinds && shown_faults++ < show) {
+                printf("  %s fault [%s] %s; reference pc=%08x op=%04x ext=%04x sr=%04x clocks=%u writes:",
+                       name, v.name, text, v.before.r[PC] - 4u, v.before.prefetch[0], v.before.prefetch[1],
+                       v.before.r[SR], v.cycles);
+                for (unsigned j = 0; j < v.writes; ++j) printf(" %06x=%04x", v.write[j].addr, v.write[j].value);
+                putchar('\n');
+            }
             ++c.faulted;
             ++c.access[v.address_error];
-            c.faulted_equal += !(kinds & ~(1u << K_ORDER));
+            c.faulted_equal += !kinds;
+            const unsigned op = v.before.prefetch[0];
+            if (kinds && (op >> 12) == 6u && (op >> 8) != 0x61u) ++branch_errors;
             continue;
         }
         if (!kinds) { ++c.equal; continue; }
@@ -315,5 +325,6 @@ int main(int argc, char **argv) {
            all.total, all.equal, all.order, all.wrong, all.faulted_equal, all.faulted);
     if (all.faulted) { printf("address errors"); print_access(&all); putchar('\n'); }
     if (all.order) printf("order: low-first %u, frame %u, other %u\n", patterns[LOW_FIRST], patterns[FRAME], patterns[OTHER]);
-    return all.wrong || all.order ? 1 : 0;
+    if (branch_errors) printf("BRA/Bcc fault mismatches: %u\n", branch_errors);
+    return all.wrong || all.order || branch_errors ? 1 : 0;
 }
