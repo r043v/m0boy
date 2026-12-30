@@ -583,7 +583,9 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     std::string prefix = lower(name).substr(0, 24);
     for (auto& c : prefix) if (!isalnum((unsigned char)c)) c = '_';
     if (prefix.empty()) prefix = "game";
-    std::vector<std::string> gen = {rom.string(), "--system", system, "--target", target,
+    // the DOS generator names this machine "desktop"
+    const std::string gen_target = system == "dos" && target == "pc" ? "desktop" : target;
+    std::vector<std::string> gen = {rom.string(), "--system", system, "--target", gen_target,
                                     "--output-prefix", prefix, "-o", project.string()};
     // what the generators read; `cov` stays the explorer's own file
     const fs::path code = have ? capped_cov(cov, out / (name + ".build.cov")) : cov;
@@ -624,19 +626,21 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     if (int rc = m0recomp_call(gen)) die("m0recomp failed (" + std::to_string(rc) + ")");
 
     std::vector<fs::path> files;
-    if (target == "pc" && fs::is_regular_file(project / "CMakeLists.txt")) {
-        fs::path b = project / "build";
+    std::string command; // empty: the program is its own launcher
+    const fs::path host = system == "dos" ? project / "host" : project; // where the CMake project is
+    if (target == "pc" && fs::is_regular_file(host / "CMakeLists.txt")) {
+        fs::path b = host / "build";
         // the compiler alone when the project carries a manifest; CMake otherwise (or with M0BOY_CMAKE set)
-        const bool direct = direct_possible(project);
+        const bool direct = direct_possible(host);
         DirectOptions dopt;
         dopt.jobs = jobs;
         dopt.build_dir = b;
         dopt.lto = !rq.scout;   // a scout is rebuilt often: no link that takes every core
         dopt.pgo_dir = b / "pgo";
-        if (direct && !pgo) direct_build(project, dopt);
+        if (direct && !pgo) direct_build(host, dopt);
         else if (!direct) {
-            require_driver(project);
-            must({"cmake", "-S", project.string(), "-B", b.string(), "-DCMAKE_BUILD_TYPE=Release",
+            if (system != "dos") require_driver(host); // the DOS project is a CMake one
+            must({"cmake", "-S", host.string(), "-B", b.string(), "-DCMAKE_BUILD_TYPE=Release",
                   "-DM0BOY_PGO=off"}, true);
             must({"cmake", "--build", b.string(), "-j", std::to_string(jobs)}, true);
         }
@@ -722,6 +726,8 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
             }
         }
         files = programs();
+        // the LE program is embedded in the host: the launcher only opens its window
+        if (system == "dos" && !files.empty()) command = "./" + files.front().filename().string() + " --video";
         if (result) snprintf(result->build_dir, sizeof result->build_dir, "%s", b.string().c_str());
         if (rq.scout && !files.empty()) {   // nothing to deliver: the program stays where it was built
             auto chosen = files.front();   // M0+ builds several programs; the firmware's own plays the scout
@@ -738,7 +744,7 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         }
     }
     if (pgo && target != "pc") say("warning: --pgo only applies to the pc target: a profile recorded here does not fit another compiler");
-    ship(p, project, files, {}, have ? cov : fs::path(), png, result);
+    ship(p, project, files, command, have ? cov : fs::path(), png, result);
 }
 
 }  // namespace m0build
