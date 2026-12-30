@@ -178,6 +178,33 @@ static unsigned run_vector(const Vector *v, char *text, size_t size) {
 /* ---- Files -------------------------------------------------------------- */
 typedef struct { unsigned total, equal, order, wrong, faulted, faulted_equal; } Count;
 static Count all;
+
+/* Classify the entire transaction list, including repeated long stores.
+ * Exception frames interleave SR between the two PC words on the bus. */
+static int same_write(Write a, Write b) {
+    return a.addr == b.addr && a.value == b.value && a.size == b.size;
+}
+
+enum { LOW_FIRST, FRAME, OTHER, PATTERNS };
+static unsigned order_pattern(const Vector *v) {
+    if (wrote_count != v->writes) return OTHER;
+    const Write *ref = v->write;
+    if (wrote_count == 3 && wrote[0].size == 2 && wrote[1].size == 2 && wrote[2].size == 2 &&
+        wrote[2].addr == ((v->after.r[SSP]) & (SPACE - 1u)) &&
+        wrote[0].addr == ((wrote[2].addr + 2u) & (SPACE - 1u)) &&
+        wrote[1].addr == ((wrote[2].addr + 4u) & (SPACE - 1u)) &&
+        same_write(ref[0], wrote[1]) && same_write(ref[1], wrote[2]) && same_write(ref[2], wrote[0]))
+        return FRAME;
+    for (unsigned i = 0; i < wrote_count; ++i) {
+        if (same_write(ref[i], wrote[i])) continue;
+        if (i + 1 >= wrote_count || wrote[i].size != 2 || wrote[i + 1].size != 2 ||
+            wrote[i + 1].addr != ((wrote[i].addr + 2u) & (SPACE - 1u)) ||
+            !same_write(ref[i], wrote[i + 1]) || !same_write(ref[i + 1], wrote[i])) return OTHER;
+        ++i;
+    }
+    return LOW_FIRST;
+}
+static unsigned patterns[PATTERNS];
 static unsigned show = 3;
 
 static int run_file(const char *path) {
@@ -194,6 +221,7 @@ static int run_file(const char *path) {
     if (u32() != 0x1a3f5d71u) { fprintf(stderr, "%s: not a vector file\n", path); exit(2); }
     const uint32_t count = u32();
     Count c = {0};
+    unsigned local[PATTERNS] = {0};
     unsigned by_kind[KINDS] = {0}, shown[KINDS] = {0};
     static Vector v;
     const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
@@ -208,7 +236,10 @@ static int run_file(const char *path) {
             continue;
         }
         if (!kinds) { ++c.equal; continue; }
-        if (kinds == 1u << K_ORDER) ++c.order; else ++c.wrong;
+        if (kinds == 1u << K_ORDER) {
+            ++c.order;
+            ++local[order_pattern(&v)];
+        } else ++c.wrong;
         for (unsigned k = 0; k < KINDS; ++k) {
             if (!(kinds >> k & 1u)) continue;
             ++by_kind[k];
@@ -218,6 +249,8 @@ static int run_file(const char *path) {
     free(data);
     printf("%-22s %u: %u equal, %u order, %u wrong", name, c.total, c.equal, c.order, c.wrong);
     for (unsigned k = 0; k < K_ORDER; ++k) if (by_kind[k]) printf(", %s %u", kind_name[k], by_kind[k]);
+    for (unsigned i = 0; i < PATTERNS; ++i) patterns[i] += local[i];
+    if (c.order) printf(", low-first %u, frame %u, other %u", local[LOW_FIRST], local[FRAME], local[OTHER]);
     if (c.faulted) printf(", address error %u/%u", c.faulted_equal, c.faulted);
     printf("\n");
     all.total += c.total; all.equal += c.equal; all.order += c.order; all.wrong += c.wrong;
@@ -254,5 +287,6 @@ int main(int argc, char **argv) {
     if (!files) { puts("no vectors (see the head of tests/m68k_vectors_test.c)"); return 77; }
     printf("total %u: %u equal, %u in another write order, %u wrong; address error %u/%u equal\n",
            all.total, all.equal, all.order, all.wrong, all.faulted_equal, all.faulted);
+    if (all.order) printf("order: low-first %u, frame %u, other %u\n", patterns[LOW_FIRST], patterns[FRAME], patterns[OTHER]);
     return all.wrong ? 1 : 0;
 }
