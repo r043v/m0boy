@@ -158,11 +158,8 @@ static inline int sg_gen_port_wait(uint16_t pc)
 {
     sg_sync();
     if (machine.stop) return 1;
-    if ((int32_t)(Z80_NEXT - Z80_CYC) > 0) {
-        Z80_CYC = Z80_NEXT;
-        return sg_event(pc);
-    }
-    return 0;
+    if ((int32_t)(Z80_NEXT - Z80_CYC) > 0) Z80_CYC = Z80_NEXT;
+    return sg_event(pc); /* an interrupt already due leaves NEXT == CYC */
 }
 #endif
 #endif

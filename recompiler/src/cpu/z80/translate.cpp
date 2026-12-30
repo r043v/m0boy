@@ -34,6 +34,7 @@ struct Ins {
     Dest next_dest, target_dest;
     bool remap = false;              ///< writes a mapper register: leave the region after it
     bool stores = false;             ///< sync_stores: writes memory (not the stack), a sync follows it
+    bool writes = false;             ///< writes memory other than the stack
     unsigned cycles = 0, taken = 0; ///< not taken (or only) / taken
     uint8_t use = 0, def = 0;
     bool timed = false;              ///< observes machine.cyc or R: flush before
@@ -45,6 +46,7 @@ struct Ins {
     bool sync_before = false;        ///< fast mode: a bounded sync (BSYNC) here
     bool sync_forced = false;        ///< ... where flags are live: they are kept
     bool port_wait = false;          ///< branch closing an I/O/status polling loop (port)
+    bool port_spin = false;          ///< backward branch of a loop that reads a port and stores nothing (port)
     unsigned sync_run = 0;           ///< T-states since a sync on the forward jumps here
     uint8_t live_in = 0, live_out = 0;
     uint16_t next() const { return static_cast<uint16_t>(addr + d.length); }
@@ -87,6 +89,13 @@ uint8_t cond_flag(unsigned cc) {
     static const uint8_t f[4] = { FZ, FC, FPV, FS };
     return f[cc >> 1];
 }
+/* One turn of a loop that may be waiting (Ins::port_spin). */
+std::string port_spin(uint16_t target) {
+    char text[120];
+    std::snprintf(text, sizeof text, "{ static unsigned spin_; if (++spin_ >= 64u) { spin_ = 0; if (sg_gen_port_wait(0x%04x)) return; } }", target);
+    return text;
+}
+
 std::string cond_expr(unsigned cc) {
     static const char* names[4] = { "F_Z", "F_C", "F_PV", "F_S" };
     std::string t = std::string("(Z.f & ") + names[cc >> 1] + ")";
@@ -310,7 +319,8 @@ bool Emitter::decode(Loc loc, Ins& in) {
     Run a = measure(sb_, d, addr, 0x00, 0x0101), b = measure(sb_, d, addr, 0xff, 0x0201);
     /* PUSH, CALL, RST and EX (SP),HL write the stack, which does not alias the mapper registers */
     const bool stack_write = d.group == 0 && ((x == 3 && (z == 5 || z == 7)) || op == 0xe3);
-    in.stores = opt_.sync_stores && sb_.wrote && !stack_write;
+    in.writes = sb_.wrote && !stack_write;
+    in.stores = opt_.sync_stores && in.writes;
     const unsigned wait = d.refresh * p_.m1_wait();
     switch (in.flow) {
     case Flow::JumpCond: case Flow::CallCond: case Flow::RetCond: case Flow::Djnz: {
@@ -917,6 +927,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (track_q_) o << "    Z.q = 0;\n";
         emit_li0(o);
         if (!(in.target == in.addr && in.loop_head) && track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
+        if (in.port_spin) o << "    " << port_spin(in.target) << "\n";
         o << poll_skip(in);
         transfer(o, in, in.target, in.target_dest);
         return;
@@ -933,6 +944,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (!opt_.port) o << "    CY(" << in.taken << ");\n";
         if (opt_.port && in.port_wait)
             o << "        if (sg_gen_port_wait(" << hex(in.target) << ")) return;\n";
+        if (in.port_spin) o << "        " << port_spin(in.target) << "\n";
         o << poll_skip(in);
         transfer(o, in, in.target, in.target_dest);
         o << "    }\n";
@@ -1216,6 +1228,27 @@ void Emitter::detect_port_waits() {
             std::snprintf(row, sizeof row, "%04x -> %04x poll io/status", br.addr, br.target);
             stats_->port_wait_rows.emplace_back(row);
         }
+    }
+    /* A longer loop that reads a port and stores nothing may wait for the
+     * machine too: no cycles pass, so it has to reach the next event after
+     * a while or it would spin forever. */
+    for (auto& [a, br] : ins_) {
+        (void)a;
+        if (br.port_wait || (br.flow != Flow::Jump && br.flow != Flow::JumpCond && br.flow != Flow::Djnz)) continue;
+        if (br.target_dest.loc == NOLOC || br.target_dest.loc >= br.loc) continue;
+        const Ins* cur = find(br.target_dest.loc);
+        bool reads = false, ok = false;
+        for (int n = 0; cur && n < 64; n++) {
+            if (cur->region != br.region) break;
+            if (cur->loc == br.loc) { ok = true; break; }
+            if (cur->writes) break;
+            const unsigned op = cur->d.opcode;
+            if (cur->d.group == 0 && op == 0xDB) reads = true;                        /* IN A,(n) */
+            if (cur->d.group == 2 && (op & 0xC7) == 0x40) reads = true;               /* IN r,(C) */
+            if (cur->flow != Flow::Seq && cur->flow != Flow::JumpCond && cur->flow != Flow::Ei) break;
+            cur = find(cur->next_dest.loc);
+        }
+        if (ok && reads) br.port_spin = true;
     }
     /* self-jump waits are already catalogued by the emitter */
     for (auto& [a, in] : ins_) {
