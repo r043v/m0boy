@@ -62,7 +62,7 @@ struct M0Vk {
     VkPipelineLayout layout;
     VkPipeline pipeline;
     Buffer memory;
-    uint32_t cwidth, cheight, reg_words, memory_size;
+    uint32_t cwidth, cheight, pwidth, pheight, reg_words, memory_size;
     VkBufferCopy *copies;
     uint32_t copy_capacity;
 
@@ -459,6 +459,8 @@ int m0_vk_compositor(M0Vk *v, const uint32_t *spirv, size_t spirv_size, uint32_t
     if (v->pipeline) return 0;
     v->cwidth = width;
     v->cheight = height;
+    v->pwidth = width;
+    v->pheight = height;
     v->memory_size = memory_size;
     v->reg_words = reg_words;
     if (!buffer_make(v, &v->memory, memory_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0) ||
@@ -485,6 +487,12 @@ int m0_vk_compositor(M0Vk *v, const uint32_t *spirv, size_t spirv_size, uint32_t
     const VkResult result = vkCreateComputePipelines(v->device, VK_NULL_HANDLE, 1, &pipeline, NULL, &v->pipeline);
     vkDestroyShaderModule(v->device, shader, NULL);
     return result == VK_SUCCESS;
+}
+
+void m0_vk_compositor_picture(M0Vk *v, uint32_t width, uint32_t height)
+{
+    v->pwidth = width;
+    v->pheight = height;
 }
 
 /* The patches of one line: copies from the staging buffer into the video memory. */
@@ -543,7 +551,7 @@ int m0_vk_times_us(M0Vk *v, double *composition, double *copy, double phases[2])
 static int composite(M0Vk *v, const M0VCapture *c, unsigned slot)
 {
     if (!v->pipeline || c->failed || c->memory_size > v->memory_size || c->reg_words != v->reg_words ||
-        c->lines != v->cheight || !picture(v, v->cwidth, v->cheight, 0)) return 0;
+        c->lines != v->cheight || !picture(v, v->pwidth, v->pheight, 0)) return 0;
     if (c->used > v->slot[slot].staging.size) {
         VkDeviceSize size = v->slot[slot].staging.size ? v->slot[slot].staging.size : 2u * v->memory_size;
         while (size < c->used) size *= 2;

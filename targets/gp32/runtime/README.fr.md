@@ -85,7 +85,8 @@ F8 filtres, F10 mise à l'échelle, F11 plein écran, F12 capture d'écran. Elle
 capture les lignes LCD brutes (`lcd_capture`) ; `gp32_frame.h` les décode sur
 le processeur et tourne la dalle 240 × 320, balayée en colonnes, en 320 × 240.
 Le même décodage existe en shader de composition Vulkan
-(`video/gp32_lcd.comp`), vérifié identique, pas encore branché sur la fenêtre.
+(`video/gp32_lcd.comp`), vérifié identique, dessine la fenêtre avec `M0BOY_VIDEO=vulkan`
+(construction dans l'arbre m0boy, pas encore dans les projets générés).
 Un observateur du bus voit les lectures LCD.
 Les touches sont lues par position (disposition QWERTY de référence) : les
 flèches pilotent la direction, Q et W correspondent à L et R, Z et X à B et A,

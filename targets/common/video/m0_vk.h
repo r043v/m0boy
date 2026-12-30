@@ -55,6 +55,8 @@ int m0_vk_upload(M0Vk *v, const uint32_t *pixels, uint32_t width, uint32_t heigh
 
 /* Set once before the first capture. Uploads and readbacks keep their XRGB interface. */
 void m0_vk_compositor_bgr555(M0Vk *v);
+/* Set before the first capture when the shader writes a picture shaped unlike its dispatch (a turned panel). */
+void m0_vk_compositor_picture(M0Vk *v, uint32_t width, uint32_t height);
 /* Shows the current picture in the rectangle (window pixels, may go past the edges).  filter: the front end's
  * (0 none, 1 pixel, 2 DMG, 3 LCD RGB, 4 scanlines, 5 grid). */
 int m0_vk_present_capture(M0Vk *v, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t filter, M0VCapture *capture);

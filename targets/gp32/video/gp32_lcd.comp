@@ -1,12 +1,15 @@
 #version 450
 // The GP32 panel from a captured frame (gp32_capture.c): the decoding rules of
 // the software scanout (../runtime/s3c2400.c), then the panel response curve.
+// The picture is written upright, 320 x 240, as gp32_frame_turned (gp32_frame.h).
 layout(local_size_x = 32) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
 layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+const uint PANEL_LINES = 320u;
 
 // 235 * pow(level / 255, 1.22), rounded, of each 6 bit level expanded to 8 bits
 const uint CURVE[64] = uint[64](
@@ -43,5 +46,5 @@ void main()
         }
     }
     const uvec3 c = ((uvec3(value) >> uvec3(10u, 5u, 0u)) & 62u) | (value & 1u);
-    picture[y * width + x] = 0xff000000u | (CURVE[c.r] << 16u) | (CURVE[c.g] << 8u) | CURVE[c.b];
+    picture[(width - 1u - x) * PANEL_LINES + y] = 0xff000000u | (CURVE[c.r] << 16u) | (CURVE[c.g] << 8u) | CURVE[c.b];
 }

@@ -18,6 +18,11 @@
 #endif
 #include <SDL.h>
 #include "../../consoles/pc/pc_frontend.h"
+#ifdef M0BOY_PC_VULKAN
+#include "gp32_capture.h"
+#include "gp32_lcd_spirv.h"
+#include "m0_vk.h"
+#endif
 #include <ctype.h>
 #if M0_GP32_PC_TOOLS
 #include <dirent.h>
@@ -748,6 +753,35 @@ static int player_event(void *context, const SDL_Event *event)
     return 0; /* the common window wants these too */
 }
 
+#ifdef M0BOY_PC_VULKAN
+static M0VCapture gpu_capture;
+static bool gpu_ready;
+
+static void gpu_start(PcFrontend *pc)
+{
+    if (!pc->vk || !gp32_capture_init(&gpu_capture))
+        return;
+    gpu_ready = m0_vk_compositor(pc->vk, gp32_lcd_spirv, sizeof(gp32_lcd_spirv), GP32_LCD_WIDTH,
+                                 GP32_LCD_HEIGHT, GP32_VC_MEMORY, GP32_LCD_LINE_WORDS);
+    if (gpu_ready)
+        m0_vk_compositor_picture(pc->vk, GP32_LCD_HEIGHT, GP32_LCD_WIDTH);
+}
+#endif
+
+/* The frame drawn by the compositor in the common Vulkan window.  false: draw it in software. */
+static bool show_on_gpu(PcFrontend *pc, const Gp32LcdFrame *frame)
+{
+#ifdef M0BOY_PC_VULKAN
+    if (gpu_ready) {
+        gp32_capture_frame(&gpu_capture, frame);
+        return pc_frontend_present_gpu(pc, &gpu_capture, GP32_LCD_HEIGHT, GP32_LCD_WIDTH) != 0;
+    }
+#else
+    (void)pc, (void)frame;
+#endif
+    return false;
+}
+
 static void play(Emulation *emulation, PcFrontend *pc)
 {
     static uint32_t picture[GP32_LCD_WIDTH * GP32_LCD_HEIGHT];
@@ -765,6 +799,7 @@ static void play(Emulation *emulation, PcFrontend *pc)
     }
     player.open = thread != NULL;
     Uint32 titled = 0;
+    const Gp32LcdFrame *last = NULL;
     while (player.open && !pc->quit) {
         SDL_Delay(2);
         pc_frontend_poll(pc, 0);
@@ -793,13 +828,16 @@ static void play(Emulation *emulation, PcFrontend *pc)
         }
         const Gp32LcdFrame *frame = take_frame(emulation);
         if (frame)
-            gp32_frame_turned(frame, picture);
+            last = frame; /* ours until the next one is taken */
         if (frame || player.redraw || pc->shot_wanted) {
-            if (menu->open)
+            if (menu->open) {
                 pc_frontend_present_as(pc, panel, PC_PIX_RGB565, GP32_MENU_WIDTH, GP32_MENU_HEIGHT,
                                        GP32_MENU_WIDTH);
-            else
+            } else if (!last || !show_on_gpu(pc, last)) {
+                if (last)
+                    gp32_frame_turned(last, picture);
                 pc_frontend_present(pc, picture, GP32_LCD_HEIGHT, GP32_LCD_WIDTH, GP32_LCD_HEIGHT);
+            }
         }
         player.redraw = false;
         if (SDL_GetTicks() - titled >= 500) {
@@ -993,6 +1031,9 @@ int main(int argc, char **argv)
             gp32_host_boot(&host, soc, &bios, (Arm920tConfig){0},
                                   (S3c2400Hooks){0}, (S3c2400Video){0})) {
             mounted = true;
+#ifdef M0BOY_PC_VULKAN
+            gpu_start(&pc);
+#endif
             soc->lcd_capture = capture;
             set_host_time(soc);
             if (fullscreen)

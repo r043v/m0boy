@@ -35,6 +35,7 @@ int main(void)
         return 77;
     CHECK(m0_vk_compositor(vk, gp32_lcd_spirv, sizeof(gp32_lcd_spirv), GP32_LCD_WIDTH, GP32_LCD_HEIGHT,
                            GP32_VC_MEMORY, GP32_LCD_LINE_WORDS));
+    m0_vk_compositor_picture(vk, GP32_LCD_HEIGHT, GP32_LCD_WIDTH);
     M0VCapture capture;
     CHECK(gp32_capture_init(&capture));
 
@@ -83,9 +84,9 @@ int main(void)
                                        curve[c & 255];
                 const unsigned px = i % GP32_LCD_WIDTH, py = i / GP32_LCD_WIDTH;
                 CHECK(turned[(GP32_LCD_WIDTH - 1 - px) * GP32_LCD_HEIGHT + py] == shown);
-                if ((got[i] & 0xffffffu) != shown) {
+                if ((got[(GP32_LCD_WIDTH - 1 - px) * GP32_LCD_HEIGHT + py] & 0xffffffu) != shown) {
                     fprintf(stderr, "mode %u swap %u pixel %u,%u: %06x instead of %06x\n", mode, swap,
-                            i % GP32_LCD_WIDTH, i / GP32_LCD_WIDTH, got[i] & 0xffffffu, shown);
+                            px, py, got[(GP32_LCD_WIDTH - 1 - px) * GP32_LCD_HEIGHT + py] & 0xffffffu, shown);
                     return 1;
                 }
             }

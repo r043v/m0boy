@@ -209,6 +209,15 @@ if((UNIX OR MINGW) AND TARGET ${M0_GP32_SDL})
     target_include_directories(m0_gp32_sdl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../common/platform)
     target_compile_definitions(m0_gp32_sdl PRIVATE SDL_MAIN_HANDLED)
     target_link_libraries(m0_gp32_sdl PRIVATE m0_gp32_host ${M0_GP32_SDL} m)
+    # The panel drawn by the compositor in the common Vulkan window, inside the m0boy tree only.
+    if(TARGET m0boy_vk AND TARGET m0boy_gp32_shaders)
+        target_sources(m0_gp32_sdl PRIVATE ../video/gp32_capture.c
+                       ${CMAKE_CURRENT_SOURCE_DIR}/../../consoles/pc/pc_vulkan.c)
+        add_dependencies(m0_gp32_sdl m0boy_gp32_shaders)
+        target_include_directories(m0_gp32_sdl PRIVATE ../video ${CMAKE_BINARY_DIR}/targets/common/video)
+        target_compile_definitions(m0_gp32_sdl PRIVATE M0BOY_PC_VULKAN)
+        target_link_libraries(m0_gp32_sdl PRIVATE m0boy_vk)
+    endif()
 endif()
 
 if(NOT DEFINED M0_GP32_BUNDLE)
