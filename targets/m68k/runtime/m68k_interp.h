@@ -128,7 +128,12 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         const uint32_t v = m68k_operand_read(m, m68k_operand(m, bits, size), size);
         const unsigned dmode = (op >> 6) & 7u;
         if (dmode == 1u) { m->a[reg] = m68k_sext(v, size); return; }
-        m68k_operand_write(m, m68k_operand(m, dmode << 3 | reg, size), v, size);
+        const M68kEa dst = m68k_operand(m, dmode << 3 | reg, size);
+        if (size == 4u && dmode == 4u) {
+            /* MOVE.L to -(An) writes the low word first. */
+            m68k_wr16(m, dst.addr + 2u, (uint16_t)v);
+            if (!m->fault) m68k_wr16(m, dst.addr, (uint16_t)(v >> 16));
+        } else m68k_operand_write(m, dst, v, size);
         m68k_logic(m, v, size);
         return;
     }

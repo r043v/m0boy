@@ -146,6 +146,23 @@ int main(void) {
     boot(sum, 0);
     device_region(&cpu);
     CHECK("device", device_writes, 1);
+    static const uint16_t moves[] = {0x2108, 0x22c0}; /* move.l a0,-(a0); move.l d0,(a1)+ */
+    boot(moves, 2);
+    cpu.a[0] = 0x12344004;
+    cpu.a[1] = 0x5000;
+    cpu.d[0] = 0x56789abc;
+    write_count = 0;
+    m68k_step_interp(&cpu);
+    CHECK("predecrement writes", write_count, 2);
+    CHECK("low first", write_addr[0], 0x12344002);
+    CHECK("high second", write_addr[1], 0x12344000);
+    CHECK("source before decrement", m68k_rd32(&cpu, 0x4000), 0x12344004);
+    CHECK("decrement once", cpu.a[0], 0x12344000);
+    write_count = 0;
+    m68k_step_interp(&cpu);
+    CHECK("postincrement writes", write_count, 2);
+    CHECK("high first", write_addr[0], 0x5000);
+    CHECK("low second", write_addr[1], 0x5002);
     check_autovectors();
     CHECK("constant shifts", constant_shifts(), 0);
     if (!failures) puts("m68k runtime: ok");

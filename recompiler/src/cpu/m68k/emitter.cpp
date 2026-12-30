@@ -255,7 +255,10 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         else {
             std::string a;
             if (d.memory()) a = address(d, size, pre);
-            c = pre + "{ const uint32_t r_ = " + v + "; " + store(d, size, "r_", a) + "m68k_logic(m, r_, " +
+            const std::string write = size == 4 && dmode == 4
+                ? "m68k_wr16(m, " + a + " + 2u, (uint16_t)r_); if (!m->fault) m68k_wr16(m, " + a + ", (uint16_t)(r_ >> 16)); "
+                : store(d, size, "r_", a);
+            c = pre + "{ const uint32_t r_ = " + v + "; " + write + "m68k_logic(m, r_, " +
                 std::to_string(size) + "); }";
         }
         return finish();
