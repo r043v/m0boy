@@ -235,10 +235,12 @@ int main(void) {
         CHECK("RTE stacked PC", m68k_rd32(&cpu, 0x8002), 0x1002);
     }
     static const uint16_t operand_postinc[] = {0x4a58, 0x4a98, 0x4658, 0x4698, 0x4458, 0x4498, 0x4058, 0x4098, 0x4258, 0x4298,
-                                               0xd058, 0xd098, 0xd158, 0xd198, 0x9058, 0x9098, 0x9158, 0x9198, 0x5158, 0x5198};
+                                               0xd058, 0xd098, 0xd158, 0xd198, 0x9058, 0x9098, 0x9158, 0x9198, 0x5158, 0x5198,
+                                               0x8058, 0x8198, 0xc058, 0xc198, 0xb098, 0xb158, 0xe0d8, 0xe7d8,
+                                               0x90d8, 0x91d8, 0xb0d8, 0xb1d8, 0xd0d8, 0xd1d8, 0x80d8, 0x81d8, 0xc0d8, 0xc1d8};
     for (unsigned i = 0; i < sizeof operand_postinc / sizeof *operand_postinc; ++i) {
         const uint16_t *code = &operand_postinc[i];
-        const int lng = (*code & 0x80u) != 0;
+        const int lng = (*code & 0xc0u) == 0x80u || *code == 0x91d8 || *code == 0xb1d8 || *code == 0xd1d8;
         boot(code, 1);
         /* Exercise NEGX with both values of X and sticky Z. */
         const uint16_t sr = *code == 0x4098 ? 0x200b : 0x201f;

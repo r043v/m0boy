@@ -58,17 +58,25 @@ for words in ((0x4ef8, 0x1001), (0x4ef9, 0x1234, 0x5679), (0x4efa, 1), (0x4ee8, 
         put(at, (opcode, *words[1:]))
         starts.append(at)
         at += 8
-# Odd displaced and absolute short operands for TST, NOT, NEG, NEGX, CLR and both ADD/SUB directions.
-for base in (0x4a00, 0x4600, 0x4400, 0x4000, 0x4200, 0xd000, 0xd100, 0x5000, 0x9000, 0x9100, 0x5100):
+# Odd displaced and absolute short operands, including both ALU directions.
+for base in (0x4a00, 0x4600, 0x4400, 0x4000, 0x4200, 0xd000, 0xd100, 0x5000, 0x9000, 0x9100, 0x5100,
+             0x8000, 0x8100, 0xb000, 0xb100, 0xc000, 0xc100):
     for form in (0x68, 0xa8, 0x78, 0xb8):
         put(at, (base | form, 1, 0x60fe))
         starts.append(at)
         at += 8
-for words in ((0x0668, 2, 1), (0x06a8, 0, 2, 1), (0x0468, 2, 1), (0x04a8, 0, 2, 1)):  # ADDI/SUBI displaced
-    put(at, words if len(words) == 4 else (*words, 0x60fe))
-    starts.append(at)
-    at += 8
-for opcode in (0xd07a, 0xd0ba, 0x907a, 0x90ba):  # ADD/SUB (1,PC),D0
+for base in (0x0000, 0x0200, 0x0400, 0x0600, 0x0a00, 0x0c00):
+    for words in ((base | 0x68, 2, 1, 0x60fe), (base | 0xa8, 0, 2, 1)):
+        put(at, words)
+        starts.append(at)
+        at += 8
+# PC-relative sources, including address arithmetic and multiply/divide.
+for base in (0x8000, 0x9000, 0xb000, 0xc000, 0xd000):
+    for form in (0x7a, 0xba, 0xfa, 0x1fa):
+        put(at, (base | form, 1, 0x60fe))
+        starts.append(at)
+        at += 8
+for opcode in range(0xe0e8, 0xe800, 0x100):  # memory shifts and rotates
     put(at, (opcode, 1, 0x60fe))
     starts.append(at)
     at += 8

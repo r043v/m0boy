@@ -277,9 +277,9 @@ static inline void m68k_branch_error(M68kMachine *m, uint16_t op, uint32_t pc, u
 }
 
 static __attribute__((noinline, cold, unused)) void m68k_operand_error(
-        M68kMachine *m, uint16_t op, uint32_t start, uint32_t addr) {
+        M68kMachine *m, uint16_t op, uint32_t start, uint32_t addr, unsigned size) {
     const unsigned mode = (op >> 3) & 7u;
-    const int lng = (op & 0xc0u) == 0x80u;
+    const int lng = size == 4u;
     /* The failed first word of a long read precedes the postincrement. */
     if (mode == 3 && lng) m->a[op & 7u] = addr;
     if ((op >> 12) == 0u) start += lng ? 4u : 2u; /* Immediate operand. */

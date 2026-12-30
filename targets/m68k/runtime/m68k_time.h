@@ -12,15 +12,6 @@
 #define M0BOY_M68K_TIME_H
 #include <stdint.h>
 
-/* A failed first word skips the rest of the read, any write and the
- * two internal cycles of a long arithmetic operation into Dn. */
-static inline unsigned m68k_operand_fault_extra(uint16_t op, unsigned size) {
-    const unsigned read = size == 4u ? 46u : 50u;
-    if ((op >> 8) == 0x4au) return read; /* TST */
-    if (((op >> 12) == 9u || (op >> 12) == 13u) && !(op & 0x100u)) return read - (size == 4u ? 2u : 0u);
-    return read - size * 2u;
-}
-
 /* Effective-address calculation and operand fetch (table 8-1); `lng` for
  * a long operand.  Modes 7.0-7.4: abs.w, abs.l, d16(PC), d8(PC,Xn), #imm. */
 static inline unsigned m68k_ea(unsigned mode, unsigned reg, int lng) {
@@ -232,6 +223,13 @@ static inline unsigned m68k_cycles(uint16_t op) {
     default:
         return 34;                                   /* line A/F exceptions, as any illegal one */
     }
+}
+
+/* Only the opcode, immediate extensions and first word of the EA read
+ * precede the exception. Undo the normal instruction cost already charged. */
+static inline unsigned m68k_operand_fault_extra(uint16_t op, unsigned size) {
+    const unsigned immediate = (op >> 12) == 0u ? (size == 4u ? 8u : 4u) : 0u;
+    return 54u + immediate + m68k_ea((op >> 3) & 7u, op & 7u, 0) - m68k_cycles(op);
 }
 
 /* Bcc taken instead of not: .b 10 rather than 8, .w 10 rather than 12. */
