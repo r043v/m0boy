@@ -106,6 +106,13 @@ static int save_coverage(const char *path, const MdFull *m) {
             if (pc < MD_CART_SPACE) fprintf(f, " @%06x", pc);
             fprintf(f, " ~0\n");
         }
+    for (uint32_t i = 0; i < 32768; ++i) {
+        const uint8_t *sample = m->coverage + (md_rom_size + 7u) / 8u + i * MD_WRAM_SAMPLE;
+        if (!sample[0]) continue;
+        fprintf(f, "# m68k-ram %06x 1 ", 0xff0000u + 2 * i);
+        for (unsigned j = 1; j <= sample[0]; ++j) fprintf(f, "%02x", sample[j]);
+        fputc('\n', f);
+    }
     for (uint32_t i = 0; m->z80_seen && i < MD_Z80_SEEN; i++) {
         const struct MdZ80Seen *e = &m->z80_seen[i];
         if (!e->length || e->length > 4) continue;
@@ -239,7 +246,7 @@ int main(int argc, char **argv) {
     else default_save_name(save_name, sizeof save_name);
     if (!m0_training()) load_sram(save_name, m);
     if (coverage) {
-        m->coverage_bytes = (md_rom_size + 7u) / 8u;
+        m->coverage_bytes = (md_rom_size + 7u) / 8u + MD_WRAM_SAMPLES;
         m->coverage = calloc(m->coverage_bytes, 1);
         m->z80_seen = calloc(MD_Z80_SEEN, sizeof *m->z80_seen);
         if (!m->coverage || !m->z80_seen) { free(m); free(pixels); free(events); return 1; }

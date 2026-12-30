@@ -91,12 +91,25 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     std::set<uint32_t> covered;
     std::vector<z80tr::RamInstruction> sound;
     std::set<std::string> sound_seen;
+    // Keep the most frequently observed variant. Every fetch is guarded.
+    std::map<uint32_t, std::map<std::string, uint64_t>> variants;
     for (const auto &path : o.coverage) {
         std::ifstream f(path);
         if (!f) throw std::runtime_error("Cannot read Mega Drive coverage: " + path.string());
         std::string first;
         if (!std::getline(f, first) || !m0boy::deepeel::is_cov_header(first))
             throw std::runtime_error("Expected a deepeel coverage v1 file: " + path.string());
+        for (std::string line; std::getline(f, line); ) {
+            if (line.compare(0, 11, "# m68k-ram ") != 0) continue;
+            std::istringstream row(line.substr(11));
+            uint32_t pc, hits;
+            std::string bytes;
+            if (row >> std::hex >> pc >> std::dec >> hits >> bytes &&
+                pc >= 0xff0000 && pc <= 0xfffffe && !(pc & 1) && hits &&
+                bytes.size() <= 20 && !(bytes.size() % 4) && pc + bytes.size()/2 <= 0x1000000 &&
+                bytes.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos)
+                variants[pc][bytes] += hits;
+        }
         f.clear();
         f.seekg(0);
         std::vector<m0boy::deepeel::CovLine> heads;
@@ -124,8 +137,24 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
             if (!(pc & 1u) && pc + 1u < rom.size()) covered.insert(pc);
         }
     }
+    m68k::RamProgram ram;
+    ram.name = "md_wram";
+    ram.base = 0xff0000;
+    ram.image.resize(65536);
+    ram.known.resize(65536);
+    for (const auto &[pc, choices] : variants) {
+        const auto best = std::max_element(choices.begin(), choices.end(),
+            [](const auto &a, const auto &b) { return a.second < b.second; });
+        const auto &bytes = best->first;
+        for (size_t i = 0; i < bytes.size(); i += 2) {
+            const size_t at = pc - ram.base + i / 2;
+            ram.image[at] = uint8_t(std::stoul(bytes.substr(i, 2), nullptr, 16));
+            ram.known[at] = true;
+        }
+        ram.seeds.insert(pc);
+    }
     m68k::EmitStats stats;
-    const std::string code = m68k::emit_m68k(rom, covered, stats, o.port);
+    const std::string code = m68k::emit_m68k(rom, covered, stats, o.port, &ram);
     write(src / "md_full_code.c", code);
     z80tr::EmitStats z80_stats;
     z80tr::RamLayout zlayout;

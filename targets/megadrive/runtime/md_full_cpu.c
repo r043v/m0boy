@@ -2,6 +2,7 @@
  * and the line scheduler. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "md_m68k.h"
 #include "md_dbg.h"
 
@@ -41,7 +42,18 @@ static inline void md_seen(MdFull *m, uint32_t pc) {
 #endif
     const uint32_t off = md_rom_at(m, pc);   /* the map is by ROM offset (RAM code: past the ROM, by address) */
     const uint32_t key = off == UINT32_MAX ? pc : off;
-    if (m->coverage && key < m->coverage_bytes * 8u) {
+    if (!m->coverage) return;
+    const size_t bitmap = (md_rom_size + 7u) / 8u;
+    if (m->coverage_bytes == bitmap + MD_WRAM_SAMPLES && pc >= 0xff0000u && pc <= 0xfffffeu && !(pc & 1u)) {
+        uint8_t *sample = m->coverage + bitmap + ((pc & 0xffffu) >> 1) * MD_WRAM_SAMPLE;
+        if (!sample[0]) {
+            sample[0] = (uint8_t)(pc > 0xfffff6u ? 0x1000000u - pc : 10u);
+            memcpy(sample + 1, m->ram + (pc & 0xffffu), sample[0]);
+            m->coverage_locations++;
+        }
+        return;
+    }
+    if (key < m->coverage_bytes * 8u && (m->coverage_bytes != bitmap + MD_WRAM_SAMPLES || key < md_rom_size)) {
         const uint8_t bit = (uint8_t)(1u << (key & 7u));
         if (!(m->coverage[key >> 3] & bit)) {
             m->coverage[key >> 3] |= bit;

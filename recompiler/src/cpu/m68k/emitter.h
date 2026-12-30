@@ -11,8 +11,9 @@ struct EmitStats { size_t compiled = 0, regions = 0, entries = 0, idle_loops = 0
 /* 68000 -> C for the PC runtime (md_full_code.c): the instructions reached
  * from `seeds` (the coverage profile's instruction heads) through ROM, grouped into
  * regions behind md_full_step_native. */
+struct RamProgram;
 std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats,
-                      bool port = false);
+                      bool port = false, const RamProgram *ram = nullptr);
 /* One view of the Neo Geo's P ROM window ($200000-$2FFFFF): the ROM offset the bank register selects, the bytes shown
  * there and the instruction heads (CPU addresses inside the window) the coverage holds for them. */
 struct M68kBank {
@@ -39,6 +40,7 @@ struct RamProgram {
     std::vector<uint8_t> image;
     std::vector<bool> known;
     std::set<uint32_t> seeds;
+    uint32_t base = 0; // CPU address of image[0], seeds are absolute
 };
 std::string emit_m68k_ram(const RamProgram &program, unsigned read_wait, EmitStats &stats);
 }

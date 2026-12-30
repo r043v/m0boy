@@ -111,6 +111,10 @@ typedef struct MdFull {
     uint32_t coverage_locations;
     uint8_t *coverage;
     size_t coverage_bytes;
+    /* Optional tail after the ROM bitmap: first fetch at each even WRAM PC.
+     * A 68000 instruction occupies at most ten bytes. */
+#define MD_WRAM_SAMPLE 11u
+#define MD_WRAM_SAMPLES (32768u * MD_WRAM_SAMPLE)
     /* The sound Z80's code translated from a profile (z80_ram_run of
      * md_full_z80.c), NULL: all interpreted.  z80_seen, when set, collects
      * the instructions the interpreter runs from Z80 RAM: the profile. */

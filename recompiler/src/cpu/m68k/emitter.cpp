@@ -97,7 +97,7 @@ public:
     /* `image` is the vector rom_ refers to: each bank is copied into its window in turn. */
     std::string banked(std::vector<uint8_t> &image, const std::set<uint32_t> &seeds, const std::vector<M68kBank> &banks,
                        uint32_t first, EmitStats &stats, std::vector<std::string> &chunks);
-    std::string run(const std::set<uint32_t> &seeds, EmitStats &stats);
+    std::string run(const std::set<uint32_t> &seeds, EmitStats &stats, const std::string &ram);
     std::string ram(const RamProgram &program, unsigned wait, EmitStats &stats);
 
 private:
@@ -117,12 +117,13 @@ private:
     std::vector<std::vector<uint32_t>> regions_;
     unsigned tmp_ = 0;
 
+    uint32_t base_ = 0;
     bool in_rom(uint32_t at, uint32_t bytes) const {
-        if (at + bytes > rom_.size()) return false;
-        for (uint32_t i = 0; known_ && i < bytes; ++i) if (!(*known_)[at + i]) return false;
+        if (at < base_ || size_t(at - base_) + bytes > rom_.size()) return false;
+        for (uint32_t i = 0; known_ && i < bytes; ++i) if (!(*known_)[at - base_ + i]) return false;
         return true;
     }
-    uint16_t w16(uint32_t at) const { return uint16_t(rom_[at] << 8 | rom_[at + 1]); }
+    uint16_t w16(uint32_t at) const { at -= base_; return uint16_t(rom_[at] << 8 | rom_[at + 1]); }
     uint32_t w32(uint32_t at) const { return uint32_t(w16(at)) << 16 | w16(at + 2); }
     bool parse(uint32_t &at, unsigned mode, unsigned reg, unsigned size, Ea &e) const;
     bool decode(uint32_t pc, Ins &in, std::string *code);
@@ -981,8 +982,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         }
     }
     const auto differs = [&](const Ins &in) {
-        std::string s = "memcmp(code + " + hx(in.addr) + ", \"";
-        for (uint32_t k = in.addr; k < in.next; ++k) { char b[8]; std::snprintf(b, sizeof b, "\\%03o", rom_[k]); s += b; }
+        std::string s = "memcmp(code + " + hx(in.addr - base_) + ", \"";
+        for (uint32_t k = in.addr; k < in.next; ++k) { char b[8]; std::snprintf(b, sizeof b, "\\%03o", rom_[k - base_]); s += b; }
         return s + "\", " + std::to_string(in.next - in.addr) + ")";
     };
     for (size_t i = 0; i < addrs.size(); ++i) {
@@ -1082,7 +1083,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
     o << "}\n";
 }
 
-std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
+std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats, const std::string &ram) {
     Form form;
     form.md_wait = true;
     form.hint = "md_gen_next";
@@ -1137,6 +1138,7 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
          << "#pragma GCC diagnostic ignored \"-Wunused-label\"\n"
          "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n\n"
          "static int md_gen_next = -1;   /* the entry a region left for the dispatcher */\n";
+    if (!ram.empty()) o << "#include <string.h>\n#define M68K_CODE(m) ((m)->ram)\n" << ram << "\n#undef M68K_CODE\n";
     for (size_t r = 0; r < regions_.size(); ++r)
         o << "static " << form.result() << " r_" << r << "(M68kMachine *m, unsigned entry" << form.depth_param() << ") __attribute__((noinline));\n";
     for (size_t r = 0; r < regions_.size(); ++r) {
@@ -1145,9 +1147,9 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     }
     std::vector<const Ins *> entries;
     for (const auto &[a, in] : ins_) entries.push_back(&in);
-    stats.compiled = ins_.size();
-    stats.regions = regions_.size();
-    stats.entries = entries.size();
+    stats.compiled += ins_.size();
+    stats.regions += regions_.size();
+    stats.entries += entries.size();
     const size_t count = std::max<size_t>(entries.size(), 1);
     o << "\ntypedef " << form.result() << " (*md_region_fn)(M68kMachine *, unsigned" << form.depth_param() << ");\nstatic const md_region_fn region_fn["
       << std::max<size_t>(regions_.size(), 1) << "] = {";
@@ -1188,7 +1190,9 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
          "void m68k_step_native(M68kMachine *m) {\n"
          "    const int e = lookup(m->pc);\n"
          "    md_gen_next = -1;\n"
-         "    if (e < 0" << (mapped ? " || !md_rom_identity(m, m->pc)" : "") << ") { m68k_step_interp(m); return; }\n"
+         "    if (e < 0" << (mapped ? " || !md_rom_identity(m, m->pc)" : "") << ") {\n"
+         << (ram.empty() ? "" : "        if (md_wram_run(m)) { ++m->native_hits; return; }\n")
+         << "        m68k_step_interp(m); return;\n    }\n"
          "    ++m->native_hits;\n"
          "    region_fn[entry_region[e]](m, entry_local[e]" << form.depth_init() << ");\n"
          "}\n";
@@ -1346,6 +1350,7 @@ std::string Emitter::banked(std::vector<uint8_t> &image, const std::set<uint32_t
 
 std::string Emitter::ram(const RamProgram &program, unsigned wait, EmitStats &stats) {
     const std::string &name = program.name;
+    base_ = program.base;
     if (!program.known.empty()) known_ = &program.known;
     /* The program's heads are those deepeel's profile held (rows, or the
      * bytes it observed running from RAM); nothing follows a return here. */
@@ -1366,16 +1371,16 @@ std::string Emitter::ram(const RamProgram &program, unsigned wait, EmitStats &st
     const uint32_t end = ins_.rbegin()->first + 2;
     o << "\nstatic int (*const " << name << "_regions[])(M68kMachine *, unsigned) = {";
     for (size_t r = 0; r < regions_.size(); ++r) o << (r % 8 ? " " : "\n    ") << name << "_" << r << ",";
-    o << " 0 };\n/* by address / 2: words << 28 | 1 + (region << 8 | entry) */\nstatic const uint32_t " << name << "_entries[" << end / 2 + 1 << "] = {";
-    for (uint32_t a = 0; a < end; a += 2) {
+    o << " 0 };\n/* by address / 2: words << 28 | 1 + (region << 8 | entry) */\nstatic const uint32_t " << name << "_entries[" << (end - base_) / 2 + 1 << "] = {";
+    for (uint32_t a = base_; a < end; a += 2) {
         const auto p = ins_.find(a);
         o << (a % 32 ? "" : "\n    ") << (p == ins_.end() ? 0u : (p->second.next - a) / 2 << 28 | (1u + (unsigned(p->second.region) << 8 | p->second.local))) << "u,";
     }
-    o << "\n};\nstatic const uint8_t " << name << "_image[" << end + 16 << "] = {";
-    for (uint32_t a = 0; a < end + 8 && a < rom_.size(); ++a) o << (a % 32 ? "" : "\n    ") << unsigned(rom_[a]) << ",";
-    o << "\n};\nstatic inline uint32_t " << name << "_at(uint32_t pc) { return pc < " << hx(end) << " && !(pc & 1u) ? " << name << "_entries[pc >> 1] : 0u; }"
+    o << "\n};\nstatic const uint8_t " << name << "_image[" << end - base_ + 16 << "] = {";
+    for (uint32_t a = 0; a < end - base_ + 8 && a < rom_.size(); ++a) o << (a % 32 ? "" : "\n    ") << unsigned(rom_[a]) << ",";
+    o << "\n};\nstatic inline uint32_t " << name << "_at(uint32_t pc) { pc -= " << hx(base_) << "; return pc < " << hx(end - base_) << " && !(pc & 1u) ? " << name << "_entries[pc >> 1] : 0u; }"
       << "\nstatic int " << name << "_holds(uint32_t pc, const uint8_t *code) {\n    const uint32_t words = " << name
-      << "_at(pc) >> 28;\n    return words && !memcmp(code, " << name << "_image + pc, 2 * words);";
+      << "_at(pc) >> 28;\n    return words && !memcmp(code, " << name << "_image + (pc - " << hx(base_) << "), 2 * words);";
     o << "\n}\nstatic int " << name << "_run(M68kMachine *m) {\n    const uint32_t e = " << name << "_at(m->pc) & 0xfffffffu;\n    return e ? " << name << "_regions[(e - 1u) >> 8](m, (e - 1u) & 255u) : 0;\n}\n";
     return o.str();
 }
@@ -1386,9 +1391,9 @@ std::string emit_m68k_ram(const RamProgram &program, unsigned read_wait, EmitSta
     return Emitter(program.image, false).ram(program, read_wait, stats);
 }
 
-std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats, bool port) {
+std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats, bool port, const RamProgram *ram) {
     Emitter e(rom, true, port);
-    return e.run(seeds, stats);
+    return e.run(seeds, stats, ram ? emit_m68k_ram(*ram, 0, stats) : std::string());
 }
 
 std::string emit_m68k_banked(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, uint32_t first,
