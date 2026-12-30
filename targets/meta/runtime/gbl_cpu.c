@@ -434,7 +434,8 @@ static uint16_t cov_next = 0xFFFF;
 /* Execute until a control transfer or an interrupt entry, then return to
  * the dispatcher so compiled code can take over as soon as possible. */
 void gbl_interp_block(void) {
-    int ei_delay = 0;
+    int ei_delay = gbl_ei_defer;
+    gbl_ei_defer = 0;
 #ifdef M0_COV_AVAILABLE
     const int report = !gbl_interp_only && m0_cov_on(GB_COV_HEADER);
     int entry = 1;

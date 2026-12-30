@@ -402,6 +402,7 @@ uint16_t gbl_pop(void);
 int gbl_event(uint16_t resume_pc);   /* nonzero: control left resume_pc */
 int gbl_halt(uint16_t resume_pc);
 void gbl_exec(void);                 /* run from gbr.pc until the frame returns */
+extern uint8_t gbl_ei_defer;         /* translated EI: interpret one instruction first */
 void gbl_sync(void);                 /* advance devices to gbr.cyc */
 void gbl_update_evt(void);
 gbl_fn gbl_lookup(uint16_t pc);

@@ -70,6 +70,7 @@ uint8_t gbl_boot_locked;
 uint32_t gbl_frame;
 uint32_t gbl_interp_instrs;
 uintptr_t gbl_stack_limit;
+uint8_t gbl_ei_defer; /* gbl.h */
 
 /* ---- cartridge ---------------------------------------------------------- */
 
@@ -2593,8 +2594,8 @@ void gbl_exec(void) {
     gbl_exec_sp0 = sp0;
     gbl_exec_bounded = 1;
     do {
-        gbl_fn fn = gbl_interp_only ? 0 : gbl_lookup(gbr.pc);
-        if (fn) fn(); else gbl_interp_block();
+        gbl_fn fn = gbl_interp_only || gbl_ei_defer ? 0 : gbl_lookup(gbr.pc);
+        if (fn) fn(); else { gbl_interp_block(); gbl_ei_defer = 0; } /* the ASM loop leaves it set */
     } while ((int16_t)(gbr.sp - sp0) <= 0);
     gbl_exec_sp0 = outer_sp0;
     gbl_exec_bounded = outer_bounded;
@@ -2625,8 +2626,8 @@ void gbl_run(void) {
         }
     }
     for (;;) {
-        gbl_fn fn = (gbl_interp_only || !room) ? 0 : gbl_lookup(gbr.pc);
-        if (fn) fn(); else gbl_interp_block();
+        gbl_fn fn = (gbl_interp_only || gbl_ei_defer || !room) ? 0 : gbl_lookup(gbr.pc);
+        if (fn) fn(); else { gbl_interp_block(); gbl_ei_defer = 0; } /* the ASM loop leaves it set */
     }
 }
 

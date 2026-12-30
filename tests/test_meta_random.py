@@ -3,7 +3,8 @@
 thinned, must end like --interp.
 
 Banked calls, pushed return addresses, conditional returns, JP HL, code copied
-to HRAM, OAM DMA, HALT and timer, VBlank and STAT interrupts.  Even seeds are CGB cartridges (WRAM and VRAM
+to HRAM and to work RAM (self-modified
+there), OAM DMA, HALT and timer, VBlank and STAT interrupts.  Even seeds are CGB cartridges (WRAM and VRAM
 banks, general purpose HDMA), every fourth one in double speed.  Work RAM and the run
 hash of the two runs are compared."""
 
@@ -152,12 +153,19 @@ def make_rom(seed) -> bytes:
     dma = Code(0xFF90)
     dma.emit(0x3E, 0xC2, 0xE0, 0x46, 0x3E, 0x28, 0x3D, 0x20, 0xFD, 0xC9)  # OAM DMA from $C200, wait
 
+    wram = Code(0x2800)  # copied to $C600, its immediate patched before each call
+    wram.emit(0x3E, 0x11, 0x81, 0xEE, r.randrange(256), 0xEA, 0xC0, 0xC4, 0xC9)
+    place(wram)
+
     c = Code(0x150)
     c.emit(0xF3, 0x31, 0xF0, 0xCF)  # the stack stays out of the banked WRAM half
     for i, v in enumerate(hram.b):
         c.emit(0x3E, v, 0xE0, 0x80 + i)
     for i, v in enumerate(dma.b):
         c.emit(0x3E, v, 0xE0, 0x90 + i)
+    c.word(0x21, wram.org)
+    c.word(0x11, 0xC600)
+    c.emit(0x06, len(wram.b), 0x2A, 0x12, 0x13, 0x05, 0x20, 0xFA)
     c.emit(0x3E, r.choice((0x08, 0x10, 0x20, 0x40, 0x48, 0x60)), 0xE0, 0x41)  # STAT sources
     c.emit(0x3E, r.randrange(154), 0xE0, 0x45)  # LYC
     c.word(0x21, 0xC002)
@@ -178,6 +186,9 @@ def make_rom(seed) -> bytes:
             block(r, c, leaves, cgb)
         c.word(0xCD, 0x4000)
         c.emit(0xF3, 0xCD, 0x90, 0xFF, 0xFB)  # DI as games do: CGB bus conflicts are the interpreter's only
+    c.word(0xFA, 0xC001)
+    c.word(0xEA, 0xC601)  # self-modified
+    c.word(0xCD, 0xC600)
     store(c, 0xC180)
     c.word(0xFA, 0xC001)
     c.emit(0x3D)

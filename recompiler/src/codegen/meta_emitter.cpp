@@ -2043,6 +2043,17 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
         case 0xF9: o << "    gbr.sp = gbr.hl;\n"; break;
         case 0xF3: o << "    gbr.ime = 0;\n"; break;
         case 0xFB:
+            if (!opt_.port) {
+                const Ins* n = find(in.bank, in.next());
+                if (!n || n->region != in.region) {
+                    /* EI at the end of the translated code: the interpreter
+                     * runs the next instruction before any interrupt. */
+                    flush(o);
+                    o << "    gbl_ei_defer = !gbr.ime; gbr.ime = 1; gbl_update_evt();\n"
+                      << "    gbr.pc = " << hex(in.next(), 4) << "; gbl_exec(); return;\n";
+                    return;
+                }
+            }
             if (opt_.port)
                 o << "    G.ime = 1; GBL_PORT_FLUSH(); gbl_update_evt(); GBL_PORT_RELOAD();\n";
             else
