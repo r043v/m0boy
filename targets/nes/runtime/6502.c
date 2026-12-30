@@ -696,7 +696,7 @@ done:
 
 M0_TL int nes_native = 1;
 #ifdef NES_GEN_STATS
-uint32_t nes_gen_calls, nes_gen_steps; /* the harness prints them */
+uint32_t nes_gen_calls, nes_gen_steps, nes_gen_ram_steps; /* the harness prints them */
 #define GEN_STAT(n) ((n)++)
 #else
 #define GEN_STAT(n) ((void)0)
@@ -764,6 +764,9 @@ void nes6502_run(nes6502_t *cpu, uint32_t until) {
         }
 #endif
         GEN_STAT(nes_gen_steps);
+#ifdef NES_GEN_STATS
+        if (cpu->pc < 0x8000u) nes_gen_ram_steps++; /* code in RAM or PRG-RAM: never translated */
+#endif
         cpu->cycles = until - (uint32_t)budget;
 #ifdef M0_COV_AVAILABLE
         if (report) /* each address: one cycle of budget, one instruction */

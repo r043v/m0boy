@@ -392,9 +392,9 @@ int main(int argc, char **argv) {
     h = fnv(frame, sizeof frame, h);
 #ifdef NES_GEN_STATS
     {
-        extern uint32_t nes_gen_calls, nes_gen_steps;
-        printf("dispatch: %u calls into recompiled code, %u interpreted steps\n",
-               (unsigned)nes_gen_calls, (unsigned)nes_gen_steps);
+        extern uint32_t nes_gen_calls, nes_gen_steps, nes_gen_ram_steps;
+        printf("dispatch: %u calls into recompiled code, %u interpreted steps, %u of them starting in RAM\n",
+               (unsigned)nes_gen_calls, (unsigned)nes_gen_steps, (unsigned)nes_gen_ram_steps);
     }
 #endif
     printf("frames=%u cycles=%u pc=%04x frame=%u run_hash=%08x\n",
