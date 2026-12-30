@@ -676,9 +676,9 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
             break; }
         /* the VDC's ports, straight to the registers: ST0/ST1/ST2 #imm are two
          * bytes and write the immediate (mednafen ST0/ST1/ST2), not A */
-        case 0x03: pce_bus_write(0x0000, rd(cpu, (uint16_t)(pc_ + 1))); pc_ += 2; left = 4; break; /* ST0 #imm */
-        case 0x13: pce_bus_write(0x0002, rd(cpu, (uint16_t)(pc_ + 1))); pc_ += 2; left = 4; break; /* ST1 #imm */
-        case 0x23: pce_bus_write(0x0003, rd(cpu, (uint16_t)(pc_ + 1))); pc_ += 2; left = 4; break; /* ST2 #imm */
+        case 0x03: cpu->cycles = until - (uint32_t)budget; pce_bus_write(0x0000, rd(cpu, (uint16_t)(pc_ + 1))); pc_ += 2; left = 4; break; /* ST0 #imm */
+        case 0x13: cpu->cycles = until - (uint32_t)budget; pce_bus_write(0x0002, rd(cpu, (uint16_t)(pc_ + 1))); pc_ += 2; left = 4; break; /* ST1 #imm */
+        case 0x23: cpu->cycles = until - (uint32_t)budget; pce_bus_write(0x0003, rd(cpu, (uint16_t)(pc_ + 1))); pc_ += 2; left = 4; break; /* ST2 #imm */
         /* the block moves: source, destination, length */
         case 0x73: BLOCK_MOVE(const uint8_t v_ = rd(cpu, src); wr(cpu, dst, v_); src++; dst++;); break;   /* TII */
         case 0xC3: BLOCK_MOVE(const uint8_t v_ = rd(cpu, src); wr(cpu, dst, v_); src--; dst--;); break;   /* TDD */
