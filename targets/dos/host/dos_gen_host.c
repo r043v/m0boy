@@ -3,7 +3,9 @@
  * translated regions run first, and anything they do not cover falls back to
  * the shared dos_x86 interpreter.  --interp forces the interpreter oracle and
  * --ram-dump/--ppm give the RAM and VGA mode 13h image.  M0_COVERAGE=... writes
- * the interpreted instruction heads in deepeel's coverage v1 format. */
+ * the interpreted instruction heads in deepeel's coverage v1 format.
+ * --capture F records the machine (DRP1 stream, `desync ingest`) every
+ * --capture-every instructions, in deepeel's DOS `cpu` and `ram` layout. */
 #include "dos_hash.h"
 #include "dos_le.h"
 #include "dos_services.h"
@@ -50,6 +52,28 @@ static void host_audio(void *context, const int16_t *samples, unsigned frames) {
     host->audio_frames += frames;
 }
 
+/* One DRP1 frame: the registers, then the first MiB (deepeel's DOS RAM). */
+enum { CAPTURE_RAM = 0x100000 };
+
+static void put_le(FILE *f, uint32_t value, unsigned bytes) {
+    for (unsigned i = 0; i < bytes; ++i) fputc((int)((value >> (8 * i)) & 0xff), f);
+}
+
+static void capture_frame(FILE *f, uint32_t step, const DosX86 *cpu, const uint8_t *ram) {
+    static const unsigned selectors[6] = { X86_ES, X86_CS, X86_SS, X86_DS, X86_FS, X86_GS };
+    const uint32_t cpu_bytes = 8 * 4 + 4 + 4 + 6 * 2;
+    put_le(f, step, 4);
+    put_le(f, 2 + (1 + 3 + 4 + cpu_bytes) + (1 + 3 + 4 + CAPTURE_RAM), 4);
+    put_le(f, 2, 2);
+    put_le(f, 3, 1); fputs("cpu", f); put_le(f, cpu_bytes, 4);
+    for (unsigned i = 0; i < 8; ++i) put_le(f, cpu->reg[i], 4);
+    put_le(f, cpu->eip, 4);
+    put_le(f, cpu->eflags, 4);
+    for (unsigned i = 0; i < 6; ++i) put_le(f, cpu->seg[selectors[i]].selector, 2);
+    put_le(f, 3, 1); fputs("ram", f); put_le(f, CAPTURE_RAM, 4);
+    fwrite(ram, 1, CAPTURE_RAM, f);
+}
+
 static void write_ppm(const char *path, const DosServices *services, const uint8_t *ram) {
     FILE *f = fopen(path, "wb");
     if (!f) return;
@@ -72,20 +96,23 @@ static void write_ppm(const char *path, const DosServices *services, const uint8
 int main(int argc, char **argv) {
     uint64_t steps = 10000000ull;
     uint64_t clock_limit = UINT64_MAX;
-    const char *ram_dump = NULL, *ppm_path = NULL;
+    const char *ram_dump = NULL, *ppm_path = NULL, *capture_path = NULL;
+    uint64_t capture_every = 1;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--steps") && i + 1 < argc) steps = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc)
             clock_limit = strtoull(argv[++i], NULL, 0) * (uint64_t)DOS_FRAME_STEPS;
         else if (!strcmp(argv[i], "--ram-dump") && i + 1 < argc) ram_dump = argv[++i];
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm_path = argv[++i];
+        else if (!strcmp(argv[i], "--capture") && i + 1 < argc) capture_path = argv[++i];
+        else if (!strcmp(argv[i], "--capture-every") && i + 1 < argc) capture_every = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--interp")) {
 #ifdef DOS_GEN_NATIVE
             dos_native = 0;
 #endif
         } else {
             fprintf(stderr, "usage: %s [--steps N] [--frames N] [--interp] "
-                            "[--ram-dump F] [--ppm F]\n", argv[0]);
+                            "[--ram-dump F] [--ppm F] [--capture F [--capture-every N]]\n", argv[0]);
             return 2;
         }
     }
@@ -122,13 +149,28 @@ int main(int argc, char **argv) {
         "# deepeel dos coverage v1: bank offset flags(1=exec,4=speculative,8=data,"
         "16=suspect,32=start) hits run\n";
     const int cov_report = m0_cov_on(cov_header);
-    uint64_t step = 0;
+    uint64_t step = 0, capture_at = 0;
+    FILE *capture = NULL;
+    if (capture_path) {
+        capture = fopen(capture_path, "wb");
+        if (!capture || !capture_every) {
+            fprintf(stderr, "dos_gen_host: cannot capture to %s\n", capture_path);
+            return 1;
+        }
+        fputs("DRP1", capture);
+    }
     DosX86Result result = DOS_X86_OK;
     while (step < steps && result == DOS_X86_OK) {
+        if (capture && step >= capture_at) {
+            capture_frame(capture, (uint32_t)step + 1, &cpu, ram); /* frames count from 1 */
+            capture_at = step + capture_every;
+        }
 #ifdef DOS_GEN_NATIVE
         if (dos_native && !cpu.halted) {
             uint64_t ran = 0;
-            if (dos_gen_step(&cpu, &bus, steps - step, &ran)) {
+            /* a capture stops the translated code on its boundary */
+            const uint64_t stop = capture && capture_at < steps ? capture_at : steps;
+            if (dos_gen_step(&cpu, &bus, stop - step, &ran)) {
                 step += ran;
                 continue;
             }
@@ -148,6 +190,7 @@ int main(int argc, char **argv) {
         if (result != DOS_X86_OK) break;
         ++step;
     }
+    if (capture) fclose(capture);
     const uint32_t run_hash = dos_hash_u32_32(dos_image_hash(&services, ram, RAM_SIZE),
                                               (uint32_t)host.audio_hash)
                               ^ (uint32_t)(host.audio_hash >> 32);
