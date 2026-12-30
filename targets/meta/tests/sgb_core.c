@@ -62,6 +62,12 @@ int main(void) {
         CHECK(pad(0x30) != id);
     }
     CHECK(seen == 3);
+    gbl_set_player_buttons(1, 0x02);                      /* B on pad 2 */
+    for (int i = 0; i < 2; i++) {
+        const unsigned id = pad(0x30);
+        CHECK(pad(0x10) == (id == 0x0F ? 0x0E : 0x0D));
+        p1(0x30);
+    }
 
     /* ATTR_TRN reads the tiles on screen, ATTR_SET applies what was read:
      * the first tile is file 0's first bytes */

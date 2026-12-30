@@ -170,6 +170,7 @@ typedef struct {
     PcTape tape;
     uint64_t tape_frame;      /* 1 + the frame `taped` is for, 0: none */
     uint16_t taped;
+    uint16_t taped_players[4];
 } PcFrontend;
 
 /* The window of every program, alone: a console with its own renderer draws into it; pc_frontend_open makes it
@@ -210,6 +211,10 @@ void pc_frontend_screenshot(PcFrontend *pc, const void *pixels, PcPixelFormat fo
 int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned height);
 void pc_frontend_poll(PcFrontend *pc, int escape_quits);
 uint16_t pc_frontend_buttons(PcFrontend *pc); /* PC_UP ...; recorded and replayed (PcTape) */
+/* The same for four players in one tape record: a program calls this one every
+ * frame instead of pc_frontend_buttons.  Player 1 has the keyboard and the first
+ * controller, players 2 to 4 the next controllers. */
+void pc_frontend_players(PcFrontend *pc, uint16_t out[4]);
 /* stride is in pixels. */
 int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat format,
                            unsigned width, unsigned height, unsigned stride);

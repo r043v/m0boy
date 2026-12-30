@@ -393,6 +393,26 @@ static void screenshot(PcFrontend *pc, const void *pixels, PcPixelFormat format,
     free(wide);
 }
 
+static uint16_t controller_buttons(SDL_GameController *pad) {
+    uint16_t b = 0;
+    const int x = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
+    const int y = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+    if (x < -6000 || SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) b |= PC_LEFT;
+    if (x > 6000 || SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) b |= PC_RIGHT;
+    if (y < -6000 || SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP)) b |= PC_UP;
+    if (y > 6000 || SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) b |= PC_DOWN;
+    if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_B)) b |= PC_A;
+    if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A)) b |= PC_B;
+    if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_X)) b |= PC_C;
+    if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_Y)) b |= PC_D;
+    if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) b |= PC_L;
+    if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) b |= PC_R;
+    if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START)) b |= PC_START;
+    if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK) ||
+        SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_GUIDE)) b |= PC_SELECT;
+    return b;
+}
+
 static uint16_t live_buttons(const PcFrontend *pc) {
     const Uint8 *k = SDL_GetKeyboardState(NULL);
     uint16_t b = (k[SDL_SCANCODE_UP] ? PC_UP : 0) |
@@ -406,21 +426,7 @@ static uint16_t live_buttons(const PcFrontend *pc) {
         (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT] || k[SDL_SCANCODE_BACKSPACE] ||
          k[SDL_SCANCODE_ESCAPE] ? PC_SELECT : 0);
     if (pc->pad && SDL_GameControllerGetAttached(pc->pad)) {
-        const int x = SDL_GameControllerGetAxis(pc->pad, SDL_CONTROLLER_AXIS_LEFTX);
-        const int y = SDL_GameControllerGetAxis(pc->pad, SDL_CONTROLLER_AXIS_LEFTY);
-        if (x < -6000 || SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) b |= PC_LEFT;
-        if (x > 6000 || SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) b |= PC_RIGHT;
-        if (y < -6000 || SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_DPAD_UP)) b |= PC_UP;
-        if (y > 6000 || SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) b |= PC_DOWN;
-        if (SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_B)) b |= PC_A;
-        if (SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_A)) b |= PC_B;
-        if (SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_X)) b |= PC_C;
-        if (SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_Y)) b |= PC_D;
-        if (SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) b |= PC_L;
-        if (SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) b |= PC_R;
-        if (SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_START)) b |= PC_START;
-        if (SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_BACK) ||
-            SDL_GameControllerGetButton(pc->pad, SDL_CONTROLLER_BUTTON_GUIDE)) b |= PC_SELECT;
+        b |= controller_buttons(pc->pad);
     } else if (pc->joystick && SDL_JoystickGetAttached(pc->joystick)) {
         const int x = SDL_JoystickNumAxes(pc->joystick) ? SDL_JoystickGetAxis(pc->joystick, 0) : 0;
         const int y = SDL_JoystickNumAxes(pc->joystick) > 1 ? SDL_JoystickGetAxis(pc->joystick, 1) : 0;
@@ -447,6 +453,33 @@ uint16_t pc_frontend_buttons(PcFrontend *pc) {
         pc->taped = b;
     }
     return pc->taped;
+}
+
+static void live_players(PcFrontend *pc, uint16_t out[4]) {
+    out[0] = live_buttons(pc);
+    const char *video = SDL_GetCurrentVideoDriver();
+    SDL_GameController *others[3];
+    unsigned n = 0;
+    for (int i = 0; i < SDL_NumJoysticks() && n < 3 && !(video && !SDL_strcmp(video, "dummy")); ++i) {
+        if (!SDL_IsGameController(i)) continue;
+        SDL_GameController *pad = SDL_GameControllerFromInstanceID(SDL_JoystickGetDeviceInstanceID(i));
+        if (pad && pad == pc->pad) continue;
+        if (!pad) pad = SDL_GameControllerOpen(i);
+        if (pad) others[n++] = pad;
+    }
+    for (unsigned k = 0; k < 3; ++k) out[k + 1] = k < n ? controller_buttons(others[k]) : 0;
+}
+
+void pc_frontend_players(PcFrontend *pc, uint16_t out[4]) {
+    if (!pc->tape.replay && !pc->tape.record) { live_players(pc, out); return; }
+    if (pc->tape_frame != pc->frames + 1u) {
+        uint16_t b[4];
+        pc->tape_frame = pc->frames + 1u;
+        if (!pc_tape_replay(&pc->tape, b, sizeof b)) live_players(pc, b);
+        pc_tape_record(&pc->tape, b, sizeof b);
+        for (unsigned k = 0; k < 4; ++k) pc->taped_players[k] = b[k];
+    }
+    for (unsigned k = 0; k < 4; ++k) out[k] = pc->taped_players[k];
 }
 
 uint32_t pc_frontend_layout(const PcFrontend *pc, const PcButton *layout, unsigned count) {

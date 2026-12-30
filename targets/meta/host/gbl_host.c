@@ -626,10 +626,18 @@ static void sdl_frame(void) {
         pc_frontend_close(&pc);
         finish();
     }
-    const uint16_t pressed = pc_frontend_buttons(&pc);
-    uint8_t b = 0;
-    for (int i = 0; i < 8; i++)
-        if (pressed & pad_bits[i]) b |= (uint8_t)(1u << i);
+    uint16_t pressed[4] = {0};
+#if GBL_SGB
+    if (gbl_sgb_core()) pc_frontend_players(&pc, pressed);
+    else
+#endif
+    pressed[0] = pc_frontend_buttons(&pc);
+    uint8_t held[4] = {0};
+    for (int k = 0; k < 4; k++)
+        for (int i = 0; i < 8; i++)
+            if (pressed[k] & pad_bits[i]) held[k] |= (uint8_t)(1u << i);
+    const uint8_t b = held[0];
+    for (unsigned k = 1; k < 4; k++) gbl_set_player_buttons(k, held[k]);
     if (input_count == 0) {
         record_buttons(b);
         gbl_set_buttons(b);

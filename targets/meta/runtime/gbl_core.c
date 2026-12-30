@@ -1572,6 +1572,7 @@ uint8_t gbl_joyp;
 #if GBL_SGB
 static GblSgb sgb;
 static uint8_t sgb_on;
+static uint8_t sgb_pads[3];    /* pads 2 to 4 */
 
 /* A transfer reads the picture: the first 256 tiles shown, in screen order.
  * Read when the command ends, not over the following frames as the SNES does. */
@@ -1594,15 +1595,24 @@ const GblSgb *gbl_sgb_core(void) { return sgb_on ? &sgb : 0; }
 static void joypad_update(void) {
     uint8_t sel = gbl_io[0x00];
     uint8_t v = 0x0F;
-    if (!(sel & 0x10)) v &= (uint8_t)~(buttons >> 4);
-    if (!(sel & 0x20)) v &= (uint8_t)~(buttons & 0x0F);
+    uint8_t held = buttons;
 #if GBL_SGB
-    if (sgb_on) {
-        if ((sel & 0x30) == 0x30) v = gbl_sgb_pad_id(&sgb);
-        else if (sgb.player) v = 0x0F;
-    }
+    if (sgb_on && sgb.player) held = sgb_pads[(sgb.player - 1) % 3];
+#endif
+    if (!(sel & 0x10)) v &= (uint8_t)~(held >> 4);
+    if (!(sel & 0x20)) v &= (uint8_t)~(held & 0x0F);
+#if GBL_SGB
+    if (sgb_on && (sel & 0x30) == 0x30) v = gbl_sgb_pad_id(&sgb);
 #endif
     gbl_joyp = (uint8_t)(0xC0 | (sel & 0x30) | (v & 0x0F));
+}
+
+void gbl_set_player_buttons(unsigned player, uint8_t pressed) {
+#if GBL_SGB
+    if (player >= 1 && player <= 3) { sgb_pads[player - 1] = pressed; joypad_update(); }
+#else
+    (void)player; (void)pressed;
+#endif
 }
 
 void gbl_set_buttons(uint8_t pressed) {

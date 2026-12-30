@@ -176,6 +176,8 @@ extern uint8_t gbl_skip_render;
 /* Joypad state, 1 = pressed.  bit0 A, 1 B, 2 Select, 3 Start,
  * 4 Right, 5 Left, 6 Up, 7 Down. */
 void gbl_set_buttons(uint8_t pressed);
+/* Super Game Boy pads 2 to 4 (player 1 to 3 here), same bits. */
+void gbl_set_player_buttons(unsigned player, uint8_t pressed);
 extern uint8_t gbl_joyp;           /* P1 (0xFF00) as read */
 
 /* ---- ROM streaming (projects generated with GBL_ROM_STREAM) ------------- */
