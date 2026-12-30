@@ -273,9 +273,6 @@ void m0_cpu_execute(M0Cpu *m, uint32_t pc, uint16_t op, uint16_t op2) {
         }
         if (!(mask & (1u << 15))) m->r[13] = sp;
         cycles = (mask & (1u << 15) ? 3 : 1) + n;
-    } else if ((op & 0xf500u) == 0xb100u) {
-        uint32_t offset = ((op >> 9) & 1u) << 6 | ((op >> 3) & 31u) << 1;
-        if (!!m->r[d] == !!(op & 0x0800u)) { branch_local(m, pc + 4u + offset); cycles = 2; }
     } else if ((op & 0xff00u) == 0xb200u) {
         uint32_t value = m->r[a];
         switch ((op >> 6) & 3u) {

@@ -162,6 +162,19 @@ int main(void) {
         m0_cpu_step(&machine.cpu);
         assert(!machine.cpu.fault && machine.cpu.exception == 3 && machine.cpu.r[15] == 0x4020);
     }
+    {
+        /* CBZ/CBNZ are ARMv7-M: reserved encodings on ARMv6-M */
+        static uint8_t image[16];
+        static const uint8_t op[] = {0x00, 0xb1, 0x00, 0xb9};
+        for (unsigned i = 0; i < 2; ++i) {
+            M0Machine machine;
+            image[8] = op[2 * i]; image[9] = op[2 * i + 1];
+            m0_machine_init(&machine, image, sizeof image, 0x4000, 0x20000000);
+            machine.cpu.r[15] = 0x4008;
+            m0_cpu_step(&machine.cpu);
+            assert(machine.cpu.fault);
+        }
+    }
     puts("M0+ CPU basic bus/branch parity OK");
     return 0;
 }
