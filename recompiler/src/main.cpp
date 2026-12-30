@@ -722,7 +722,8 @@ static int m0recomp_run(int argc, char* argv[]) {
         fs::path neogeo_bios = g_vectrex_bios;
         if (neogeo_bios.empty()) {
             const fs::path beside = fs::path(rom_path).parent_path() / "neogeo.zip";
-            if (fs::exists(beside)) neogeo_bios = beside;
+            std::error_code same;  // a cartridge that is itself named neogeo.zip is not a BIOS
+            if (fs::exists(beside) && !fs::equivalent(beside, rom_path, same)) neogeo_bios = beside;
         }
         std::string error;
         if (!m0boy::neogeo::generate(resolve_meta_dir(argv[0], meta_dir).parent_path(), rom_path,
