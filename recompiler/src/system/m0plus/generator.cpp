@@ -506,7 +506,9 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                                         runtime_dir / "m0_machine.h", runtime_dir / "m0_machine.c",
                                         runtime_dir / "m0_sdcard.h", runtime_dir / "m0_sdcard.c",
                                         runtime_dir / "m0_dac.h",
-                                        partial};
+                                        partial,
+                                        runtime_dir.parent_path().parent_path() / "common/runtime/m0_train.h",
+                                        runtime_dir.parent_path() / "host/m0_scout.h"};
         /* The gm0 board emulator goes along as a separate viewer when this
          * m0boy has it (loader services and card from a directory have no
          * other home yet).  The recompiled host does not depend on it. */
@@ -924,7 +926,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                      "  target_link_libraries(m0_firmware_pc PRIVATE m0_core SDL2::SDL2 m)\n"
                      "endif()\n";
             if (!cmake) { error = "Cannot write M0+ native build"; return false; }
-            project::PcProgram core; core.cstd = "c11";
+            project::PcProgram core; core.cstd = "gnu11";   // m0_partial_cov.h: readlink
             core.globs = {"src/m0_native_page_*.c"};
             core.sources = {"src/m0_native.c", "src/m0_rom.c", "src/m0_cpu.c", "src/m0_machine.c", "src/samd21.c", "src/m0_sdcard.c"};
             core.defines = {"M0_FLASH_BASE=0x4000u"}; core.olevel = "2";
@@ -973,7 +975,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                      "  target_link_libraries(m0_board_test PRIVATE SDL2::SDL2 ZLIB::ZLIB m)\n"
                      "endif()\n";
             if (!cmake) { error = "Cannot write M0+ native build"; return false; }
-            project::PcProgram host; host.exe = "m0_native_pc"; host.olevel = "2";
+            project::PcProgram host; host.exe = "m0_native_pc"; host.olevel = "2"; host.cstd = "gnu11";
             host.sources = {"src/m0_native_host.c", "src/m0_native.c", "src/m0_rom.c", "src/m0_cpu.c",
                             "src/m0_machine.c", "src/m0_machine_native.c", "src/lpc11u68.c", "src/m0_sdcard.c"};
             host.globs = {"src/m0_native_page_*.c"}; host.sdl2 = false;

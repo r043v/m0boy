@@ -17,6 +17,7 @@
 #include "lpc11u68.h"
 #include "m0_domains.h"
 #include "m0_host_files.h"
+#include "m0_scout.h"
 #ifndef M0_NO_SDL
 #include "m0_window.h"
 #endif
@@ -45,6 +46,47 @@ static void capture_frame(FILE *f, uint32_t frame) {
     m0_drp_frame(f, frame, d, m0_board_domains(&board.m, &board, NULL, d));
 }
 #define HASH(field) (hash = hash_bytes(hash, &final_state.field, sizeof final_state.field))
+
+/* Never returns: m0_train.h ends the program. */
+static void scout(void) {
+    static Lpc11u68 booted;
+    static uint8_t booted_flash[sizeof flash];
+    booted = board;
+    memcpy(booted_flash, flash, sizeof flash);
+    for (;;) {
+        FILE *f = m0_train_frame();
+        if (f && !m0_scout_whole(f, sizeof board)) fclose(f);
+        else if (f) {
+            const Lpc11u68 keep = board;
+            m0_train_read(&board, sizeof board, f);
+            lpc11u68_attach(&board, keep.m.flash, keep.m.flash_size);
+            board.lcd = keep.lcd;
+            board.flash_rw = keep.flash_rw;
+            board.sd.read = keep.sd.read;
+            board.sd.write = keep.sd.write;
+            board.sd.context = keep.sd.context;
+            m0_train_loaded(f); /* closes it */
+        } else if (m0_train_over || board.m.cpu.fault) {
+            m0_train_over = 0;
+            board = booted; /* no snapshot to start over from, or a path that stops */
+            memcpy(flash, booted_flash, sizeof flash);
+        }
+        lpc11u68_buttons(&board, m0_scout_buttons());
+        lpc11u68_audio_frame(&board);
+        const uint64_t frame = board.frames;
+        while (board.frames == frame && !board.m.cpu.fault)
+            if (!m0_native_run(&board.m.cpu, UINT32_MAX)) m0_cpu_step(&board.m.cpu);
+        m0_scout_picture(pixels, LPC11U68_LCD_W, LPC11U68_LCD_H);
+        FILE *out = m0_scout_due();
+        if (out) {
+            static Lpc11u68 saved;
+            saved = board;
+            lpc11u68_detach(&saved);
+            m0_train_write(&saved, sizeof saved, out);
+            m0_scout_saved(out);
+        }
+    }
+}
 
 static int usage(const char *name) {
     fprintf(stderr, "usage: %s [--frames N | --steps N] [--window] [--interp] [--input FILE] [--sd card.img]\n"
@@ -82,7 +124,7 @@ int main(int argc, char **argv) {
         } else if (argv[i][0] != '-') card = argv[i];
         else return usage(argv[0]);
     }
-    const int window = keep_window || (!steps && !frames);
+    const int window = !m0_training() && (keep_window || (!steps && !frames));
     if (!every || !rate || rate > 96000) return usage(argv[0]);
     if (lpc11u68_init(&board, m0_rom, m0_rom_size)) { fputs("cannot start the board\n", stderr); return 1; }
     lpc11u68_screen(&board, pixels);
@@ -104,6 +146,7 @@ int main(int argc, char **argv) {
         }
         lpc11u68_sd(&board, m0_card_read, write, image_file, sectors);
     }
+    if (m0_training()) scout();
 #ifdef M0_NO_SDL
     if (window) { fputs("built without SDL: give --frames N or --steps N\n", stderr); return 2; }
 #else

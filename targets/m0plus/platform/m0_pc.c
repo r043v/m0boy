@@ -21,6 +21,7 @@
 #include "m0_domains.h"
 #include "samd21.h"
 #include "m0_host_files.h"
+#include "m0_scout.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +90,78 @@ static uint8_t scripted(const char *path, int frame, uint8_t held) {
     return held;
 }
 
+/* Never returns: m0_train.h ends the program. */
+static void scout(uint8_t *flash) {
+    static Samd21 booted;
+    static uint8_t booted_flash[SAMD21_FLASH_BYTES];
+    booted = board;
+    memcpy(booted_flash, flash, sizeof booted_flash);
+    for (;;) {
+        FILE *f = m0_train_frame();
+        if (f && !m0_scout_whole(f, sizeof board)) fclose(f);
+        else if (f) {
+            const Samd21 keep = board;
+            m0_train_read(&board, sizeof board, f);
+            board.m.flash = keep.m.flash;
+            board.m.flash_size = keep.m.flash_size;
+            board.m.peripheral = keep.m.peripheral;
+            board.m.peripheral_read = keep.m.peripheral_read;
+            board.m.peripheral_write = keep.m.peripheral_write;
+            board.m.peripheral_tick = keep.m.peripheral_tick;
+            board.m.peripheral_room = keep.m.peripheral_room;
+            board.m.cpu.board = keep.m.cpu.board;
+            board.m.cpu.read = keep.m.cpu.read;
+            board.m.cpu.write = keep.m.cpu.write;
+            board.m.cpu.event = keep.m.cpu.event;
+            board.m.cpu.code = keep.m.cpu.code;
+            board.m.cpu.code_base = keep.m.cpu.code_base;
+            board.m.cpu.code_size = keep.m.cpu.code_size;
+            board.pix = keep.pix;
+            board.step_hook = keep.step_hook;
+            board.hook_ctx = keep.hook_ctx;
+            board.mmio = keep.mmio;
+            board.sd.read = keep.sd.read;
+            board.sd.write = keep.sd.write;
+            board.sd.context = keep.sd.context;
+            board.flash_rw = keep.flash_rw;
+            m0_train_loaded(f); /* closes it */
+        } else if (m0_train_over || board.m.cpu.fault) {
+            m0_train_over = 0;
+            board = booted; /* no snapshot to start over from, or a path that stops */
+            memcpy(flash, booted_flash, sizeof booted_flash);
+        }
+        samd21_buttons(&board, m0_scout_buttons());
+        samd21_frame(&board, m0_native_step);
+        m0_scout_picture(pixels, SAMD21_W, SAMD21_H);
+        FILE *out = m0_scout_due();
+        if (out) {
+            static Samd21 saved; /* no address of this process goes out */
+            saved = board;
+            saved.m.flash = NULL;
+            saved.m.peripheral = NULL;
+            saved.m.peripheral_read = NULL;
+            saved.m.peripheral_write = NULL;
+            saved.m.peripheral_tick = NULL;
+            saved.m.peripheral_room = NULL;
+            saved.m.cpu.board = NULL;
+            saved.m.cpu.read = NULL;
+            saved.m.cpu.write = NULL;
+            saved.m.cpu.event = NULL;
+            saved.m.cpu.code = NULL;
+            saved.pix = NULL;
+            saved.step_hook = NULL;
+            saved.hook_ctx = NULL;
+            saved.mmio = NULL;
+            saved.sd.read = NULL;
+            saved.sd.write = NULL;
+            saved.sd.context = NULL;
+            saved.flash_rw = NULL;
+            m0_train_write(&saved, sizeof saved, out);
+            m0_scout_saved(out);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     int frames = -1, interp = 0, window = 0, keep_window = 0;
     const char *ppm = 0, *wav = 0, *input = 0, *profile = 0;
@@ -115,7 +188,7 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "usage: %s [--frames N] [--window] [--ppm f] [--wav f] [--input f] [--random SEED] "
                                "[--profile prefix] [--interp] [--sd card.img] [--flash save.bin] [--capture f]\n", argv[0]); return 2; }
     }
-    window = frames < 0 || keep_window;
+    window = !m0_training() && (frames < 0 || keep_window);
     if (samd21_init(&board, m0_rom, m0_rom_size, 0x4000u, pixels)) { fputs("cannot start the board\n", stderr); return 1; }
     static uint8_t flash[SAMD21_FLASH_BYTES];
     memset(flash, 0xff, sizeof flash);
@@ -138,6 +211,7 @@ int main(int argc, char **argv) {
         samd21_profile_start(&board);
         board.step_hook = on_step;
     }
+    if (m0_training()) scout(flash);
 #ifdef M0_NO_SDL
     if (window) { fputs("built without SDL: give --frames N\n", stderr); return 2; }
 #else

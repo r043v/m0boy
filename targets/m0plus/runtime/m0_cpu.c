@@ -29,7 +29,7 @@ static void m0_cov_report(uint32_t pc) {
     if (m0_native_compiled(pc)) return;
 #endif
     if (!m0_cov_on(header)) return;
-    if (pc < (uint32_t)M0_COV_BASE) return;
+    if (pc < (uint32_t)M0_COV_BASE || pc >= 0x40000u) return; /* flash only: 256 KB at most */
     const uint32_t off = pc - (uint32_t)M0_COV_BASE;
     m0_cov_add(off, "%x %x 21 1 1", off >> 14, off);
 }
