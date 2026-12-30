@@ -63,6 +63,23 @@ int main(void) {
     memset(p, 0, sizeof p);
     p[0] = 0x16 << 3 | 1; p[1] = 2;
     CHECK(send(&s, p) == 0x16 && s.attr[1][2] == 3);
+    memset(data, 0, sizeof data);       /* tile 129: colour 9 at its left pixel */
+    data[32] = 0x80;
+    data[32 + 17] = 0x80;
+    memset(p, 0, sizeof p);
+    p[0] = 0x13 << 3 | 1; p[1] = 1;
+    CHECK(send(&s, p) == 0x13 && gbl_sgb_transfer(&s, 0x13, data));
+    memset(data, 0, sizeof data);       /* tile 129 at (0,0), flipped at (7,6) */
+    data[0] = 129; data[1] = 5 << 2;
+    data[2 * (6 * 32 + 7)] = 129; data[2 * (6 * 32 + 7) + 1] = 5 << 2 | 0x40;
+    data[0x800 + 2 * (16 + 9)] = 0x34;
+    CHECK(gbl_sgb_transfer(&s, 0x14, data));
+    static uint16_t out[224][256];
+    for (int y = 0; y < 224; y++)
+        for (int x = 0; x < 256; x++) out[y][x] = 0x1234;
+    gbl_sgb_border(&s, out);
+    CHECK(out[0][0] == 0x34 && out[0][1] == s.palette[0][0]);
+    CHECK(out[48][63] == 0x34 && out[48][62] == 0x1234 && out[40][47] == s.palette[0][0]);
     memset(p, 0, sizeof p);
     p[0] = 0x08 << 3 | 2;
     CHECK(send(&s, p) == -1);

@@ -1577,7 +1577,7 @@ static uint8_t sgb_on;
  * Read when the command ends, not over the following frames as the SNES does. */
 static void sgb_write(uint8_t v) {
     const int command = gbl_sgb_write(&sgb, v);
-    if (command != 0x0B && command != 0x15) return;
+    if (command != 0x0B && (command < 0x13 || command > 0x15)) return;
     static uint8_t data[4096];
     const uint8_t lcdc = gbl_io[0x40];
     const uint8_t *map = gbl_vram + (lcdc & 0x08 ? 0x1C00 : 0x1800);

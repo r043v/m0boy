@@ -98,6 +98,15 @@ int gbl_sgb_transfer(GblSgb *s, int command, const uint8_t data[4096]) {
         for (int i = 0; i < 2048; i++) s->system[i / 4][i & 3] = color(data + 2 * i);
         return 1;
     }
+    if (command == 0x13) {      /* bit 0: the second 128 tiles */
+        memcpy(s->chr[(s->packet[1] & 1) * 128], data, 4096);
+        return 1;
+    }
+    if (command == 0x14) {
+        for (int i = 0; i < 32 * 32; i++) s->map[i] = (uint16_t)(data[2 * i] | data[2 * i + 1] << 8);
+        for (int i = 0; i < 3 * 16; i++) s->border[i] = color(data + 0x800 + 2 * i);
+        return 1;
+    }
     if (command == 0x15) {
         memcpy(s->files, data, sizeof s->files);
         return 1;
@@ -117,7 +126,7 @@ static int run(GblSgb *s) {
     case 0x06: attr_divide(s); break;
     case 0x07: attr_chr(s); break;
     case 0x0a: pal_set(s); break;
-    case 0x0b: case 0x15: break;    /* the caller brings the data: gbl_sgb_transfer */
+    case 0x0b: case 0x13: case 0x14: case 0x15: break;    /* the caller brings the data: gbl_sgb_transfer */
     case 0x11:
         s->players = (s->packet[1] & 3) == 3 ? 4 : (uint8_t)((s->packet[1] & 1) + 1);
         s->player = 0;
@@ -130,6 +139,21 @@ static int run(GblSgb *s) {
     default: s->ignored++; break;
     }
     return command;
+}
+
+void gbl_sgb_border(const GblSgb *s, uint16_t out[224][256]) {
+    for (int y = 0; y < 224; y++)
+        for (int x = 0; x < 256; x++) {
+            const uint16_t e = s->map[y / 8 * 32 + x / 8];
+            const uint8_t *t = s->chr[e & 255];
+            const int row = e & 0x8000 ? 7 - (y & 7) : y & 7;
+            const int bit = e & 0x4000 ? x & 7 : 7 - (x & 7);
+            const int c = (t[2 * row] >> bit & 1) | (t[2 * row + 1] >> bit & 1) << 1 |
+                          (t[16 + 2 * row] >> bit & 1) << 2 | (t[17 + 2 * row] >> bit & 1) << 3;
+            const int palette = (e >> 10 & 7) - 4;
+            if (c && palette >= 0 && palette < 3) out[y][x] = s->border[16 * palette + c];
+            else if (x < 48 || x >= 208 || y < 40 || y >= 184) out[y][x] = s->palette[0][0];
+        }
 }
 
 int gbl_sgb_write(GblSgb *s, uint8_t value) {
