@@ -444,6 +444,11 @@ static void vdp_control(MdFull *m, uint16_t v) {
     if ((m->vdp_code & 0x20u) && (m->vdp_reg[1] & 0x10u)) vdp_dma(m);   /* DMA enable bit: with it clear the command only sets the address */
 }
 
+#ifdef MD_ZRAM_WRITE
+/* The host can consume a ZRAM transaction before a word splits into bytes. */
+extern int MD_ZRAM_WRITE(MdFull *m, uint32_t addr, uint8_t data);
+#endif
+
 void md_full_write8(MdFull *m, uint32_t addr, uint8_t v) {
     addr &= 0xffffffu;
     if (addr >= 0xc00000u && addr < 0xe00000u) addr = vdp_mirror(addr);
@@ -468,14 +473,10 @@ void md_full_write8(MdFull *m, uint32_t addr, uint8_t v) {
         return;
     }
     if (addr >= 0xa00000u && addr < 0xa10000u) {
+#ifdef MD_ZRAM_WRITE
+        if (!(addr & 0x4000u) && MD_ZRAM_WRITE(m, addr, v)) return;
+#endif
         md_full_sound_write(m, addr & 0x7fffu, v);
-        /* BizHawk 2.9.1: eight master clocks per ZRAM write. */
-        if (m->gpgx_bus && !(addr & 0x4000)) {
-            unsigned clocks = m->zram_phase + 8;
-            m->zram_phase = clocks % 7;
-            m->cycles += clocks / 7;
-            m->frame_cycles += clocks / 7;
-        }
         return;
     }
     if (addr >= 0xa10000u && addr <= 0xa1001fu) {
@@ -602,6 +603,9 @@ void md_full_write16(MdFull *m, uint32_t addr, uint16_t v) {
         if ((addr & 0x1cu) == 0x10u) { md_full_sound_write(m, 0x7f11u, (uint8_t)v); return; }
         return;   /* $C00008-$C0000F HV counter and $C00018-$C0001F are not writable: falling through to the byte path recursed forever */
     }
+#ifdef MD_ZRAM_WRITE
+    if ((addr & 0xff4000u) == 0xa00000u && MD_ZRAM_WRITE(m, addr, v >> 8)) return;
+#endif
     md_full_write8(m, addr, v >> 8);
     md_full_write8(m, addr + 1u, (uint8_t)v);
 }
