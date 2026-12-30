@@ -1,4 +1,4 @@
-/* every boot variant runs or says why; MGB differs from DMG by A alone */
+/* every boot variant runs or says why; MGB differs from DMG by A alone, DMG0 by registers */
 #include <stdio.h>
 #include <string.h>
 #include "gbl.h"
@@ -38,6 +38,12 @@ int main(void) {
     if (gbl_boot_hle(GBL_BOOT_MGB, &(GblBootInput){0}, &p)) return 1;
     if (a != 1 || gbr.a != 0xff || gbr.pc != pc || gbr.hl != hl || d.cycles != p.cycles) {
         printf("MGB: a %u/%u cycles %u/%u\n", a, gbr.a, d.cycles, p.cycles);
+        return 1;
+    }
+    gbl_power_on();
+    if (gbl_boot_hle(GBL_BOOT_DMG0, &(GblBootInput){0}, &p)) return 1;
+    if (gbr.a != 1 || gbr.bc != 0xff13 || gbr.de != 0x00c1 || gbr.hl != 0x8403 || !gbr.zr || d.cycles != p.cycles) {
+        printf("DMG0 registers\n");
         return 1;
     }
     printf("boot variants ok\n");
