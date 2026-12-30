@@ -1,0 +1,47 @@
+#version 450
+// The GP32 panel from a captured frame (gp32_capture.c): the decoding rules of
+// the software scanout (../runtime/s3c2400.c), then the panel response curve.
+layout(local_size_x = 32) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
+layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+// 235 * pow(level / 255, 1.22), rounded, of each 6 bit level expanded to 8 bits
+const uint CURVE[64] = uint[64](
+    0u, 1u, 3u, 6u, 8u, 11u, 13u, 16u,
+    19u, 22u, 25u, 28u, 31u, 34u, 37u, 40u,
+    44u, 48u, 51u, 55u, 58u, 62u, 65u, 69u,
+    72u, 76u, 80u, 83u, 87u, 91u, 95u, 98u,
+    103u, 107u, 111u, 115u, 119u, 123u, 127u, 131u,
+    135u, 139u, 143u, 147u, 152u, 156u, 160u, 164u,
+    169u, 174u, 178u, 182u, 187u, 191u, 195u, 200u,
+    204u, 208u, 213u, 217u, 222u, 226u, 231u, 235u);
+
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x, y = first + gl_GlobalInvocationID.y;
+    if (x >= width) return;
+    const uint line = y * reg_words;
+    const uint format = regs[line];
+    uint value = 0u;
+    if (x < regs[line + 1u]) {
+        if ((format & 0x10000u) != 0u) {
+            value = regs[line + 3u];
+        } else {
+            const uint bits = format & 255u, lanes = (format >> 8u) & 3u, offset = x * bits;
+            const uint data = regs[line + 4u + (offset >> 5u)];
+            uint swapped = 0u;
+            for (uint i = 0u; i < 4u; ++i)
+                swapped |= ((data >> ((i ^ lanes) * 8u)) & 255u) << (i * 8u);
+            value = (swapped >> (32u - bits - (offset & 31u))) & ((1u << bits) - 1u);
+            if (bits != 16u) {
+                const uint entry = regs[line + 2u] * 256u + value;
+                value = (memory[entry >> 1u] >> ((entry & 1u) * 16u)) & 0xffffu;
+            }
+        }
+    }
+    const uvec3 c = ((uvec3(value) >> uvec3(10u, 5u, 0u)) & 62u) | (value & 1u);
+    picture[y * width + x] = 0xff000000u | (CURVE[c.r] << 16u) | (CURVE[c.g] << 8u) | CURVE[c.b];
+}
