@@ -4,6 +4,8 @@
 #include "gba_aot.h"
 #endif
 
+int gba_interp_only;
+
 void gba_run_frame(GbaBus *g)
 {
     while (!(g->attention & GBA_VBLANK)) {
@@ -11,7 +13,7 @@ void gba_run_frame(GbaBus *g)
         /* Waking and fetching belong to one step. If the wake delay
            crossed VBlank, finish that step before yielding the frame. */
         if (g->halted && !gba_wake(g)) continue;
-        if (!(g->attention & GBA_VBLANK)) {
+        if (!gba_interp_only && !(g->attention & GBA_VBLANK)) {
             gba_aot_run(g);
             if (g->attention & GBA_VBLANK) break;
             if (g->halted) continue;

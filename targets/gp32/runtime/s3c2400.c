@@ -1586,6 +1586,11 @@ static unsigned stable_read(const S3c2400Bus *bus, uint32_t pa, uint32_t *value)
 }
 #endif
 
+int gp32_interp_only;
+#if defined(M0_GP32_AOT) && M0_GP32_PC_TOOLS
+void m0_gp32_missed(uint32_t pc, bool is_thumb, unsigned reason); /* generated code */
+#endif
+
 GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
 {
 #ifdef M0_GP32_AOT
@@ -1601,7 +1606,7 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
         Arm920tStep result;
         unsigned elapsed = cost;
 #ifdef M0_GP32_AOT
-        bool translated = !observed && cost;
+        bool translated = !observed && cost && !gp32_interp_only;
 #ifdef M0_ARM_PORT
         /* Interrupt handlers last: requests raised meanwhile merge, and the
            handler sees it.  The port clock counts nothing, so IRQ and FIQ
@@ -1639,6 +1644,10 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
 #if defined(M0_GP32_AOT) && defined(M0_ARM_PORT)
             if (!observed && cost)
                 ++s->interpreted_steps; /* a handler's step */
+#endif
+#if defined(M0_GP32_AOT) && M0_GP32_PC_TOOLS
+            if (gp32_interp_only) /* the whole run is the coverage to record */
+                m0_gp32_missed(s->cpu.r[15], (s->cpu.cpsr & 0x20u) != 0, 0);
 #endif
             result = instruction(s);
         }

@@ -174,6 +174,8 @@ typedef enum {
 /* Same machine behaviour as up to `steps` calls of s3c2400_step, without
    visiting the peripherals between their events. Returns early on a new LCD
    frame, an unhandled exception entry or an HLE exit. */
+/* --interp: a recompiled build runs the interpreter alone. */
+extern int gp32_interp_only;
 S3c2400Stop s3c2400_run(S3c2400 *soc, uint64_t steps);
 /* The CPU clock the program has set, in Hz: what soc->cycles counts. */
 unsigned s3c2400_fclk(const S3c2400 *soc);

@@ -34,8 +34,19 @@ int main(int argc, char **argv)
     uint64_t seed = 12345;
     struct { uint32_t address, value; } freeze[8];
     unsigned freezes = 0;
+    uint64_t frame_limit = UINT64_MAX;
     while (argc >= rest + 2) {
         const char *name = argv[argc - 2];
+        if (!strcmp(name, "--frames")) { /* stop there, whatever the steps left */
+            frame_limit = strtoull(argv[argc - 1], NULL, 10);
+            argc -= 2;
+            continue;
+        }
+        if (!strcmp(name, "--interp")) { /* --interp 1: the recompiled code left aside */
+            gp32_interp_only = atoi(argv[argc - 1]) != 0;
+            argc -= 2;
+            continue;
+        }
         if (!strcmp(name, "--seed")) {
             seed = strtoull(argv[argc - 1], NULL, 10) | 1;
             argc -= 2;
@@ -53,7 +64,7 @@ int main(int argc, char **argv)
         }
 #if M0_GP32_PC_TOOLS
         const char **value = !strcmp(name, "--from") ? &from : !strcmp(name, "--shot") ? &shot
-                             : !strcmp(name, "--found") ? &found : NULL;
+                             : !strcmp(name, "--found") || !strcmp(name, "--coverage") ? &found : NULL;
         if (value) {
             *value = argv[argc - 1];
             argc -= 2;
@@ -63,9 +74,9 @@ int main(int argc, char **argv)
         break;
     }
     if (!limit || !cpi || !gp32_host_options(&host, argc - rest, argv + rest)) {
-        fprintf(stderr, "Usage: %s {BIOS.bin|--hle} steps [--cpi N] [--exec file] [--smc card]"
+        fprintf(stderr, "Usage: %s {BIOS.bin|--hle} steps [--cpi N] [--exec file] [--smc card] [--frames N] [--interp 1]"
 #if M0_GP32_PC_TOOLS
-                        " [--from shot.png] [--shot shot.png] [--found map.code]"
+                        " [--from shot.png] [--shot shot.png] [--coverage map.code]"
 #endif
                         "\n", argv[0]);
         return EXIT_FAILURE;
@@ -112,9 +123,11 @@ int main(int argc, char **argv)
     clock_gettime(CLOCK_MONOTONIC, &start);
     uint64_t exceptions = 0, random = seed, change = first;
     double emulated = 0;
-    while (soc->steps < limit) {
+    while (soc->steps < limit && soc->frames < frame_limit) {
         /* Held and released buttons, with START often enough to leave menus. */
-        if (soc->steps >= change) {
+        /* By frames, no buttons: a port counts fewer steps in a frame, so the
+           builds would not press at the same moment. */
+        if (frame_limit == UINT64_MAX && soc->steps >= change) {
             random ^= random << 13;
             random ^= random >> 7;
             random ^= random << 17;

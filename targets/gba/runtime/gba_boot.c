@@ -123,6 +123,11 @@ int main(int argc, char **argv)
             ++i;
             continue;
         }
+        if (!strcmp(opt, "--interp")) { /* the recompiled code left aside */
+            gba_interp_only = 1;
+            ++i;
+            continue;
+        }
         if (i + 1 >= argc) { bad = 1; break; }
         const char *v = argv[i + 1];
         if (!strcmp(opt, "--bios")) bios_path = v;
@@ -132,7 +137,7 @@ int main(int argc, char **argv)
         else if (!strcmp(opt, "--picture")) picture = v;
         else if (!strcmp(opt, "--every")) every = strtoul(v, NULL, 10);
         else if (!strcmp(opt, "--trace")) trace_path = v;
-        else if (!strcmp(opt, "--code")) code_path = v;
+        else if (!strcmp(opt, "--code") || !strcmp(opt, "--coverage")) code_path = v;
         else if (!strcmp(opt, "--sound")) sound_path = v;
         else if (!strcmp(opt, "--dump")) dump_path = v;
         else if (!strcmp(opt, "--eeprom-cycles")) eeprom_cycles = v;
@@ -160,13 +165,13 @@ int main(int argc, char **argv)
     }
     if (!ppm_path) ppm_path = getenv("M0_PPM");
     if (bad || !rom_path) {
-        fprintf(stderr, "Usage: %s [ROM] [--play] [--frames N] [--input MASKS] [--save FILE] [--bios FILE]\n"
+        fprintf(stderr, "Usage: %s [ROM] [--play] [--interp] [--frames N] [--input MASKS] [--save FILE] [--bios FILE]\n"
                 "  [--picture PREFIX [--every N]] [--trace FILE] [--sound FILE] [--dump FILE]\n"
                 "  [--eeprom-cycles N] [--mgba-prefetch 1] [--no-pixels 1] [--video sdl|vulkan] [--ppm FILE]"
 #ifdef M0_GBA_AOT
-                " [--code MISSES]\n", argv[0]);
+                " [--coverage MISSES]\n", argv[0]);
 #else
-                " [--code MAP]\n", argv[0]);
+                " [--coverage MAP]\n", argv[0]);
 #endif
         return 1;
     }

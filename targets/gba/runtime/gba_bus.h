@@ -133,6 +133,8 @@ Armv4tExit gba_step(GbaBus *);
 Armv4tExit gba_fetched(GbaBus *, uint32_t pc, unsigned size);
 /* Run to the start of the next vertical blank. */
 void gba_run_frame(GbaBus *);
+/* --interp: a recompiled build runs the interpreter alone. */
+extern int gba_interp_only;
 void gba_frame_end(GbaBus *); /* give one frame to the caller */
 size_t gba_save_size(const GbaBus *);
 
