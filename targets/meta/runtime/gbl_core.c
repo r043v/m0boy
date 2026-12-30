@@ -311,6 +311,8 @@ static void map_rom_bank(void) {
     if (bank == 0) bank = 1;
 #elif GBL_MBC == 5
     bank = (uint32_t)mbc.lo | ((uint32_t)(mbc.mode & 1) << 8); /* MBC5: mode holds bit 8 */
+#elif GBL_MBC == 6
+    bank = mbc.lo & 0x3F; /* HuC1: six bits, taken as written */
 #else
     bank = 1;
 #endif
@@ -355,6 +357,8 @@ static uint32_t eram_bank(void) {
     if (mbc.mode) bank = mbc.hi & 3;
 #elif GBL_MBC == 3 || GBL_MBC == 5
     bank = mbc.hi & 0x0F;
+#elif GBL_MBC == 6
+    bank = mbc.hi & 3;
 #endif
     return bank;
 }
@@ -1292,6 +1296,15 @@ void mbc_write(uint16_t a, uint8_t v) {
      * bit 0, so RAM bank 1 then 0 stayed on 1 and moved the ROM bank. */
     else if (a < 0x4000) { mbc.mode = v & 1; map_rom_bank(); }
     else if (a < 0x6000) { mbc.hi = v & 0x0F; map_eram(); }
+#elif GBL_MBC == 6
+    /* HuC1 (Pan Docs): no RAM enable; $0E puts the infrared register at
+     * $A000 in place of the RAM (mbc.mode), anything else the RAM back */
+    switch (a >> 13) {
+    case 0: mbc.mode = v == 0x0E; mbc.ram_enable = !mbc.mode; map_eram(); break;
+    case 1: mbc.lo = v; map_rom_bank(); break;
+    case 2: mbc.hi = v & 3; map_eram(); break;
+    default: break;
+    }
 #else
     (void)a; (void)v;
 #endif
@@ -2075,6 +2088,9 @@ uint8_t gbl_rd_slow(uint16_t a) {
         if (sel >= 8) return sel <= 0xC ? rtc.latched[sel - 8] : 0xFF;
     }
 #endif
+#if GBL_MBC == 6
+    if (a >= 0xA000 && a < 0xC000 && mbc.mode) return 0xC0; /* no light seen */
+#endif
 #if GBL_MBC == 2
     if (a >= 0xA000 && a < 0xC000 && mbc.ram_enable)
         return eram_load(eram_offset(a)) | 0xF0;
@@ -2669,7 +2685,10 @@ void gbl_power_on(void) {
     memset(gbl_hram, 0, sizeof(gbl_hram));
     memset(gbl_io, 0, sizeof(gbl_io));
     memset(&mbc, 0, sizeof(mbc));
-#if GBL_MBC == 5
+#if GBL_MBC == 6
+    mbc.lo = 1;
+    mbc.ram_enable = 1; /* HuC1 has no RAM enable */
+#elif GBL_MBC == 5
     mbc.lo = 1; /* ROMB0 powers up on bank 1 */
 #elif GBL_MBC == 0 && GBL_ERAM_SIZE > 0
     mbc.ram_enable = 1; /* RAM wired to the bus: nothing enables it */

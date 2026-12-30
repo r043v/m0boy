@@ -12,7 +12,7 @@
 static inline int gbl_cart_shape(const uint8_t *header, unsigned *mbc, uint32_t *eram) {
     static const struct { uint8_t lo, hi, mbc; } map[] = {
         {0x00, 0x00, 0}, {0x08, 0x09, 0}, {0x01, 0x03, 1}, {0x05, 0x06, 2}, {0x0F, 0x13, 3}, {0x19, 0x1E, 5},
-        {0x20, 0x20, 5}, {0x22, 0x22, 5}, {0xFC, 0xFC, 5}, {0xFE, 0xFE, 5}, {0xFF, 0xFF, 1},
+        {0x20, 0x20, 5}, {0x22, 0x22, 5}, {0xFC, 0xFC, 5}, {0xFE, 0xFE, 5}, {0xFF, 0xFF, 6},
     };
     static const uint32_t ram_of[] = {0, 0x800, 0x2000, 0x8000, 0x20000, 0x10000};
     for (unsigned k = 0; k < sizeof map / sizeof map[0]; k++) {
@@ -22,6 +22,7 @@ static inline int gbl_cart_shape(const uint8_t *header, unsigned *mbc, uint32_t 
         if (header[0x147] == 0x00) *eram = 0; /* $08/$09 carry RAM without a mapper */
         if (*mbc == 2) *eram = 0x200; /* fixed 512x4-bit */
         if (*mbc == 1 && *eram > 0x8000) *eram = 0x8000; /* MBC1 banks 32 KiB at most */
+        if (*mbc == 6 && *eram > 0x8000) *eram = 0x8000; /* HuC1: four banks */
         return 1;
     }
     return 0;

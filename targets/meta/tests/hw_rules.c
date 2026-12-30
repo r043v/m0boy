@@ -34,7 +34,30 @@ int gbl_platform_save_write(uint32_t sector, const uint8_t *src) { (void)sector;
 static int failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
 
-#if GBL_MBC == 0
+#if GBL_MBC == 6
+int main(void) {
+    static const uint8_t header[0x150] = {[0x147] = 0xFF, [0x149] = 0x03};
+    unsigned mbc_type;
+    uint32_t eram;
+    CHECK(gbl_cart_shape(header, &mbc_type, &eram) && mbc_type == 6 && eram == 0x8000);
+    gbl_reset();
+    /* no enable register: the RAM answers from reset, $00 does not close it */
+    gbl_wr(0xA123, 0x5A);
+    gbl_wr(0x0000, 0x00);
+    CHECK(gbl_rd(0xA123) == 0x5A);
+    gbl_wr(0x4000, 0x01);
+    gbl_wr(0xA123, 0x21);
+    gbl_wr(0x4000, 0x00);
+    CHECK(gbl_rd(0xA123) == 0x5A);
+    /* infrared mode: no light, and the RAM is left alone */
+    gbl_wr(0x0000, 0x0E);
+    CHECK(gbl_rd(0xA123) == 0xC0);
+    gbl_wr(0xA123, 0x01);
+    gbl_wr(0x0000, 0x0A);
+    CHECK(gbl_rd(0xA123) == 0x5A);
+    return failures != 0;
+}
+#elif GBL_MBC == 0
 int main(void) {
     static const uint8_t header[0x150] = {[0x147] = 0x09, [0x149] = 0x02};
     unsigned mbc_type;

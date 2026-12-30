@@ -36,7 +36,7 @@ constexpr CartridgeType cartridge_types[] = {
     {0xfc, -1, false, false, false, "POCKET CAMERA"},
     {0xfd, -1, false, false, false, "BANDAI TAMA5"},
     {0xfe, -1, false, false, false, "HuC3"},
-    {0xff, -1, true, true, false, "HuC1+RAM+BATTERY"},
+    {0xff, 6, true, true, false, "HuC1+RAM+BATTERY"},
 };
 constexpr CartridgeType unknown_type = {0, -1, false, false, false, "UNKNOWN"};
 
