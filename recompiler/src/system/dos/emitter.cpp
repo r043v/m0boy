@@ -52,8 +52,8 @@ bool string_supported(const x86::Insn& x) {
     return (op >= 0xa4 && op <= 0xa7) || (op >= 0xaa && op <= 0xaf);
 }
 
-bool supported(const x86::Insn& x) {
-    if (!x.flat || x.lock_prefixes) return false;
+bool supported(const x86::Insn& x, bool real16) {
+    if (x.flat == real16 || x.lock_prefixes) return false;
     if (x.string_op) return string_supported(x);
     if (x.rep) return false;
     if (x.ext) {
@@ -124,6 +124,16 @@ private:
     std::map<std::pair<int, int>, std::vector<int>> wait_heads_;
     mutable unsigned temp_ = 0;
     std::string tmp() const { return "t" + std::to_string(temp_++); }
+    /* the guest IP at a linear code address */
+    std::string ipx(uint32_t linear) const {
+        return opt_.real16 ? "((" + hex32(linear) + " - csb_) & 0xffffu)" : hex32(linear);
+    }
+    /* the stack offset, and ESP moved by delta: SP alone wraps in real mode */
+    std::string sp_off() const { return opt_.real16 ? "(esp_ & 0xffffu)" : "esp_"; }
+    std::string sp_add(const std::string& delta) const {
+        if (!opt_.real16) return "esp_ + " + delta;
+        return "(esp_ & 0xffff0000u) | ((esp_ + " + delta + ") & 0xffffu)";
+    }
 
     bool inside_decoded(uint32_t at) const;
     Ins make_ins(uint32_t at, const x86::Insn& x) const;
@@ -234,19 +244,20 @@ private:
     void emit_push(const std::string& value, unsigned width, std::ostringstream& pre,
                    std::ostringstream& body) const {
         const std::string sp = tmp(), lin = tmp();
-        pre << "    uint32_t " << sp << " = esp_ - " << width << "u;\n";
-        pre << "    if (!dos_gen_mem_ok(cpu, 2u, " << sp << ", " << width << "u)) goto out;\n";
-        pre << "    uint32_t " << lin << " = cpu->seg[2].base + " << sp << ";\n";
+        const std::string off = opt_.real16 ? "(" + sp + " & 0xffffu)" : sp;
+        pre << "    uint32_t " << sp << " = " << sp_add("(0u - " + std::to_string(width) + "u)") << ";\n";
+        pre << "    if (!dos_gen_mem_ok(cpu, 2u, " << off << ", " << width << "u)) goto out;\n";
+        pre << "    uint32_t " << lin << " = cpu->seg[2].base + " << off << ";\n";
         body << "    dos_gen_wr(bus, " << lin << ", " << width << "u, " << value << ");\n";
         body << "    esp_ = " << sp << ";\n";
     }
     void emit_pop(unsigned reg, unsigned width, std::ostringstream& pre,
                   std::ostringstream& body) const {
         const std::string lin = tmp(), val = tmp(), sp = tmp();
-        pre << "    if (!dos_gen_mem_ok(cpu, 2u, esp_, " << width << "u)) goto out;\n";
-        pre << "    uint32_t " << lin << " = cpu->seg[2].base + esp_;\n";
+        pre << "    if (!dos_gen_mem_ok(cpu, 2u, " << sp_off() << ", " << width << "u)) goto out;\n";
+        pre << "    uint32_t " << lin << " = cpu->seg[2].base + " << sp_off() << ";\n";
         body << "    { uint32_t " << val << " = dos_gen_rd(bus, " << lin << ", " << width << "u);\n";
-        body << "      uint32_t " << sp << " = esp_ + " << width << "u;\n";
+        body << "      uint32_t " << sp << " = " << sp_add(std::to_string(width) + "u") << ";\n";
         if (reg == 4) {
             if (width == 4) body << "      esp_ = " << val << ";\n";
             else body << "      esp_ = (" << sp << " & 0xffff0000u) | (" << val << " & 0xffffu);\n";
@@ -352,7 +363,7 @@ Ins Emitter::make_ins(uint32_t at, const x86::Insn& x) const {
     in.addr = at;
     in.next = at + x.len;
     in.x = x;
-    in.translatable = supported(x);
+    in.translatable = supported(x, opt_.real16);
     const uint8_t op = x.ext ? x.ext_op : x.op;
     auto rel_target = [&]() -> uint32_t {
         return (uint32_t)((int64_t)in.next + (int64_t)x.rel);
@@ -405,7 +416,7 @@ void Emitter::select(EmitStats& stats) {
     for (uint32_t s : opt_.starts) {
         if (s >= opt_.memory.size() || all_.count(s) || inside_decoded(s)) continue;
         x86::Insn x;
-        if (!x86::decode(opt_.memory.data(), opt_.memory.size(), s, x, true) || !x.valid)
+        if (!x86::decode(opt_.memory.data(), opt_.memory.size(), s, x, !opt_.real16) || !x.valid)
             continue;
         all_[s] = make_ins(s, x);
         seed_offsets_.insert(s);
@@ -553,6 +564,11 @@ std::string Emitter::run(EmitStats& stats) {
         for (uint32_t off : keys) end = std::max<uint32_t>(end, off + ins_.at(off).x.len);
         o << "    const uint8_t *const ram_ = bus->direct && bus->direct_size >= " << hex32(end)
           << " ? bus->direct : 0;\n";
+        if (opt_.real16) {
+            o << "    const uint32_t csb_ = cpu->seg[1].base;\n";
+            o << "    if (csb_ > " << hex32(keys.front()) << " || " << hex32(end)
+              << " - csb_ > 0x10000u) return 0;\n";
+        }
         for (size_t id = 0; id < waits_.size(); ++id) {
             if (waits_[id].region != int(r)) continue;
             o << "    struct { uint32_t r[8]; uint32_t fl; uint32_t ticks; uint64_t n; int valid; } wl"
@@ -615,7 +631,7 @@ std::string Emitter::run(EmitStats& stats) {
         for (size_t i = 0; i < keys.size(); ++i) {
             const Ins& in = ins_.at(keys[i]);
             o << "L_" << in.index << ":\n";
-            o << "    ip_ = " << hex32(in.addr) << ";\n";
+            o << "    ip_ = " << ipx(in.addr) << ";\n";
             o << "    if (n_ >= limit_) goto out;\n";
             if (starts_run(i)) o << "    if (" << changed(i) << ") goto out;\n";
             auto wh = wait_heads_.find({int(r), in.index});
@@ -670,9 +686,15 @@ std::string Emitter::run(EmitStats& stats) {
     o << "};\n";
     o << "static int dos_gen_dispatch(DosX86 *cpu, const DosX86Bus *bus, uint64_t limit, "
          "uint64_t *executed) {\n";
-    o << "    if (!(cpu->cr0 & 1u) || !cpu->seg[X86_CS].default32 || !cpu->seg[X86_SS].default32 ||\n";
-    o << "        cpu->seg[X86_CS].base != 0) return 0;\n";
-    o << "    const uint32_t pc = cpu->eip;\n";
+    if (opt_.real16) {
+        o << "    if ((cpu->cr0 & 1u) || cpu->seg[X86_CS].default32 || cpu->seg[X86_SS].default32 ||\n";
+        o << "        cpu->eip > 0xffffu) return 0;\n";
+        o << "    const uint32_t pc = cpu->seg[X86_CS].base + cpu->eip;\n";
+    } else {
+        o << "    if (!(cpu->cr0 & 1u) || !cpu->seg[X86_CS].default32 || !cpu->seg[X86_SS].default32 ||\n";
+        o << "        cpu->seg[X86_CS].base != 0) return 0;\n";
+        o << "    const uint32_t pc = cpu->eip;\n";
+    }
     o << "    int lo = 0, hi = (int)(sizeof dos_gen_entries / sizeof dos_gen_entries[0]) - 1;\n";
     o << "    while (lo <= hi) {\n";
     o << "        const int mid = (lo + hi) / 2;\n";
@@ -702,29 +724,29 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
     const uint8_t op = x.ext ? x.ext_op : x.op;
     const unsigned ow = x.operand32 ? 4u : 2u;
     auto finish_seq = [&]() {
-        body << "    ip_ = " << hex32(in.next) << ";\n";
+        body << "    ip_ = " << ipx(in.next) << ";\n";
         body << "    ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         if (!seq_inside) body << "    goto out;\n";
     };
     /* a new SS may leave the flat 32-bit model the dispatcher checks */
     auto finish_segment = [&](std::ostringstream& out, unsigned seg) {
         finish_seq();
-        if (seg == 2 && seq_inside) out << "    if (!cpu->seg[2].default32) goto out;\n";
+        if (seg == 2 && seq_inside && !opt_.real16) out << "    if (!cpu->seg[2].default32) goto out;\n";
     };
     auto emit_branch = [&](const std::string& cond, bool mask16) {
         uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
-        if (mask16) target &= 0xffffu;
+        if (mask16 && !opt_.real16) target &= 0xffffu;
         const std::string c = tmp();
         body << "    { int " << c << " = " << cond << ";\n";
         body << "      if (" << c << ") {\n";
         const int ti = target_in_region(target, region);
-        body << "        ip_ = " << hex32(target) << ";\n";
+        body << "        ip_ = " << ipx(target) << ";\n";
         body << "        ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         if (in.wait_branch >= 0) emit_wait_skip(body, in.wait_branch);
         if (ti >= 0) body << "        goto L_" << ti << ";\n";
         else body << "        goto out;\n";
         body << "      } else {\n";
-        body << "        ip_ = " << hex32(in.next) << ";\n";
+        body << "        ip_ = " << ipx(in.next) << ";\n";
         body << "        ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         if (!seq_inside) body << "        goto out;\n";
         body << "      }\n    }\n";
@@ -801,7 +823,7 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
                 more += std::string(" && (((fl_ & 64u) != 0) == ") + (x.rep == 0xf3 ? "1" : "0") + ")";
                 body << "        " << lazy_need(64u) << "\n";
             }
-            body << "        if (" << more << ") { ip_ = " << hex32(in.addr)
+            body << "        if (" << more << ") { ip_ = " << ipx(in.addr)
                  << "; repeated_ = 1; ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_); goto out; }\n";
         }
         body << "    }\n";
@@ -981,10 +1003,10 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         finish_seq();
     } else if (op == 0x07 || op == 0x17 || op == 0x1f) {
         const std::string lin = tmp();
-        pre << "    if (!dos_gen_mem_ok(cpu, 2u, esp_, " << ow << "u)) goto out;\n";
-        pre << "    uint32_t " << lin << " = cpu->seg[2].base + esp_;\n";
+        pre << "    if (!dos_gen_mem_ok(cpu, 2u, " << sp_off() << ", " << ow << "u)) goto out;\n";
+        pre << "    uint32_t " << lin << " = cpu->seg[2].base + " << sp_off() << ";\n";
         emit_load_segment(body, op >> 3, "dos_gen_rd(bus, " + lin + ", " + std::to_string(ow) + "u)");
-        body << "    esp_ += " << ow << "u;\n";
+        body << "    esp_ = " << sp_add(std::to_string(ow) + "u") << ";\n";
         finish_segment(body, op >> 3);
     } else if (op == 0x8c) {
         const unsigned width = x.mod_is_reg ? ow : 2u;
@@ -997,17 +1019,18 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         finish_segment(body, x.reg & 7);
     } else if (op == 0xcd) {
         /* the services see and may change the whole CPU: the registers go there and come back */
-        body << "    " << spill() << " cpu->eip = " << hex32(in.next) << ";\n";
+        body << "    " << spill() << " cpu->eip = " << ipx(in.next) << ";\n";
         body << "    if (!dos_gen_int(cpu, bus, " << unsigned(x.imm[0]) << "u)) { --n_; goto out; }\n";
         body << "    " << reload() << "\n";
-        body << "    if (cpu->halted || ip_ != " << hex32(in.next) << ") goto out;\n";
+        body << "    if (cpu->halted || ip_ != " << ipx(in.next) << ") goto out;\n";
+        if (opt_.real16) body << "    if (cpu->seg[1].base != csb_) goto out;\n";
         if (!seq_inside) body << "    goto out;\n";
     } else if ((op >= 0xe4 && op <= 0xe7) || (op >= 0xec && op <= 0xef)) {
         const unsigned width = (op & 1) ? ow : 1u;
         const bool output = (op & 2) != 0;
         const std::string port = op < 0xec ? std::to_string(unsigned(x.imm[0])) + "u" : "(edx_ & 0xffffu)";
         const std::string v = tmp();
-        body << "    " << spill() << " cpu->eip = " << hex32(in.next) << ";\n";
+        body << "    " << spill() << " cpu->eip = " << ipx(in.next) << ";\n";
         body << "    { uint32_t " << v << " = " << reg_expr(0, width) << ";\n";
         body << "      if (!bus->port || !bus->port(bus, cpu, (uint16_t)" << port << ", " << width << "u, "
              << (output ? "true" : "false") << ", &" << v << ")) { --n_; goto out; }\n";
@@ -1048,11 +1071,11 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         finish_seq();
     } else if (op == 0xc2 || op == 0xc3) {
         const std::string lin = tmp(), v = tmp();
-        pre << "    if (!dos_gen_mem_ok(cpu, 2u, esp_, " << ow << "u)) goto out;\n";
-        pre << "    uint32_t " << lin << " = cpu->seg[2].base + esp_;\n";
+        pre << "    if (!dos_gen_mem_ok(cpu, 2u, " << sp_off() << ", " << ow << "u)) goto out;\n";
+        pre << "    uint32_t " << lin << " = cpu->seg[2].base + " << sp_off() << ";\n";
         const uint32_t adjust = op == 0xc2 ? (x.imm_val & 0xffffu) : 0u;
         body << "    { uint32_t " << v << " = dos_gen_rd(bus, " << lin << ", " << ow << "u);\n";
-        body << "      esp_ = esp_ + " << ow << "u + " << hex32(adjust) << ";\n";
+        body << "      esp_ = " << sp_add(std::to_string(ow) + "u + " + hex32(adjust)) << ";\n";
         body << "      ip_ = " << (ow == 4 ? v : "(" + v + " & 0xffffu)") << ";\n";
         body << "      ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         body << "      goto out;\n    }\n";
@@ -1066,18 +1089,18 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         finish_seq();
     } else if (op == 0xe8) {
         const std::string retv = tmp();
-        pre << "    uint32_t " << retv << " = " << hex32(in.next) << ";\n";
+        pre << "    uint32_t " << retv << " = " << ipx(in.next) << ";\n";
         emit_push(retv, ow, pre, body);
         uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
-        if (ow == 2) target &= 0xffffu;
-        body << "    ip_ = " << hex32(target) << ";\n";
+        if (ow == 2 && !opt_.real16) target &= 0xffffu;
+        body << "    ip_ = " << ipx(target) << ";\n";
         body << "    ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         body << "    goto out;\n";
     } else if (op == 0xe9 || op == 0xeb) {
         uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
-        if (op == 0xe9 && ow == 2) target &= 0xffffu;
+        if (op == 0xe9 && ow == 2 && !opt_.real16) target &= 0xffffu;
         const int ti = target_in_region(target, region);
-        body << "    ip_ = " << hex32(target) << ";\n";
+        body << "    ip_ = " << ipx(target) << ";\n";
         body << "    ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         if (in.wait_branch >= 0) emit_wait_skip(body, in.wait_branch);
         if (ti >= 0) body << "    goto L_" << ti << ";\n";
@@ -1170,7 +1193,7 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
             body << "    { uint32_t " << val << " = (uint32_t)(" << rm_read(in, rm, width) << ");\n";
             if (group == 2) {
                 const std::string retv = tmp();
-                pre << "    uint32_t " << retv << " = " << hex32(in.next) << ";\n";
+                pre << "    uint32_t " << retv << " = " << ipx(in.next) << ";\n";
                 emit_push(retv, ow, pre, body);
             }
             if (width == 2) body << "      " << val << " &= 0xffffu;\n";

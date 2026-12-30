@@ -3,6 +3,7 @@
 
 #include "dos_x86.h"
 #include "dos_le.h"
+#include "dos_mz.h"
 #include "dos_stk.h"
 
 enum { DOS_MEMORY_BLOCKS = 128, DOS_FILES = 16 };
@@ -33,9 +34,12 @@ typedef struct {
     int16_t mouse_visibility;
     uint8_t keyboard_data, keyboard_control;
     bool keyboard_full, keyboard_irq;
+    bool real_mode;          /* MZ/COM: IVT and paragraph services */
 } DosServices;
 
 bool dos_services_start(DosServices *services, DosX86 *cpu, uint8_t *ram, uint32_t ram_size, const DosLeEntry *entry, const char *path);
+/* after dos_mz_load: PSP, environment and the real-mode CPU */
+void dos_services_start_real(DosServices *services, DosX86 *cpu, uint8_t *ram, const DosMzEntry *entry, const char *path);
 
 enum {
     DOS_FRAME_STEPS = 262144,

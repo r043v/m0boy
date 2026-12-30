@@ -5,6 +5,7 @@
  * x86 decoder.  The generated project embeds the LE program, runs the
  * regions first and falls back to dos_x86_execute for everything else
  * (--interp forces the interpreter oracle). */
+#include "../../../../targets/dos/runtime/dos_mz.h"
 #include "m0boy/dos_generator.h"
 #include "m0boy/deepeel_cov.h"
 #include "m0boy/dos_emitter.h"
@@ -184,18 +185,38 @@ bool load_le(const std::string& file, LoadedLe& out, std::string& error) {
     return true;
 }
 
+/* MZ/COM real mode: the flat view is the first MiB as the host loads it. */
+bool load_real(const std::string& file, bool com, LoadedLe& out, std::string& error) {
+    out.mem.assign(0x100000, 0);
+    DosMzEntry e;
+    if (!dos_mz_load(reinterpret_cast<const uint8_t *>(file.data()), file.size(), com, out.mem.data(), &e)) {
+        error = "DOS program is not a loadable MZ or COM file";
+        return false;
+    }
+    out.mem.resize(DOS_MZ_BASE + e.load_size);
+    out.file_to_guest.assign(file.size(), -1);
+    for (uint32_t i = 0; i < e.load_size; ++i)
+        out.file_to_guest[e.file_base + i] = (int32_t)(DOS_MZ_BASE + i);
+    out.code_start = DOS_MZ_BASE;
+    out.code_end = DOS_MZ_BASE + e.load_size;
+    out.entry = ((uint32_t)e.cs << 4) + e.ip;
+    return true;
+}
+
 } // namespace
 
 bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& stats, std::string& error) {
     try {
         std::string note;
-        if (!inspect(program, note)) { error = note; return false; }
+        const auto info = inspect(program, note);
+        if (!info) { error = note; return false; }
+        const bool le = info->mapper == "LE", com = info->mapper == "COM";
         std::ifstream in(program, std::ios::binary);
         if (!in) { error = "Cannot read " + program.string(); return false; }
         const std::string data((std::istreambuf_iterator<char>(in)), {});
         const size_t size = data.size();
         LoadedLe loaded;
-        if (!load_le(data, loaded, error)) return false;
+        if (le ? !load_le(data, loaded, error) : !load_real(data, com, loaded, error)) return false;
         const auto tpl = o.meta_templates.parent_path() / "dos";
         if (!fs::is_regular_file(tpl / "runtime" / "dos_x86.c")) {
             error = "The DOS templates are missing at " + tpl.string();
@@ -215,6 +236,7 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
         const fs::path src = o.output / "src";
         copy_template(tpl / "runtime" / "dos_x86.h", src / "dos_x86.h");
         copy_template(tpl / "runtime" / "dos_le.h", src / "dos_le.h");
+        copy_template(tpl / "runtime" / "dos_mz.h", src / "dos_mz.h");
         copy_template(tpl / "runtime" / "dos_services.h", src / "dos_services.h");
         copy_template(tpl / "runtime" / "dos_stk.h", src / "dos_stk.h");
         copy_template(tpl / "runtime" / "dos_assets.h", src / "dos_assets.h");
@@ -267,6 +289,7 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
         if (!o.interpret) {
             EmitOptions emit;
             emit.memory = loaded.mem;
+            emit.real16 = !le;
             emit.starts.assign(starts.begin(), starts.end());
             EmitStats es;
             const std::string code = emit_code(emit, es);
@@ -280,6 +303,7 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
                 stats.entries = es.entries;
             }
         }
+        if (com) config += "#define DOS_PROGRAM_COM 1\n";
         write(src / "dos_config.h", config);
         copy_template(tpl / "host" / "dos_gen_host.c", o.output / "host" / "dos_gen_host.c");
         /* the window every m0boy program opens */
@@ -309,7 +333,7 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
         write(o.output / "dos-project.txt", "desktop\n");
         write(o.output / "README.md",
               "# DOS project: " + o.name + "\n\n"
-              "The flat LE program on the shared x86 runtime (" +
+              "The " + info->mapper + " program on the shared x86 runtime (" +
               (native_source.empty() ? std::string("interpreter, --interp")
                                      : std::string("translated regions + interpreter fallback")) +
               ").\n\nHost: cmake -G Ninja -S host -B host/build && ninja -C host/build\n"

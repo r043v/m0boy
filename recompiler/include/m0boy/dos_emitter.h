@@ -15,6 +15,7 @@ namespace m0boy::dos {
 struct EmitOptions {
     std::vector<uint8_t> memory;     /* loaded flat image indexed by linear address */
     std::vector<uint32_t> starts;    /* instruction heads named by deepeel coverage */
+    bool real16 = false;             /* real-mode MZ/COM instead of flat LE */
 };
 
 struct EmitStats {

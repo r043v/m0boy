@@ -299,6 +299,9 @@ if(BUILD_TESTS) # ctest entries below
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_dos_e2e.py"
                 "$<TARGET_FILE:m0recomp>" "$<TARGET_FILE:dos_host>")
     set_tests_properties(dos_end_to_end PROPERTIES TIMEOUT 300)
+    add_test(NAME dos_real
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_dos_real.py" "$<TARGET_FILE:m0recomp>")
+    set_tests_properties(dos_real PROPERTIES TIMEOUT 600)
     add_executable(test_x86_decoder tests/test_x86_decoder.cpp)
     target_link_libraries(test_x86_decoder PRIVATE m0boy_cpu_x86)
     add_test(NAME x86_decoder COMMAND test_x86_decoder)

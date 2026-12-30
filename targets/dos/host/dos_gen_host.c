@@ -7,6 +7,7 @@
  * --capture F records the machine (DRP1 stream, `desync ingest`) every
  * --capture-every instructions, in deepeel's DOS `cpu` and `ram` layout.
  * --video opens the common PC window (dos_window.c). */
+#include "dos_config.h"
 #include "dos_hash.h"
 #include "dos_le.h"
 #include "dos_services.h"
@@ -140,21 +141,32 @@ int main(int argc, char **argv) {
     uint32_t *source = malloc((size_t)RAM_SIZE * sizeof *source);
     if (!ram || !source) return 2;
     memset(source, 0xff, (size_t)RAM_SIZE * sizeof *source);
-    DosLeEntry entry;
-    const DosLeResult loaded = dos_le_load(dos_program, dos_program_size, ram, source, RAM_SIZE, &entry);
-    if (loaded != DOS_LE_OK) {
-        fprintf(stderr, "dos_gen_host: LE load failed (%d)\n", loaded);
-        free(ram);
-        free(source);
-        return 1;
-    }
     DosX86 cpu;
     DosServices services;
-    if (!dos_services_start(&services, &cpu, ram, RAM_SIZE, &entry, dos_program_name)) {
-        fprintf(stderr, "dos_gen_host: no room for the DOS startup environment\n");
-        free(ram);
-        free(source);
-        return 1;
+    DosLeEntry entry;
+    const DosLeResult loaded = dos_le_load(dos_program, dos_program_size, ram, source, RAM_SIZE, &entry);
+    if (loaded == DOS_LE_OK) {
+        if (!dos_services_start(&services, &cpu, ram, RAM_SIZE, &entry, dos_program_name)) {
+            fprintf(stderr, "dos_gen_host: no room for the DOS startup environment\n");
+            free(ram);
+            free(source);
+            return 1;
+        }
+    } else {
+        DosMzEntry mz;
+#ifdef DOS_PROGRAM_COM
+        const int com = 1;
+#else
+        const int com = 0;
+#endif
+        if (!dos_mz_load(dos_program, dos_program_size, com, ram, &mz)) {
+            fprintf(stderr, "dos_gen_host: not a loadable LE, MZ or COM program\n");
+            free(ram);
+            free(source);
+            return 1;
+        }
+        for (uint32_t i = 0; i < mz.load_size; ++i) source[DOS_MZ_BASE + i] = mz.file_base + i;
+        dos_services_start_real(&services, &cpu, ram, &mz, dos_program_name);
     }
     DosGenHost host = { .ram = ram, .source = source,
                         .audio_hash = UINT64_C(14695981039346656037) };

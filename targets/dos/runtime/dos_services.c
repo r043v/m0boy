@@ -491,14 +491,102 @@ static bool mouse_bios(DosServices *services, DosX86 *cpu) {
     }
 }
 
+/* The DOS calls that differ without an extender.  Memory is a single
+ * upward allocator: freed blocks are not reused. */
+static bool real_dos(const DosX86Bus *bus, DosX86 *cpu, bool *handled) {
+    DosServices *services = bus->device;
+    const unsigned function = (cpu->reg[X86_EAX] >> 8) & 255, number = cpu->reg[X86_EAX] & 255;
+    const uint32_t vector = number * 4u;
+    *handled = true;
+    switch (function) {
+    case 0x00: case 0x4c:
+        cpu->halted = true;
+        return true;
+    case 0x19:
+        set_word(cpu, X86_EAX, (uint16_t)((cpu->reg[X86_EAX] & 0xff00u) | 2));
+        return true;
+    case 0x25: {
+        const uint16_t offset = (uint16_t)cpu->reg[X86_EDX], segment = cpu->seg[X86_DS].selector;
+        bus->write(bus->context, vector, (uint8_t)offset);
+        bus->write(bus->context, vector + 1, (uint8_t)(offset >> 8));
+        bus->write(bus->context, vector + 2, (uint8_t)segment);
+        bus->write(bus->context, vector + 3, (uint8_t)(segment >> 8));
+        services->interrupt_selector[number] = segment;
+        services->interrupt_offset[number] = offset;
+        return true;
+    }
+    case 0x35: {
+        const uint16_t offset = (uint16_t)(bus->read(bus->context, vector) | (bus->read(bus->context, vector + 1) << 8));
+        const uint16_t segment = (uint16_t)(bus->read(bus->context, vector + 2) | (bus->read(bus->context, vector + 3) << 8));
+        if (dos_x86_load_segment(cpu, bus, X86_ES, segment) != DOS_X86_OK) return false;
+        set_word(cpu, X86_EBX, offset);
+        return true;
+    }
+    case 0x48: {
+        const uint32_t start = (services->conventional_start + 15) >> 4, want = cpu->reg[X86_EBX] & 0xffff;
+        if (start + want > DOS_MZ_END) {
+            set_word(cpu, X86_EBX, (uint16_t)(start < DOS_MZ_END ? DOS_MZ_END - start : 0));
+            return dos_result(cpu, 8);
+        }
+        services->conventional_start = (start + want) << 4;
+        set_word(cpu, X86_EAX, (uint16_t)start);
+        return dos_result(cpu, 0);
+    }
+    case 0x49:
+        return dos_result(cpu, 0);
+    case 0x4a: {
+        const uint32_t start = cpu->seg[X86_ES].selector, want = cpu->reg[X86_EBX] & 0xffff;
+        if (start + want > DOS_MZ_END) {
+            set_word(cpu, X86_EBX, (uint16_t)(start < DOS_MZ_END ? DOS_MZ_END - start : 0));
+            return dos_result(cpu, 8);
+        }
+        if (start == DOS_MZ_PSP) services->conventional_start = (start + want) << 4;
+        return dos_result(cpu, 0);
+    }
+    default:
+        *handled = false;
+        return false;
+    }
+}
+
+void dos_services_start_real(DosServices *services, DosX86 *cpu, uint8_t *ram, const DosMzEntry *entry, const char *path) {
+    const char *name = path;
+    for (const char *p = path; *p; ++p)
+        if (*p == '/' || *p == '\\') name = p + 1;
+    size_t name_length = strlen(name);
+    if (name_length > 64) name_length = 64;
+    memset(services, 0, sizeof *services);
+    services->real_mode = true;
+    services->video_mode = 3;
+    services->conventional_start = (uint32_t)entry->end << 4;
+    dos_x86_init(cpu, entry->cs, entry->ip, entry->ss, entry->sp, DOS_MZ_PSP);
+    uint8_t *psp = ram + (DOS_MZ_PSP << 4), *env = ram + ((DOS_MZ_PSP - 0x20) << 4);
+    psp[0] = 0xcd;
+    psp[1] = 0x20;
+    psp[2] = (uint8_t)entry->end;
+    psp[3] = (uint8_t)(entry->end >> 8);
+    psp[0x2c] = (uint8_t)(DOS_MZ_PSP - 0x20);
+    psp[0x2d] = (uint8_t)((DOS_MZ_PSP - 0x20) >> 8);
+    psp[0x81] = 0x0d;
+    env[2] = 1;
+    memcpy(env + 4, "C:\\", 3);
+    memcpy(env + 7, name, name_length);
+}
+
 bool dos_services_interrupt(const DosX86Bus *bus, DosX86 *cpu, uint8_t vector) {
     DosServices *services = bus->device;
     if (!services) return false;
     if (vector == 0x60 && services->stk_present) return dos_stk_call(&services->stk, bus, cpu);
     if (vector == 0x10) return video_bios(bus, cpu);
     if (vector == 0x33) return mouse_bios(services, cpu);
-    if (vector == 0x31) return dos_dpmi(bus, cpu);
+    if (vector == 0x31) return !services->real_mode && dos_dpmi(bus, cpu);
+    if (services->real_mode && vector == 0x20) { cpu->halted = true; return true; }
     if (vector != 0x21) return false;
+    if (services->real_mode) {
+        bool handled;
+        const bool done = real_dos(bus, cpu, &handled);
+        if (handled) return done;
+    }
     switch ((cpu->reg[X86_EAX] >> 8) & 255) {
     case 0x25: {
         unsigned number = cpu->reg[X86_EAX] & 255;
