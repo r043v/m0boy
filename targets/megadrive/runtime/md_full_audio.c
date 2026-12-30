@@ -31,7 +31,7 @@
  * YM2612 run at master/7, the Z80 and the PSG at master/15. The YM2612 makes
  * one sample every 144 of its clocks, the PSG ticks every 16 of its own. */
 enum {
-    MASTER_NTSC = 53693175, MASTER_PAL = 53203425 /* 53.203424 MHz; a multiple of 75, see between() */, AUDIO_RATE = 44100, VINT_MASTER = 0, VINT_LENGTH = 228 * 15,
+    MASTER_NTSC = 53693175, MASTER_PAL = 53203425 /* 53.203424 MHz; a multiple of 75, see between() */, AUDIO_RATE = 44100, VINT_LENGTH = 228 * 15,
     FM_MASTER = 144 * 7, PSG_MASTER = 16 * 15, PSG_AMP = 1800,
 };
 
@@ -307,6 +307,7 @@ static void z80_run(MdFull *m, uint64_t until) {
      * the frame phase advances by each step's own clocks (a step is far
      * below one frame, so one conditional subtract keeps the modulo). */
     uint32_t at = (uint32_t)(z80_time(m) % fm);
+    const uint32_t vint_master = m->gpgx_bus ? (md_active_lines(m) + 1u) * 3420u + 788u : 0u;
     static int irq_off = -1;   /* DP_MD_GENS_Z80IRQ: Gens raises /INT 168 Z80 cycles before the end of its V-int line (60 cycles in), not at its start */
     if (irq_off < 0) irq_off = getenv("DP_MD_GENS_Z80IRQ") ? 60 * 15 : 0;
     static int ldadj = -1, ldpend = 0; if (ldadj < 0) ldadj = getenv("DP_MD_LDIRADJ") ? atoi(getenv("DP_MD_LDIRADJ")) : 0;   /* diagnostic */
@@ -317,10 +318,10 @@ static void z80_run(MdFull *m, uint64_t until) {
 #if !defined(MD_PERF)
     if (!traced && !md_trace_z80_observed(m))
         while (z->cycles < target && !z->fault) {
-            z->irq = at >= VINT_MASTER + irq_off && at < VINT_MASTER + VINT_LENGTH;
+            z->irq = at >= vint_master + irq_off && at < vint_master + VINT_LENGTH;
             if (m->z80_native && !(z->nmi | z->halted | z->ei_delay) && !(z->irq && z->iff1)) {
                 /* translated code, up to the run's end or the next /INT edge */
-                const uint32_t edge = z->irq ? VINT_MASTER + VINT_LENGTH : VINT_MASTER + irq_off;
+                const uint32_t edge = z->irq ? vint_master + VINT_LENGTH : vint_master + irq_off;
                 uint64_t stop = z->cycles + ((at < edge ? edge - at : fm - at + edge) + 14u) / 15u;
                 if (stop > target) stop = target;
                 const uint64_t before = z->cycles;
@@ -342,8 +343,8 @@ static void z80_run(MdFull *m, uint64_t until) {
             if (z->pc > from || z->cycles >= target) continue;
             /* a waiting loop: nothing can change before the 68000 gets the
              * bus again (past `target`) or /INT rises */
-            const uint32_t rise = VINT_MASTER + irq_off;
-            if (at >= rise && at < VINT_MASTER + VINT_LENGTH) continue;
+            const uint32_t rise = vint_master + irq_off;
+            if (at >= rise && at < vint_master + VINT_LENGTH) continue;
             uint64_t room = (at < rise ? rise - at : fm - at + rise) / 15u;
             if (room > target - z->cycles) room = target - z->cycles;
             z->irq = 0;
@@ -354,7 +355,7 @@ static void z80_run(MdFull *m, uint64_t until) {
     while (z->cycles < target && !z->fault) {
         int taken = 0;
         if (gens_latch()) { int_latch(m, z->cycles); z->irq = m->z80_int_latch; taken = z->irq && z->iff1 && !z->ei_delay && !z->nmi; }
-        else z->irq = at >= VINT_MASTER + irq_off && at < VINT_MASTER + VINT_LENGTH;
+        else z->irq = at >= vint_master + irq_off && at < vint_master + VINT_LENGTH;
         GensStep gs; const int gens = gens_pre(z, &gs);
         { static int zt = -1; if (zt < 0) zt = getenv("DP_MD_ZTRACE") ? atoi(getenv("DP_MD_ZTRACE")) : 0;   /* diagnostic: Z80 instruction trace of one frame */
           if (zt && m->frames == (unsigned)zt) fprintf(stderr, "ZT %llu %04x hl=%04x de=%04x bc=%04x\n", (unsigned long long)(z->cycles - (uint64_t)m->frames * 59736u), (unsigned)z->pc, (unsigned)z->hl, (unsigned)z->de, (unsigned)z->bc); }
@@ -401,7 +402,7 @@ static void sound_store(MdFull *m, uint16_t addr, uint8_t value, uint64_t at) {
 
 static uint8_t sound_load(MdFull *m, uint16_t addr, uint64_t at) {
     if (addr < 0x4000u) return m->zram[addr & 0x1fffu];
-    if (addr < 0x6000u) { audio_run(m, at); return (uint8_t)(m->ym.status | (!m->gens_dma && at < m->ym.busy_until ? 0x80u : 0u)); }
+    if (addr < 0x6000u) { audio_run(m, at); return (uint8_t)(m->ym.status | (!m->gens_dma && !m->gpgx_bus && at < m->ym.busy_until ? 0x80u : 0u)); }
     return 0xff;
 }
 

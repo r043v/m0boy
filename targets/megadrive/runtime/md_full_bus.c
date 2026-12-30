@@ -52,6 +52,7 @@ void md_full_reset(MdFull *m) {
     if (po && !strcmp(po, "gpgx")) { m->frame_cycles = (197u * 3420u + 1004u) / 7u; m->no_vint0 = 1; }
     if (po && !strcmp(po, "gens")) { m->frame_cycles = 38u * 488u; m->no_vint0 = 1; }   /* Gens: frame 1 starts at active line 0, its first V-int is at line 224 */
     m->vint_drop = getenv("DP_MD_VINT_DROP") != NULL;
+    m->gpgx_bus = getenv("DP_MD_GPGX_BUS") != NULL;
     m->gens_dma = getenv("DP_MD_GENS_DMA") != NULL;
 }
 
@@ -100,7 +101,7 @@ static uint8_t pad_read(MdFull *m) {
 
 /* The VDP line under the beam: the frame starts at the V-int, on the first line after the active display. */
 static unsigned vdp_line(const MdFull *m) {
-    return (m->frame_cycles * 7u / (m->line_master ? m->line_master : 3420u) + md_active_lines(m)) % md_frame_lines(m);
+    return (m->frame_cycles * 7u / (m->line_master ? m->line_master : 3420u) + (m->gpgx_bus ? md_frame_lines(m) - 1 : md_active_lines(m))) % md_frame_lines(m);
 }
 
 static uint16_t vdp_status(const MdFull *m) {
@@ -117,7 +118,7 @@ static uint16_t vdp_status(const MdFull *m) {
 static uint16_t vdp_hv(const MdFull *m) {
     const uint32_t lm = m->line_master ? m->line_master : 3420u;
     const uint32_t master = m->frame_cycles * 7u;
-    const unsigned line = (master / lm + md_active_lines(m)) % md_frame_lines(m);
+    const unsigned line = (master / lm + (m->gpgx_bus ? md_frame_lines(m) - 1 : md_active_lines(m))) % md_frame_lines(m);
     const unsigned h40 = m->vdp_reg[12] & 1u, total = h40 ? 210u : 171u;
     unsigned h = (unsigned)((master % lm) * total / lm) + (h40 ? 0xa5u : 0x85u);
     if (h >= total) h -= total;
@@ -172,7 +173,9 @@ uint8_t md_full_read8(MdFull *m, uint32_t addr) {
     if (m->sram_enable && addr >= 0x200000u && addr < 0x210000u) return m->sram[addr & 0xffffu];
     { const uint32_t at = md_rom_at(m, addr); if (at < md_rom_size) return md_rom[at]; }
     if (addr >= 0xe00000u) return m->ram[addr & 0xffffu]; /* work RAM and its mirrors */
-    if (addr >= 0xa00000u && addr < 0xa10000u) { return md_full_sound_read(m, addr & 0x7fffu); } /* $A08000 mirrors */
+    if (addr >= 0xa00000u && addr < 0xa10000u) {
+        return md_full_sound_read(m, addr & 0x7fffu);
+    } /* $A08000 mirrors */
     if (addr >= 0xa10000u && addr <= 0xa1001fu) {
         switch (addr & 0x1eu) {
         case 0: return md_version_reg();
@@ -290,6 +293,31 @@ static uint32_t gens_update_dma(MdFull *m) {
 }
 uint32_t md_full_gens_dma_line(MdFull *m) { return m->gdma_rem ? gens_update_dma(m) : 0u; }
 
+/* A 68K DMA can straddle vertical blank. Count whole transfers in each
+ * active line and in the remaining blank, including across frame wraps. */
+static void gpgx_dma_wait(MdFull *m, unsigned words) {
+    unsigned now = m->frame_cycles * 7u;
+    const unsigned begin = now, lines = md_frame_lines(m);
+    const int wide = m->vdp_reg[12] & 1;
+    while (words) {
+        unsigned line = now / 3420u % lines;
+        int blank = line > md_active_lines(m);
+        unsigned rate = blank || !(m->vdp_reg[1] & 0x40) ? (wide ? 204 : 166) : (wide ? 18 : 16);
+        if ((m->vdp_code & 15) == 1) rate /= 2;
+        unsigned span = (blank ? lines - line : 1u) * 3420u - now % 3420u;
+        unsigned capacity = span * rate / 3420u;
+        if (words < capacity) {
+            now += words * 3420u / rate;
+            break;
+        }
+        words -= capacity;
+        now += span;
+    }
+    unsigned wait = (now - begin + 6u) / 7u;
+    m->cycles += wait;
+    m->frame_cycles += wait;
+}
+
 static void vdp_dma(MdFull *m) {
     uint32_t length = (m->vdp_reg[20] << 8) | m->vdp_reg[19];
     if (!length) length = 65536;
@@ -325,6 +353,8 @@ static void vdp_dma(MdFull *m) {
         m->gdma_rem = length;
         const uint32_t st = gens_update_dma(m);
         m->cycles += st; m->frame_cycles += st;
+    } else if (mode < 2u && m->gpgx_bus) {
+        gpgx_dma_wait(m, length);
     } else if (mode < 2u) {
         /* The VDP owns the 68000 bus for the whole transfer: the CPU is frozen for length / rate lines
          * (rate in words per line: blanking vs active display, H40 vs H32; VRAM writes move bytes, so twice the slots). */
@@ -405,7 +435,17 @@ void md_full_write8(MdFull *m, uint32_t addr, uint8_t v) {
         }
         return;
     }
-    if (addr >= 0xa00000u && addr < 0xa10000u) { md_full_sound_write(m, addr & 0x7fffu, v); return; }
+    if (addr >= 0xa00000u && addr < 0xa10000u) {
+        md_full_sound_write(m, addr & 0x7fffu, v);
+        /* BizHawk 2.9.1: eight master clocks per ZRAM write. */
+        if (m->gpgx_bus && !(addr & 0x4000)) {
+            unsigned clocks = m->zram_phase + 8;
+            m->zram_phase = clocks % 7;
+            m->cycles += clocks / 7;
+            m->frame_cycles += clocks / 7;
+        }
+        return;
+    }
     if (addr >= 0xa10000u && addr <= 0xa1001fu) {
         if ((addr & 0x1eu) == 2u) {
             const uint8_t th = v & 0x40u;
@@ -435,6 +475,37 @@ void md_full_write8(MdFull *m, uint32_t addr, uint8_t v) {
     m->fault = 1; m->fault_pc = m->pc; m->slice_limit = 0;
 }
 
+/* Active display external access slots in master clocks (Genesis Plus GX
+ * timing reference). VRAM uses two byte slots per word, CRAM/VSRAM one.
+ * Track completion times independently of the immediate memory update. */
+static void fifo_write(MdFull *m) {
+    static const uint16_t narrow[] = {230,510,810,970,1130,1450,1610,1770,2090,2250,2410,2730,2890,3050,3350,3370};
+    static const uint16_t wide[] = {352,820,948,1076,1332,1460,1588,1844,1972,2100,2356,2484,2612,2868,2996,3124,3364,3380};
+    if (m->fifo_frame != m->frames || !(m->vdp_reg[1] & 0x40)) {
+        memset(m->fifo_ready, 0, sizeof m->fifo_ready);
+        m->fifo_frame = m->frames;
+    }
+    if (!(m->vdp_reg[1] & 0x40) || m->line > md_active_lines(m)) return;
+    unsigned head = m->fifo_head;
+    uint32_t now = m->frame_cycles * 7u;
+    if (now < m->fifo_ready[head]) {
+        unsigned wait = (m->fifo_ready[head] - now + 6) / 7;
+        m->cycles += wait;
+        m->frame_cycles += wait;
+        now += wait * 7;
+    }
+    uint32_t last = m->fifo_ready[(head + 3) & 3];
+    if (last > now) now = last;
+    int h40 = m->vdp_reg[12] & 1;
+    const uint16_t *slots = h40 ? wide : narrow;
+    unsigned count = h40 ? 18 : 16, pos = 0;
+    unsigned period = m->line_master ? m->line_master : 3420;
+    while (pos < count && slots[pos] <= now % period) ++pos;
+    if (!(m->vdp_code & 6)) ++pos;
+    m->fifo_ready[head] = (now / period + pos / count) * period + slots[pos % count];
+    m->fifo_head = (head + 1) & 3;
+}
+
 void md_full_write16(MdFull *m, uint32_t addr, uint16_t v) {
     addr &= 0xffffffu;
     if (addr & 1u) { m->fault = 3; m->fault_pc = m->pc; m->slice_limit = 0; return; }
@@ -448,6 +519,7 @@ void md_full_write16(MdFull *m, uint32_t addr, uint16_t v) {
         if ((addr & 0x1cu) == 4u) { vdp_control(m, v); return; }
         if ((addr & 0x1cu) == 0u) {
             m->vdp_pending = 0;
+            if (m->gpgx_bus) fifo_write(m);
             if (m->dma_fill) {
                 uint32_t count = m->vdp_reg[19] | m->vdp_reg[20] << 8;
                 if (!count) count = 65536;

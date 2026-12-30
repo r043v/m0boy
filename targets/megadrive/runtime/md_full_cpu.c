@@ -145,21 +145,28 @@ static inline __attribute__((always_inline)) void md_frame_run(MdFull *m, int na
 #define MD_LINE_STARTS(line) (!(resume && (line) == first))
     /* the height is taken at the frame's start */
     const unsigned lines = md_frame_lines(m), vblank = md_blank_lines(m);
+    /* BizHawk 2.9.1 starts on the last overscan line, then line zero. */
+    const unsigned start = m->gpgx_bus ? 1u : vblank;
+    const unsigned vint = m->gpgx_bus ? 1u + lines - vblank : 0u;
     for (unsigned line = first; line < lines && !m->fault; ++line) {
         m->line = (uint16_t)line;
-        if (line == 0 && MD_LINE_STARTS(line)) m->irq_pending = !m->no_vint0;        /* vertical blank */
+        if (line == vint && MD_LINE_STARTS(line)) m->irq_pending = !m->no_vint0;        /* vertical blank */
         if (m->gens_dma && m->gdma_rem && MD_LINE_STARTS(line)) { if (!md_full_gens_dmaph()) { const uint32_t st = md_full_gens_dma_line(m); m->cycles += st; m->frame_cycles += st; } }
         { static int vd = -1; if (vd < 0) vd = getenv("DP_MD_VINT_DELAY") ? atoi(getenv("DP_MD_VINT_DELAY")) : 0;
-          if (vd && line == 0 && m->irq_pending) { m->irq_pending = 0; run_slice(m, (uint32_t)vd, native); if (!m->fault) m->irq_pending = 1; } }   /* Gens raises the V-int 128 cycles into its line */
+          if (line == vint && m->irq_pending && (vd || m->gpgx_bus)) {
+              m->irq_pending = 0;
+              run_slice(m, m->gpgx_bus ? (vint * 3420u + 788u + 6u) / 7u : (uint32_t)vd, native);
+              m->irq_pending = 1;   /* Re-enter the delay on a budget cut. */
+          } }   /* Gens raises the V-int 128 cycles into its line */
         { static MdFrameSel vsel2; if (line == 0 && md_frame_sel(&vsel2, "DP_MD_VDBG2", m->frames)) fprintf(stderr, "F f=%u pc=%x sr=%x r1=%x pend=%d\n", (unsigned)m->frames, (unsigned)m->pc, (unsigned)m->sr, m->vdp_reg[1], m->irq_pending); }
-        if (line == 0 && m->vint_drop && !(m->vdp_reg[1] & 0x20u)) m->irq_pending = 0;   /* Gens raises the request only while the VDP enables it */
+        if (line == vint && m->vint_drop && !(m->vdp_reg[1] & 0x20u)) m->irq_pending = 0;   /* Gens raises the request only while the VDP enables it */
         if (m->phase_hook && !m->phase_on_vint && line == m->phase_line) {   /* host sampling point: phase_cycle cycles into line phase_line */
             run_slice(m, (line ? md_line_end(m, line - 1u) : 0u) + (unsigned)m->phase_cycle, native);
             if (!m->fault) m->phase_hook(m->hook_user, m);
         }
-        if (line == vblank && m->pend_set) { m->pad = m->pad_pend; m->pad2 = m->pad2_pend; m->pad2_on = m->pad2_on_pend; m->pend_set = 0; }
+        if (line == start && m->pend_set) { m->pad = m->pad_pend; m->pad2 = m->pad2_pend; m->pad2_on = m->pad2_on_pend; m->pend_set = 0; }
         int hint_done = 0;
-        if (line == lines - 1u && !getenv("DP_MD_HINT_LATE")) {
+        if (!m->gpgx_bus && line == lines - 1u && !getenv("DP_MD_HINT_LATE")) {
             /* Gens raises the H-int 404 cycles before the end of each active line, so the last line's H-int is served before the V-int of the
              * next line (it would otherwise run after the V-int handler's palette DMA and leave the next frame with the H-int palette) */
             run_slice(m, md_line_end(m, line) - 404u, native);
@@ -188,22 +195,22 @@ static inline __attribute__((always_inline)) void md_frame_run(MdFull *m, int na
         { static int ld = -1; if (ld < 0) ld = getenv("DP_MD_LINEDELAY") ? atoi(getenv("DP_MD_LINEDELAY")) : 0;   /* diagnostic */
           if (ld && !m->fault) run_slice(m, md_line_end(m, line) + (unsigned)ld, native); }
         md_full_sound_line(m, line);
-        if (line >= vblank && line - vblank < md_screen_rows(m)) {
+        if (line >= start && line - start < lines - vblank && line - start < md_screen_rows(m)) {
             /* the frontend hook first (the ESP32 one captures the line's
              * registers for its second core), then the reference row */
-            if (m->line_hook) m->line_hook(m->hook_user, m, line - vblank);
+            if (m->line_hook) m->line_hook(m->hook_user, m, line - start);
 #ifdef MD_VIDEO_CAPTURE
             if (md_video_capture_hook) {
                 MdLineCtx ctx;
                 md_full_line_ctx(m, &ctx);
-                md_video_capture_hook(m, line - vblank, &ctx);
+                md_video_capture_hook(m, line - start, &ctx);
             } else
 #endif
-            if (m->screen) md_full_render_line(m, line - vblank, m->screen + (line - vblank) * 320u);
+            if (m->screen) md_full_render_line(m, line - start, m->screen + (line - start) * 320u);
         }
         /* The horizontal counter counts active lines (and the first blank
          * one) and is reloaded during the vertical blank. */
-        if (!hint_done && (line == 0 || line >= vblank)) {
+        if (!hint_done && (line == vint || (line >= start && line - start < lines - vblank))) {
             if (m->hint_counter == 0) { m->hint_counter = (uint8_t)m->vdp_reg[10]; m->hint_pending = 1; }
             else --m->hint_counter;
         } else m->hint_counter = (uint8_t)m->vdp_reg[10];

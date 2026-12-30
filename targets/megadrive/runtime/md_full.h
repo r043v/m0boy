@@ -93,6 +93,8 @@ typedef struct MdFull {
      * interrupt in (SR, VDP interrupt enables, STOP) set to zero. */
     uint32_t slice_limit;
     uint32_t cycles, frame_cycles, frames, instructions;
+    uint32_t fifo_ready[4], fifo_frame;
+    uint8_t fifo_head, gpgx_bus, zram_phase;
     uint32_t native_hits, fallback_hits;
     uint32_t fault_pc;
     /* Bench-only counters of an MD_PERF build (never hashed; bench variants
