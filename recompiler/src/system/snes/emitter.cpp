@@ -1699,13 +1699,14 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
     o << "\n};\nstatic const uint16_t entry_local[" << count << "] = {";
     for (size_t i = 0; i < entries.size(); i++) o << (i % 16 ? " " : "\n    ") << entries[i]->local << ",";
     if (entries.empty()) o << "0";
+    /* a port debits nothing inside a region, so no room has to be left before an event */
     o << "\n};\nstatic const uint32_t region_margin[" << std::max<size_t>(regions_.size(), 1) << "] = {";
     for (size_t r = 0; r < regions_.size(); r++)
-        o << (r % 12 ? " " : "\n    ") << region_margin_[r] << "u,";
+        o << (r % 12 ? " " : "\n    ") << (opt_.port ? 0u : region_margin_[r]) << "u,";
     if (regions_.empty()) o << "0";
     o << "\n};\nstatic const uint32_t entry_margin[" << count << "] = {";
     for (size_t i = 0; i < entries.size(); i++)
-        o << (i % 12 ? " " : "\n    ") << max_cost(*entries[i]) << "u,";
+        o << (i % 12 ? " " : "\n    ") << (opt_.port ? 0u : max_cost(*entries[i])) << "u,";
     if (entries.empty()) o << "0";
     /* open addressing over (K:PC, context), twice as many slots as
      * entries: one multiply and usually one probe */
