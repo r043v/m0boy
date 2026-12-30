@@ -234,9 +234,10 @@ int main(void) {
         CHECK("RTE stacked SR", m68k_rd16(&cpu, 0x8000), restored);
         CHECK("RTE stacked PC", m68k_rd32(&cpu, 0x8002), 0x1002);
     }
-    static const uint16_t unary_postinc[] = {0x4a58, 0x4a98, 0x4658, 0x4698, 0x4458, 0x4498, 0x4058, 0x4098, 0x4258, 0x4298};
-    for (unsigned i = 0; i < sizeof unary_postinc / sizeof *unary_postinc; ++i) {
-        const uint16_t *code = &unary_postinc[i];
+    static const uint16_t operand_postinc[] = {0x4a58, 0x4a98, 0x4658, 0x4698, 0x4458, 0x4498, 0x4058, 0x4098, 0x4258, 0x4298,
+                                               0xd058, 0xd098, 0xd158, 0xd198};
+    for (unsigned i = 0; i < sizeof operand_postinc / sizeof *operand_postinc; ++i) {
+        const uint16_t *code = &operand_postinc[i];
         const int lng = (*code & 0x80u) != 0;
         boot(code, 1);
         /* Exercise NEGX with both values of X and sticky Z. */
@@ -247,16 +248,29 @@ int main(void) {
         ram[0x5679] = 0xa5;
         write_count = odd_word_reads = 0;
         m68k_step_interp(&cpu);
-        CHECK("Unary no operand read", odd_word_reads, 0);
-        CHECK("Unary frame writes only", write_count, 7);
-        CHECK("Unary unchanged operand", ram[0x5679], 0xa5);
-        CHECK("Unary vector", cpu.pc, 0x2222);
-        CHECK("Unary time", cpu.cycles, 58);
-        CHECK("Unary postincrement", cpu.a[0], lng ? 0x12345679 : 0x1234567b);
-        CHECK("Unary status", m68k_rd16(&cpu, 0x7ff2), (*code & 0xffe0u) | 0x15u);
-        CHECK("Unary address", m68k_rd32(&cpu, 0x7ff4), 0x12345679);
-        CHECK("Unary stacked SR", m68k_rd16(&cpu, 0x7ffa), sr);
-        CHECK("Unary stacked PC", m68k_rd32(&cpu, 0x7ffc), 0x1002);
+        CHECK("Operand no operand read", odd_word_reads, 0);
+        CHECK("Operand frame writes only", write_count, 7);
+        CHECK("Operand unchanged operand", ram[0x5679], 0xa5);
+        CHECK("Operand vector", cpu.pc, 0x2222);
+        CHECK("Operand time", cpu.cycles, 58);
+        CHECK("Operand postincrement", cpu.a[0], lng ? 0x12345679 : 0x1234567b);
+        CHECK("Operand status", m68k_rd16(&cpu, 0x7ff2), (*code & 0xffe0u) | 0x15u);
+        CHECK("Operand address", m68k_rd32(&cpu, 0x7ff4), 0x12345679);
+        CHECK("Operand stacked SR", m68k_rd16(&cpu, 0x7ffa), sr);
+        CHECK("Operand stacked PC", m68k_rd32(&cpu, 0x7ffc), 0x1002);
+    }
+    {
+        const uint16_t code[] = {0xd0ba, 1}; /* ADD.L (1,PC),D0 */
+        boot(code, 2);
+        cpu.sr = 0x201f;
+        cpu.d[0] = 123;
+        m68k_wr32(&cpu, 12, 0x2222);
+        m68k_step_interp(&cpu);
+        CHECK("ADD unchanged D0", cpu.d[0], 123);
+        CHECK("ADD program read", m68k_rd16(&cpu, 0x7ff2), 0xd0b6);
+        CHECK("ADD address", m68k_rd32(&cpu, 0x7ff4), 0x1003);
+        CHECK("ADD stacked PC", m68k_rd32(&cpu, 0x7ffc), 0x1002);
+        CHECK("ADD time", cpu.cycles, 62);
     }
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */

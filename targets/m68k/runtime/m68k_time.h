@@ -12,10 +12,13 @@
 #define M0BOY_M68K_TIME_H
 #include <stdint.h>
 
-/* The nominal time includes the whole operand read and, except for TST,
- * the write. A fault on the first word skips the remaining transfers. */
-static inline unsigned m68k_unary_fault_extra(unsigned kind, unsigned size) {
-    return 50u - (size == 4u ? 4u : 0u) - (kind == 10u ? 0u : size * 2u);
+/* A failed first word skips the rest of the read, any write and the
+ * two internal cycles of a long arithmetic operation into Dn. */
+static inline unsigned m68k_operand_fault_extra(uint16_t op, unsigned size) {
+    const unsigned read = size == 4u ? 46u : 50u;
+    if ((op >> 8) == 0x4au) return read; /* TST */
+    if ((op >> 12) == 13u && !(op & 0x100u)) return read - (size == 4u ? 2u : 0u);
+    return read - size * 2u;
 }
 
 /* Effective-address calculation and operand fetch (table 8-1); `lng` for

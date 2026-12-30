@@ -276,14 +276,16 @@ static inline void m68k_branch_error(M68kMachine *m, uint16_t op, uint32_t pc, u
     m68k_address_error(m, op, (op >> 8) == 0x61u ? target : pc, target, 0x12u);
 }
 
-static __attribute__((noinline, cold, unused)) void m68k_unary_error(
+static __attribute__((noinline, cold, unused)) void m68k_operand_error(
         M68kMachine *m, uint16_t op, uint32_t start, uint32_t addr) {
     const unsigned mode = (op >> 3) & 7u;
     const int lng = (op & 0xc0u) == 0x80u;
     /* The failed first word of a long read precedes the postincrement. */
     if (mode == 3 && lng) m->a[op & 7u] = addr;
-    const unsigned offset = mode == 7 ? 4u + 2u * (op & 1u) : mode == 4 && !lng ? 4u : 2u;
-    m68k_address_error(m, op, start + offset, addr, 0x11u);
+    if ((op >> 12) == 0u) start += lng ? 4u : 2u; /* Immediate operand. */
+    const int relative = mode == 7 && (op & 7u) >= 2u;
+    const unsigned offset = mode == 7 && !relative ? 4u + 2u * (op & 1u) : mode == 4 && !lng ? 4u : 2u;
+    m68k_address_error(m, op, start + offset, addr, relative ? 0x12u : 0x11u);
 }
 
 /* Out of line, so that the path does not weigh on the compiled region around it. */

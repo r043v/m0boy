@@ -244,6 +244,18 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
     auto data_alterable = [&](const Ea &e) { return e.mode != 1 && alterable(e); };
     auto memory_alterable = [&](const Ea &e) { return e.mode >= 2 && alterable(e); };
     auto control = [&](const Ea &e) { return m68k_control(e.mode, e.reg) >= 0; };
+    auto checked_load = [&](const Ea &e, unsigned size, std::string &pre, std::string &a) {
+        std::string v;
+        if (size != 1 && e.mode >= 2 && !(e.mode == 7 && e.reg == 4) &&
+            (!e.constant_addr() || (e.value & 1u))) {
+            a = address(e, size, pre);
+            pre += "if (" + a + " & 1u) { fc_ += " + std::to_string(m68k_operand_fault_extra(op, size)) +
+                "; M68K_FLUSH(); m68k_operand_error(m, " + hx(op) + ", " + hx(pc) + ", " + a + "); goto dyn; } ";
+            v = fresh("v");
+            pre += "const uint32_t " + v + " = " + rd_c(size) + "(m, " + a + "); ";
+        } else v = load(e, size, pre, &a);
+        return v;
+    };
     auto rmw_store = [&](const Ea &dst, unsigned bytes, const std::string &addr) {
         return bytes == 4 && dst.memory() ? low_first(addr, "r_") : store(dst, bytes, "r_", addr);
     };
@@ -313,7 +325,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             }
             if (!parse(at, mode, ry, size, d) || !data_alterable(d)) return false;
             std::string pre, a;
-            const std::string v = load(d, size, pre, &a);
+            const std::string v = sub ? load(d, size, pre, &a) : checked_load(d, size, pre, a);
             c = pre + "{ const uint32_t r_ = " + (sub ? "m68k_sub" : "m68k_add") + "(m, " + v + ", " + std::to_string(q) +
                 "u, " + std::to_string(size) + "); " + rmw_store(d, size, a) + "}";
             return finish();
@@ -370,7 +382,8 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         else { if (!in_rom(at, 2)) return false; imm = w16(at) & (size == 1 ? 0xffu : 0xffffu); at += 2; }
         if (!parse(at, mode, ry, size, d) || !data_alterable(d)) return false;
         std::string pre, a;
-        const std::string v = load(d, size, pre, &a), S = std::to_string(size), I = hx(imm);
+        const std::string v = k == 3 ? checked_load(d, size, pre, a) : load(d, size, pre, &a);
+        const std::string S = std::to_string(size), I = hx(imm);
         switch (k) {
         case 0: c = pre + "{ const uint32_t r_ = " + v + " | " + I + "; " + rmw_store(d, size, a) + "m68k_logic(m, r_, " + S + "); }"; break;
         case 1: c = pre + "{ const uint32_t r_ = " + v + " & " + I + "; " + rmw_store(d, size, a) + "m68k_logic(m, r_, " + S + "); }"; break;
@@ -548,15 +561,8 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         size = 1u << size;
         if (!parse(at, mode, ry, size, d)) return false;
         if (k == 10 ? (d.mode == 1 && size == 1) : !data_alterable(d)) return false;
-        std::string pre, a, v;
-        if (size != 1 && d.mode >= 2 && !(d.mode == 7 && d.reg == 4) &&
-            (!d.constant_addr() || (d.value & 1u))) {
-            a = address(d, size, pre);
-            pre += "if (" + a + " & 1u) { fc_ += " + std::to_string(m68k_unary_fault_extra(k, size)) +
-                "; M68K_FLUSH(); m68k_unary_error(m, " + hx(op) + ", " + hx(pc) + ", " + a + "); goto dyn; } ";
-            v = fresh("v");
-            pre += "const uint32_t " + v + " = " + rd_c(size) + "(m, " + a + "); ";
-        } else v = load(d, size, pre, &a);
+        std::string pre, a;
+        const std::string v = checked_load(d, size, pre, a);
         const std::string S = std::to_string(size);
         std::string result;
         switch (k) {
@@ -657,13 +663,13 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         };
         if (opmode <= 2) {
             if (!parse(at, mode, ry, size, s) || (mode == 1 && (size == 1 || top == 8 || top == 12))) return false;
-            std::string pre;
-            const std::string v = load(s, size, pre);
+            std::string pre, a;
+            const std::string v = top == 13 ? checked_load(s, size, pre, a) : load(s, size, pre);
             c = pre + op_c("m->d[" + R + "]", v) + "m68k_setd(m, " + R + ", r_, " + S + "); }";
         } else {
             if (!parse(at, mode, ry, size, d) || !memory_alterable(d)) return false;
             std::string pre, a;
-            const std::string v = load(d, size, pre, &a);
+            const std::string v = top == 13 ? checked_load(d, size, pre, a) : load(d, size, pre, &a);
             const std::string write = rmw_store(d, size, a);
             c = pre + op_c(v, "m->d[" + R + "]") + write + "}";
         }
@@ -729,7 +735,7 @@ void Emitter::plan() {
  * commits its cycles around them.  Memory (VDP status, HV counter, the Z80 sync behind a bus read) does the same, but its
  * region form commits by itself, when an access leaves plain memory (m68k_native.h). */
 bool reaches_clock(const std::string &body) {
-    for (const char *h : {"m68k_unary_error(", "m68k_branch_error(", "m68k_exception(", "m68k_mulu(", "m68k_muls(", "m68k_divu(", "m68k_divs(", "m68k_set_sr("})
+    for (const char *h : {"m68k_operand_error(", "m68k_branch_error(", "m68k_exception(", "m68k_mulu(", "m68k_muls(", "m68k_divu(", "m68k_divs(", "m68k_set_sr("})
         if (body.find(h) != std::string::npos) return true;
     return false;
 }
