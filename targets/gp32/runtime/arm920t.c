@@ -318,32 +318,21 @@ static GP32_HOT bool read_uncached(Arm920t *cpu, uint32_t physical, unsigned wid
     return access.accepted;
 }
 
-/* Unobserved, untranslated and uncached SDRAM accesses go straight to the
-   host buffer. Every other case takes the complete path above. */
-static inline bool memory_fast(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
+/* Specialize the direct SDRAM path for each access width and kind in
+   translated port code, without duplicating the cache lookup there. */
+#if defined(M0_ARM_PORT) && defined(M0_GP32_AOT) && defined(__GNUC__)
+#define GP32_DIRECT_ACCESS inline __attribute__((always_inline))
+#define GP32_CACHE_LOOKUP __attribute__((noinline))
+#else
+#define GP32_DIRECT_ACCESS inline
+#define GP32_CACHE_LOOKUP inline
+#endif
+
+static GP32_CACHE_LOOKUP bool memory_cached(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
                           unsigned width, bool user, bool swap, uint32_t *data,
                           uint32_t *physical)
 {
-#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    const S3c2400Bus *bus = cpu->config.bus;
-    uint32_t aligned = va & ~(uint32_t)(width - 1);
-    uint32_t offset = aligned - S3C2400_SDRAM_BASE;
     bool fetch = kind == S3C2400_FETCH;
-    uint32_t cache_bits = fetch ? 0x1001u : 0x0001u;
-    if (!(cpu->control & cache_bits) && offset < S3C2400_BANK_SIZE &&
-        (size_t)offset + width <= bus->ram_size && !cpu->write_count &&
-        !M0_OBSERVER(cpu->config.access) && !M0_OBSERVER(bus->hooks.access) && bus->ram &&
-        (fetch || va == aligned || !(cpu->control & 2))) {
-        uint8_t *memory = GP32_RAM(bus->ram, offset);
-        *physical = aligned;
-        if (kind == S3C2400_STORE) {
-            gp32_store(memory, endian(cpu, *data, width) & (UINT32_MAX >> (32 - 8 * width)), width);
-        } else {
-            *data = endian(cpu, gp32_load(memory, width), width);
-        }
-        return true;
-    }
-#endif
     /* A cache hit on a page already read under the same permissions has no
        side effect to reproduce. */
     if (kind != S3C2400_STORE && !user && !swap && !M0_OBSERVER(cpu->config.access) &&
@@ -371,13 +360,43 @@ static inline bool memory_fast(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va
     return false;
 }
 
-static inline bool memory(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
+static GP32_DIRECT_ACCESS bool memory_fast(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
+                          unsigned width, bool user, bool swap, uint32_t *data,
+                          uint32_t *physical)
+{
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    bool fetch = kind == S3C2400_FETCH;
+    const S3c2400Bus *bus = cpu->config.bus;
+    uint32_t aligned = va & ~(uint32_t)(width - 1);
+    uint32_t offset = aligned - S3C2400_SDRAM_BASE;
+    uint32_t cache_bits = fetch ? 0x1001u : 0x0001u;
+    if (!(cpu->control & cache_bits) && offset < S3C2400_BANK_SIZE &&
+        (size_t)offset + width <= bus->ram_size && !cpu->write_count &&
+        !M0_OBSERVER(cpu->config.access) && !M0_OBSERVER(bus->hooks.access) && bus->ram &&
+        (fetch || va == aligned || !(cpu->control & 2))) {
+        uint8_t *memory = GP32_RAM(bus->ram, offset);
+        *physical = aligned;
+        if (kind == S3C2400_STORE) {
+            gp32_store(memory, endian(cpu, *data, width) & (UINT32_MAX >> (32 - 8 * width)), width);
+        } else {
+            *data = endian(cpu, gp32_load(memory, width), width);
+        }
+        return true;
+    }
+#endif
+    return memory_cached(cpu, kind, va, width, user, swap, data, physical);
+}
+
+static GP32_DIRECT_ACCESS bool memory(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
                           unsigned width, bool user, bool swap, uint32_t *data,
                           uint32_t *physical)
 {
     return memory_fast(cpu, kind, va, width, user, swap, data, physical) ||
            memory_full(cpu, kind, va, width, user, swap, data, physical);
 }
+
+#undef GP32_DIRECT_ACCESS
+#undef GP32_CACHE_LOOKUP
 
 static bool cache_operation(Arm920t *cpu, unsigned crm, unsigned op, uint32_t value)
 {
