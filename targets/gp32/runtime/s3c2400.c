@@ -1623,17 +1623,25 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
 #endif
             uint64_t granted = steps;
 #ifdef M0_ARM_PORT
-            /* The port clock counts nothing, but a handler longer than a
-               timer period must still lose deadlines: IRQ and FIQ modes run
-               short translated passes, charged one budget per instruction. */
-            const bool handler = (s->cpu.cpsr & 0x1fu) == 0x12u || (s->cpu.cpsr & 0x1fu) == 0x11u;
-            if (handler && granted > S3C2400_PORT_HANDLER_PASS)
-                granted = S3C2400_PORT_HANDLER_PASS;
+            const unsigned mode = s->cpu.cpsr & 0x1fu;
+            const bool handler = mode == 0x12u || mode == 0x11u;
+            /* While IIS is streaming, a late interrupt can move a sample
+               across a frame boundary. Keep translated IRQ/FIQ accesses
+               ordered one step at a time, without the extra MMIO charge.
+               Bound uninterrupted foreground work by the next device edge. */
+            const bool streaming = audio_running(s);
+            const uint64_t edge = (uint64_t)s->idle_budget / cost + 1;
+            if (handler) {
+                unsigned limit = streaming ? 1u : S3C2400_PORT_HANDLER_PASS;
+                if (granted > limit) granted = limit;
+            } else if (streaming && granted > edge) {
+                granted = edge;
+            }
 #endif
             Arm920tAot run = {.stable_read = stable_read, .left = granted, .budget = &s->idle_budget, .cost = cost,
                               .interpreted = &s->interpreted_steps, .pc = s->cpu.r[15]};
 #ifdef M0_ARM_PORT
-            m0_arm_port_run = &run;
+            m0_arm_port_run = streaming && handler ? NULL : &run;
 #endif
             result = arm920t_aot_run(&s->cpu, &run);
 #ifdef M0_ARM_PORT
@@ -1646,6 +1654,10 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
             if (run.wait_span)
                 elapsed = run.wait_span <= s->idle_budget ? run.wait_span : s->idle_budget + 1;
 #ifdef M0_ARM_PORT
+            /* Short passes keep the port clock. Only exhaustion of the
+               device deadline forces a yield for foreground computation. */
+            if (streaming && !handler && granted == edge && run.left == 1 && s->idle_budget >= cost)
+                elapsed = s->idle_budget + 1;
             if (handler && (retired + 1) * cost > elapsed)
                 elapsed = (unsigned)(retired + 1) * cost;
 #endif

@@ -11,12 +11,32 @@ static const uint8_t bios[GP32_BIOS_SIZE] = {0xfe, 0xff, 0xff, 0xea}; /* b . */
 
 static unsigned translated, seen[3];
 static uint64_t seen_cycle;
+static bool busy, streaming;
+
+void m0_gp32_missed(uint32_t pc, bool thumb, unsigned reason)
+{
+    (void)pc;
+    (void)thumb;
+    (void)reason;
+    assert(0 && "unexpected interpreter fallback");
+}
 
 Arm920tStep arm920t_aot_run(Arm920t *cpu, Arm920tAot *run)
 {
-    (void)cpu;
-    (void)run;
-    ++translated; /* one instruction, completed by the caller */
+    extern void *m0_arm_port_run;
+    unsigned mode = cpu->cpsr & 31u;
+    if (streaming && (mode == 0x11 || mode == 0x12)) {
+        assert(run->left == 1);
+        assert(!m0_arm_port_run); /* no additional MMIO charge */
+    } else {
+        assert(m0_arm_port_run == run);
+    }
+    if (busy) {
+        assert(run->left == 8);
+        busy = false;
+        run->left = 1; /* the caller completes the last instruction */
+    }
+    ++translated;
     return ARM920T_INSTRUCTION;
 }
 
@@ -35,6 +55,12 @@ int main(void)
                              (S3c2400Hooks){0}, (S3c2400Video){0}));
     s->ram[0] = 0xfe, s->ram[1] = 0xff, s->ram[2] = 0xff, s->ram[3] = 0xea;
 
+    s->cpu.cpsr = 0xd2;
+    s3c2400_run(s, 10); /* idle IIS keeps the ordinary port clock */
+    s->iis[0] = 1;
+    s->iis[1] = 0x80;
+    streaming = true;
+
     /* IRQ and FIQ modes: translated in short passes, each retired instruction
        charged one budget, so a long handler still loses timer deadlines. */
     for (uint32_t mode = 0x92; mode >= 0x91; --mode) {
@@ -51,6 +77,15 @@ int main(void)
     s->cpu.cpsr = 0xd3;
     s3c2400_run(s, 10);
     assert(translated == 10);
+
+    /* A busy passage must yield at the device edge even without MMIO. */
+    s->granted_clocks = s->idle_budget = 7;
+    s->cycles_per_instruction = 1;
+    const uint64_t before = s->cycles;
+    busy = true;
+    s3c2400_run(s, 9);
+    busy = false;
+    assert(s->cycles == before + 9);
 
     s3c2400_irq_observer = observe;
     s->cpu.cpsr = 0x13; /* supervisor, interrupts open */
