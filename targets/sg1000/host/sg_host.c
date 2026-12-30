@@ -154,10 +154,12 @@ static uint32_t run_hash(void) {
     h = m0_hash_bytes(h, s->vram, sizeof s->vram);
     h = m0_hash_bytes(h, s->vdp, sizeof s->vdp);
     h = m0_hash_bytes(h, s->buttons, sizeof s->buttons);
-    h = m0_hash_bytes(h, s->psg_tone, sizeof s->psg_tone);
-    h = m0_hash_bytes(h, s->psg_volume, sizeof s->psg_volume);
-    h = m0_hash_bytes(h, &s->psg_noise, 1);
-    h = m0_hash_bytes(h, &s->psg_latch, 1);
+    /* the PSG's register state only: the counters and the LFSR move with the
+     * audio rate (--wav runs at 22050), the run hash stays rate-independent */
+    h = m0_hash_bytes(h, s->psg.tone, sizeof s->psg.tone);
+    h = m0_hash_bytes(h, s->psg.volume, sizeof s->psg.volume);
+    h = m0_hash_bytes(h, &s->psg.noise, 1);
+    h = m0_hash_bytes(h, &s->psg.latch, 1);
 #if SG_MSX
     h = m0_hash_bytes(h, s->ay_reg, sizeof s->ay_reg);
     h = m0_hash_bytes(h, &s->ay_latch, 1);

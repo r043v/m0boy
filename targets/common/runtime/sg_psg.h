@@ -3,25 +3,24 @@
  *
  * This is an implementation header, included by sg_audio.c and gg_psg.c,
  * which include their console header and set SG_SYSTEM_GG first, as sg_gen.h
- * does for the generated code.  Three square waves, 2 dB attenuation; the
- * two chips differ in
- *   - the noise LFSR: TI, 15 stages plus output delay; Sega, 16 bits with
- *     the white-noise taps on bits 0 and 3;
- *   - a tone divider of 0 or 1: TI (0 acts as 0x400) counts it out, Sega
- *     holds the output high (samples are played back through the volume);
- *   - the noise divider floor: TI 2048 when the tone divider is 0, Sega 2.
- * Samples are produced up to machine.cyc before every PSG write and at frame
- * end, so short notes and volume changes keep their position inside a frame. */
+ * does for the generated code.  The chip's state, register write and the
+ * variants (TI against Sega: the noise LFSR, a tone divider of 0 or 1, the
+ * noise divider floor) are the shared PSG library's (psg76489.h).  What
+ * remains here is this scheme's block rendering — samples produced up to
+ * machine.cyc before every PSG write and at frame end, so short notes and
+ * volume changes keep their position inside a frame. */
 #ifndef SG_PSG_H
 #define SG_PSG_H
 #if SG_SYSTEM_GG
 #include "gg.h"
 typedef gg_t sg_psg_t;
 #define SG_PSG(name) gg_##name
+#define SG_PSG_VARIANT PSG_SEGA_GG
 #else
 #include "sg1000.h"
 typedef sg1000_t sg_psg_t;
 #define SG_PSG(name) sg1000_##name
+#define SG_PSG_VARIANT PSG_TI
 #endif
 
 #include "m0_divide.h"
@@ -50,101 +49,74 @@ void SG_PSG(audio_rate)(unsigned rate) {
  * division, in steps of the quotient's bits without a divider).  The result equals producing the channels sample by sample. */
 #define SG_AUDIO_BLOCK 128
 
-/* count after `total` ticks of a channel of this period, and the number of
- * times it reloaded */
-static inline uint32_t skip_ticks(int32_t *count, int32_t period, uint32_t total) {
-    int32_t c = *count - (int32_t)total;
-    if (c > 0) { *count = c; return 0; }
-    uint32_t rest;
-    const uint32_t k = m0_udivmod((uint32_t)(-c), (uint32_t)period, &rest) + 1;
-    *count = (int32_t)((uint32_t)period - rest);
-    return k;
-}
-
 /* A channel's volume in the mono mix.  The Game Gear routes each channel left
  * and/or right (port 6, bits 4-7 and 0-3); one side only is half the mix.  A
  * Master System leaves the register at FF. */
 static inline int channel_amp(const sg_psg_t *s, unsigned ch) {
 #if SG_SYSTEM_GG
     const unsigned sides = ((s->io[6] >> ch) & 1) + ((s->io[6] >> (ch + 4)) & 1);
-    return sides == 2 ? level[s->psg_volume[ch]] : sides ? level[s->psg_volume[ch]] >> 1 : 0;
+    return sides == 2 ? level[s->psg.volume[ch]] : sides ? level[s->psg.volume[ch]] >> 1 : 0;
 #else
-    return level[s->psg_volume[ch]];
+    return level[s->psg.volume[ch]];
 #endif
 }
 
 /* first: store into mix instead of adding (the first channel of a block) */
 static void tone_block(sg_psg_t *s, unsigned ch, int16_t *mix, const uint8_t *ticks, unsigned n, uint32_t total, int first) {
-#if SG_SYSTEM_GG
-    const int32_t period = s->psg_tone[ch];
-#else
-    /* A zero tone divider acts as 0x400 on the TI part. */
-    const int32_t period = s->psg_tone[ch] ? s->psg_tone[ch] : 1024;
-#endif
+    const unsigned period = psg76489_tone_period(&s->psg, ch, SG_PSG_VARIANT);
     const int amp = channel_amp(s, ch);
-    int32_t count = s->audio_count[ch];
-    unsigned out = s->audio_output[ch];
-#if SG_SYSTEM_GG
-    if (period <= 1) { /* held high */
+    int32_t count = s->psg.counter[ch];
+    unsigned out = s->psg.high[ch];
+    if (!period) { /* the Game Gear holds a divider of 0 or 1 high */
         out = 1;
         for (unsigned i = 0; i < n; i++) mix[i] = (int16_t)(first ? 128 + amp : mix[i] + amp);
-    } else
-#endif
-    if (!amp) {
-        out ^= skip_ticks(&count, period, total) & 1;
+    } else if (!amp) {
+        out ^= psg76489_skip(&s->psg.counter[ch], period, total) & 1;
+        s->psg.high[ch] = (uint8_t)out;
         if (first) for (unsigned i = 0; i < n; i += 2) *(uint32_t *)(mix + i) = 0x00800080u; /* n even or mix padded */
+        return;
     } else {
         int v = out ? amp : -amp;
         for (unsigned i = 0; i < n; i++) {
             count -= ticks[i];
             if (count <= 0) {
-                do { count += period; out ^= 1; } while (count <= 0);
+                do { count += (int32_t)period; out ^= 1; } while (count <= 0);
                 v = out ? amp : -amp;
             }
             mix[i] = (int16_t)(first ? 128 + v : mix[i] + v);
         }
     }
-    s->audio_count[ch] = count;
-    s->audio_output[ch] = (uint8_t)out;
-}
-
-static inline uint32_t lfsr_step(uint32_t lfsr, unsigned white) {
-#if SG_SYSTEM_GG
-    const unsigned feedback = white ? (lfsr ^ (lfsr >> 3)) & 1 : lfsr & 1;
-    return (lfsr >> 1) | (feedback << 15);
-#else
-    const unsigned feedback = white ? ((lfsr >> 2) ^ (lfsr >> 3)) & 1 : (lfsr >> 2) & 1;
-    return (lfsr >> 1) | (feedback << 16);
-#endif
+    s->psg.counter[ch] = (uint16_t)count;
+    s->psg.high[ch] = (uint8_t)out;
 }
 
 static void noise_block(sg_psg_t *s, int16_t *mix, const uint8_t *ticks, unsigned n, uint32_t total) {
-    int32_t period = (s->psg_noise & 3) == 3 ? s->psg_tone[2] * 2 : 32 << (s->psg_noise & 3);
-#if SG_SYSTEM_GG
-    if (period < 2) period = 2;
-#else
-    if (!period) period = 2048;
-#endif
+    const unsigned period = psg76489_noise_period(&s->psg, SG_PSG_VARIANT);
     const int amp = channel_amp(s, 3);
-    const unsigned white = s->psg_noise & 4;
-    int32_t count = s->audio_count[3];
-    uint32_t lfsr = s->audio_lfsr;
+    const unsigned white = s->psg.noise & 4;
+    int32_t count = s->psg.counter[3];
+    uint32_t lfsr = s->psg.lfsr;
     if (!amp) {
-        for (uint32_t k = skip_ticks(&count, period, total); k; k--) lfsr = lfsr_step(lfsr, white);
+        for (uint32_t k = psg76489_skip(&s->psg.counter[3], period, total); k; k--)
+            lfsr = psg76489_lfsr_step(lfsr, white, SG_PSG_VARIANT);
+        s->psg.lfsr = lfsr;
+        s->psg.high[3] = (uint8_t)(lfsr & 1);
+        return;   /* the skip stored the counter; the tick path's store would
+                     bring the block's entry value back */
     } else {
         int v = (lfsr & 1) ? amp : -amp;
         for (unsigned i = 0; i < n; i++) {
             count -= ticks[i];
             if (count <= 0) {
-                do { count += period; lfsr = lfsr_step(lfsr, white); } while (count <= 0);
+                do { count += (int32_t)period; lfsr = psg76489_lfsr_step(lfsr, white, SG_PSG_VARIANT); } while (count <= 0);
                 v = (lfsr & 1) ? amp : -amp;
             }
             mix[i] = (int16_t)(mix[i] + v);
         }
     }
-    s->audio_count[3] = count;
-    s->audio_lfsr = lfsr;
-    s->audio_output[3] = (uint8_t)(lfsr & 1);
+    s->psg.counter[3] = (uint16_t)count;
+    s->psg.lfsr = lfsr;
+    s->psg.high[3] = (uint8_t)(lfsr & 1);
 }
 
 static void produce(sg_psg_t *s, unsigned n) {
@@ -211,12 +183,7 @@ void SG_PSG(audio_render)(uint8_t *buffer, unsigned n) {
 void gg_psg_write(uint8_t value) {
     gg_t *m = &machine;
     gg_audio_catchup();
-    if (value & 128) m->psg_latch = (value >> 4) & 7;
-    const unsigned r = m->psg_latch, ch = r >> 1;
-    if (r & 1) m->psg_volume[ch] = value & 15;
-    else if (ch == 3) { m->psg_noise = value & 7; m->audio_lfsr = 0x8000; }
-    else if (value & 128) m->psg_tone[ch] = (uint16_t)((m->psg_tone[ch] & 0x3f0) | (value & 15));
-    else m->psg_tone[ch] = (uint16_t)((m->psg_tone[ch] & 15) | ((value & 63) << 4));
+    psg76489_write(&m->psg, value, PSG_SEGA_GG);
 }
 #endif
 

@@ -188,7 +188,7 @@ int main(void) {
     unsigned low = 0, high = 0;
     for (unsigned i = 0; i < n; i++) { low += audio[i] < 128; high += audio[i] > 128; }
     REQUIRE(low && high);
-    sg1000_out(0x7f, 0xe0); REQUIRE(machine.audio_lfsr == 0x10000);
+    sg1000_out(0x7f, 0xe0); REQUIRE(machine.psg.lfsr == 0x10000);
     sg1000_reset(); REQUIRE(machine.audio_head == 0 && machine.audio_tail == 0);
     sg1000_audio_render(audio, 512);
     for (unsigned i = 0; i < 512; i++) REQUIRE(audio[i] == 128);

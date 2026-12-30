@@ -123,7 +123,7 @@ static void produce(sg1000_t *m, unsigned n) {
         }
         m->audio_tick_phase = phase;
         if (noisy) {
-            uint32_t lfsr = m->audio_lfsr;
+            uint32_t lfsr = m->psg.lfsr;   /* on the MSX the library's state only carries the AY's noise */
             int32_t count = m->ay_noise_count;
             const int32_t period_n = (int32_t)np * 2;
             for (unsigned i = 0; i < k; i++) {
@@ -131,7 +131,7 @@ static void produce(sg1000_t *m, unsigned n) {
                 while (count <= 0) { count += period_n; lfsr = (lfsr >> 1) | ((((lfsr ^ (lfsr >> 3)) & 1) << 16)); }
                 noise_bit[i] = (uint8_t)(lfsr & 1);
             }
-            m->audio_lfsr = lfsr;
+            m->psg.lfsr = lfsr;
             m->ay_noise_count = (uint16_t)count;
         }
         if (enveloped) {

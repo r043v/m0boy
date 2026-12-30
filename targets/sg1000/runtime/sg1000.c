@@ -132,12 +132,7 @@ void sg1000_out(uint8_t port, uint8_t value) {
     sg1000_t *m = &machine;
     if (port >= 0x40 && port < 0x80) {
         sg1000_audio_catchup();
-        if (value & 128) m->psg_latch = (value >> 4) & 7;
-        unsigned r = m->psg_latch, ch = r >> 1;
-        if (r & 1) m->psg_volume[ch] = value & 15;
-        else if (ch == 3) { m->psg_noise = value & 7; m->audio_lfsr = 0x10000; m->audio_count[3] = 0; m->audio_output[3] = 0; }
-        else if (value & 128) m->psg_tone[ch] = (uint16_t)((m->psg_tone[ch] & 0x3f0) | (value & 15));
-        else m->psg_tone[ch] = (uint16_t)((m->psg_tone[ch] & 15) | ((value & 63) << 4));
+        psg76489_write(&m->psg, value, PSG_TI);
     } else if (port >= 0x80 && port < 0xc0) {
         if (!(port & 1)) {
             vdp_data_write(value);
@@ -244,15 +239,10 @@ void sg1000_reset(void) {
     m->sprites_dirty = 1;
     m->pause = 0;
     memset(m->buttons, 0, sizeof m->buttons);
-    memset(m->psg_tone, 0, sizeof m->psg_tone);
-    memset(m->psg_volume, 15, sizeof m->psg_volume);
-    m->psg_noise = m->psg_latch = 0;
+    psg76489_reset(&m->psg, PSG_TI);
     m->audio_phase = m->audio_tick_phase = 0;
     m->audio_cyc = 0;
     m->audio_head = m->audio_tail = 0;
-    m->audio_lfsr = 0x10000;
-    memset(m->audio_count, 0, sizeof m->audio_count);
-    memset(m->audio_output, 0, sizeof m->audio_output);
     m->interpreted = m->compiled = 0;
 #if SG_MSX
     memset(m->ay_reg, 0, sizeof m->ay_reg);

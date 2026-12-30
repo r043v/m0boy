@@ -1,5 +1,6 @@
 #ifndef M0_SG1000_H
 #define M0_SG1000_H
+#include "psg76489.h"
 #ifndef M0_TL
 #define M0_TL
 #endif
@@ -104,14 +105,12 @@ typedef struct {
     uint8_t sprites_dirty;   /* sprite Y, terminator, size or table changed */
     uint8_t buttons[2], pause;
     uint8_t pal50;           /* 313 lines at 50 Hz */
-    /* SN76489 */
-    uint16_t psg_tone[3];
-    uint8_t psg_volume[4], psg_noise, psg_latch;
-    uint32_t audio_rate, audio_phase, audio_tick_phase, audio_lfsr, audio_cyc;
+    /* SN76489AN (TI), the shared PSG library's state (psg76489.h) */
+    Psg76489 psg;
+    uint32_t audio_rate, audio_phase, audio_tick_phase, audio_cyc;
     uint32_t audio_div, audio_tick_int, audio_tick_frac; /* PSG ticks per sample */
-    int32_t audio_count[4];  /* PSG ticks to the next edge (<= 0: edge due) */
     uint16_t audio_head, audio_tail;
-    uint8_t audio_output[4], audio_buffer[512];
+    uint8_t audio_buffer[512];
     /* Output.  row: SG_OUT_WIDTH RGB565 pixels from palette (true RGB565,
      * the platform converts to its panel format); draw_line
      * selects the source lines that are displayed (others only update

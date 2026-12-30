@@ -1,5 +1,6 @@
 #ifndef M0_GG_H
 #define M0_GG_H
+#include "psg76489.h"
 #ifndef M0_TL
 #define M0_TL
 #endif
@@ -249,14 +250,12 @@ typedef struct {
     uint16_t pal[32];        /* CRAM as RGB565 (panel order, see GG_PANEL_SWAP) */
     uint8_t buttons;
     uint8_t io[7];           /* Game Gear ports 0-6: link port (no partner), stereo */
-    /* SN76489 (Sega variant) */
-    uint16_t psg_tone[3];
-    uint8_t psg_volume[4], psg_noise, psg_latch;
-    uint32_t audio_rate, audio_phase, audio_tick_phase, audio_lfsr, audio_cyc;
+    /* SN76489 (Sega variant), the shared PSG library's state (psg76489.h) */
+    Psg76489 psg;
+    uint32_t audio_rate, audio_phase, audio_tick_phase, audio_cyc;
     uint32_t audio_div, audio_tick_int, audio_tick_frac;
-    int32_t audio_count[4];
     uint16_t audio_head, audio_tail;
-    uint8_t audio_output[4], audio_buffer[512];
+    uint8_t audio_buffer[512];
     /* Output.  draw_line(y), y a VDP line of the window (24-167):
      *   0 not displayed, 1 render into row_out then call row(),
      *   3 render into row_out (the first of two lines that share a row),

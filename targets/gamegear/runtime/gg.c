@@ -583,15 +583,10 @@ void gg_reset(void) {
         memcpy(m->io, io, sizeof io);
         m->io_ctl = 0xff;
     }
-    memset(m->psg_tone, 0, sizeof m->psg_tone);
-    memset(m->psg_volume, 15, sizeof m->psg_volume);
-    m->psg_noise = m->psg_latch = 0;
+    psg76489_reset(&m->psg, PSG_SEGA_GG);
     m->audio_phase = m->audio_tick_phase = 0;
     m->audio_cyc = 0;
     m->audio_head = m->audio_tail = 0;
-    m->audio_lfsr = 0x8000;
-    memset(m->audio_count, 0, sizeof m->audio_count);
-    memset(m->audio_output, 0, sizeof m->audio_output);
     m->interpreted = m->compiled = 0;
     schedule();
 }

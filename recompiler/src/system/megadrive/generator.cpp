@@ -56,6 +56,7 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     for (const char *n : {"m68k_cpu.h", "m68k_time.h", "m68k_trace.h", "m68k_ops.h", "m68k_wait.h", "m68k_interp.h", "m68k_native.h"})
         copy_template(o.targets_dir / "m68k/runtime" / n, src / n);
     copy_template(o.targets_dir / "common/runtime/m0_divide.h", src / "m0_divide.h");
+    copy_template(o.targets_dir / "common/runtime/psg76489.h", src / "psg76489.h");
     copy_template(o.targets_dir / "common/runtime/m0_state_io.h", src / "m0_state_io.h");
     copy_template(o.targets_dir / "common/runtime/m0_train.h", src / "m0_train.h");
     copy_template(o.targets_dir / "common/runtime/m0_partial_cov.h", src / "m0_partial_cov.h");
