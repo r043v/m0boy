@@ -57,8 +57,9 @@ public:
     std::vector<Key> roots() const override {
         std::vector<Key> out;
         for (uint16_t v : { uint16_t(0xFFFC), uint16_t(0xFFFA), uint16_t(0xFFFE) }) {
-            const uint16_t target = uint16_t(rom(v, BANK_FIXED) | (rom(uint16_t(v + 1), BANK_FIXED) << 8));
-            out.push_back(Key{target, BANK_FIXED});
+            const uint8_t at_power = opt_.wide ? 0 : BANK_FIXED;
+            const uint16_t target = uint16_t(rom(v, at_power) | (rom(uint16_t(v + 1), at_power) << 8));
+            out.push_back(Key{target, uint8_t(opt_.wide ? 0 : BANK_FIXED)});
         }
         return out;
     }
@@ -66,7 +67,8 @@ public:
     bool normalize_entry(ProfileEntry& e) const override {
         if (e.pc < 0x8000u) return false;
         uint8_t bank = uint8_t(e.ctx);
-        if (banked() && e.pc >= 0xC000u) bank = BANK_FIXED;
+        if (opt_.wide) bank >>= 1;  /* the profile names 16 KiB banks */
+        else if (banked() && e.pc >= 0xC000u) bank = BANK_FIXED;
         if (!followable(e.pc, bank)) return false;
         e.ctx = bank;
         return true;
@@ -130,7 +132,7 @@ public:
         for (const auto& [at, back] : sites) {
             o << "    case " << hex(at) << ": ";
             const std::string go_to = "goto " + label(*back) + ";";
-            if (banked() && at < 0xC000u)
+            if (opt_.wide || (banked() && at < 0xC000u))
                 o << "if (NES_C.bank == " << hex(back->bank, 2) << ") " << go_to << " break;\n";
             else
                 o << go_to << "\n";
@@ -149,6 +151,7 @@ public:
     std::string lookup_name() const override { return "nes_gen_lookup"; }
     std::string lookup_params() const override { return "uint16_t pc"; }
     std::string lookup_ctx_setup() const override {
+        if (opt_.wide) return "    const uint64_t ctx = NES_C.bank;\n";
         if (banked())
             return "    uint64_t ctx = 0xFFu;\n    if (pc < 0xC000u) ctx = NES_C.bank;\n";
         return "    const uint64_t ctx = 0xFFu;\n";
@@ -169,18 +172,19 @@ private:
 
     void detect_waits();
 
-    bool banked() const { return opt_.prg_size > 0x8000u; }
+    bool banked() const { return opt_.wide || opt_.prg_size > 0x8000u; }
     /* the context control carries from `bank` into `to` */
-    uint8_t ctx_to(uint16_t to, uint8_t bank) const { return banked() && to >= 0xC000u ? BANK_FIXED : bank; }
+    uint8_t ctx_to(uint16_t to, uint8_t bank) const { return !opt_.wide && banked() && to >= 0xC000u ? BANK_FIXED : bank; }
     /* whether the walk can follow at all: on a banked cartridge, a
      * transfer from the fixed window into the $8000-$BFFF window lands on
      * whatever bank is mapped — the coverage's, not a static one */
     bool followable(uint16_t to, uint8_t bank) const {
-        return !banked() || to >= 0xC000u || bank != BANK_FIXED;
+        return !banked() || opt_.wide || to >= 0xC000u || bank != BANK_FIXED;
     }
-    uint8_t byte_ctx(uint16_t at, uint8_t bank) const { return banked() && at >= 0xC000u ? BANK_FIXED : bank; }
+    uint8_t byte_ctx(uint16_t at, uint8_t bank) const { return !opt_.wide && banked() && at >= 0xC000u ? BANK_FIXED : bank; }
     uint8_t rom(uint16_t at, uint8_t bank) const {
         if (!banked()) return prg_[(at - 0x8000u) & (opt_.prg_size - 1)];
+        if (opt_.wide) return prg_[bank * 0x8000u + (at - 0x8000u)];
         if (at >= 0xC000u) return prg_[opt_.prg_size - 0x4000u + (at - 0xC000u)];
         return prg_[bank * 0x4000u + (at - 0x8000u)];
     }
@@ -207,7 +211,7 @@ std::string NesPlatform::host_call_to(const Ins& jsr) const {
     const Ins* back = return_site(jsr);
     if (!back || !to || !to->label || to->region == jsr.region) return "";
     std::string resumed = "NES_C.pc == " + hex(jsr.next) + " && !NES_PENDING(NES_C.p)";
-    if (banked() && jsr.next < 0xC000u) resumed += " && NES_C.bank == " + hex(back->bank, 2);
+    if (opt_.wide || (banked() && jsr.next < 0xC000u)) resumed += " && NES_C.bank == " + hex(back->bank, 2);
     if (opt_.port) {
         /* direct C call to the subroutine's function, resumed by its RTS */
         return "/* direct call to translated function */ if (nes_gen_depth < M0_CALL_DEPTH) { "
@@ -311,7 +315,7 @@ std::string NesPlatform::read(const Ins& in, std::string& pre, std::string& cros
         if (w < 0x2000u) return "ram_[" + hex(w & 0x7FFu, 3) + "]";
         if (w >= 0x8000u) {
             if (!banked()) return hex(rom(uint16_t(w), BANK_FIXED), 2);
-            if (w >= 0xC000u) return hex(rom(uint16_t(w), BANK_FIXED), 2);
+            if (w >= 0xC000u && !opt_.wide) return hex(rom(uint16_t(w), BANK_FIXED), 2);
             /* the switchable window: the bank is the machine's at run time */
             return "nes_prg[NES_C.bank_base + " + hex(w - 0x8000u) + "u]";
         }
@@ -356,6 +360,7 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
     std::string pre, cross, body;
     unsigned cycles = in.info.cycles;
     std::string after;        /* after the budget: an exit the instruction asks for */
+    std::string bank_check;   /* AxROM: leave when the store moved the code */
     auto store = [&](const std::string& value) {
         bool ram, dma;
         const std::string at = address(in, pre, ram, dma);
@@ -375,7 +380,12 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
             const std::string dummy = "(void)nes_gen_rd((uint16_t)((p_ & 0xFF00u) | ((p_ + y) & 0xFFu))); ";
             return dummy + "nes_gen_wr(" + at + ", " + value + ");";
         }
+        if (opt_.wide && (m == Mode::izx || m == Mode::izy ||
+                          ((m == Mode::abs || m == Mode::absx || m == Mode::absy) && w + 0xFFu >= 0x8000u)))
+            /* a mapper write moves the code under the program counter */
+            bank_check = "if (NES_C.bank != " + hex(in.bank, 2) + ") { pc_ = " + hex(in.next) + "; goto out; }";
         if (m == Mode::abs && w >= 0x8000u) {
+            if (opt_.wide) return "nes_bus_write(" + hex(w) + ", " + value + ");";
             if (banked()) {
                 /* the write selects the bank; reached from the switchable
                  * window, the region leaves (the dispatcher resumes under
@@ -640,6 +650,7 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
     o << "; }";
     if (opt_.precise && !opt_.port) o << " if (budget <= 0) { pc_ = " << hex(in.next) << "; goto out; }";
     if (!after.empty()) o << " " << after;
+    if (!bank_check.empty()) o << " " << bank_check;
     o << "\n";
     return false;
 }

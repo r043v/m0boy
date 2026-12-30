@@ -55,6 +55,20 @@ uint8_t nes_bus_read(uint16_t at) {
     return 0; /* the APU's registers and the expander read open bus */
 }
 
+#ifndef NES_MAPPER
+#define NES_MAPPER 0
+#endif
+M0_TL unsigned nes_mapper = NES_MAPPER;
+
+/* AxROM: bits 0-2 pick the 32 KiB bank, bit 4 the single screen's page */
+void nes_axrom_write(uint8_t value) {
+    nes_t *nes = &machine;
+    nes->cpu.bank = (uint8_t)(value & 7u & (nes->cpu.bank_count - 1u));
+    nes->cpu.bank_base = (uint32_t)nes->cpu.bank * 32768u;
+    nes->cpu.fixed_base = nes->cpu.bank_base + 16384u;
+    nes_ppu_set_mirroring(&nes->ppu, 2u + ((value >> 4) & 1u));
+}
+
 void nes_bus_write(uint16_t at, uint8_t value) {
     nes_t *nes = &machine;
     if (at < 0x2000) { nes->ram[at & 0x7FF] = value; return; }
@@ -65,7 +79,9 @@ void nes_bus_write(uint16_t at, uint8_t value) {
         /* UxROM: the write's value is the bank the $8000 window maps (the
          * bus conflict is ignored: the games' write tables agree with the
          * ROM byte); NROM has no register */
-        if (nes->cpu.banked) {
+        if (nes->cpu.wide) {
+            nes_axrom_write(value);
+        } else if (nes->cpu.banked) {
             const unsigned banks = (unsigned)(nes->prg_size / 16384u);
             nes->cpu.bank = (uint8_t)(value & (banks - 1));
             nes->cpu.bank_base = (uint32_t)nes->cpu.bank * 16384u;
@@ -138,12 +154,18 @@ void nes_init(const uint8_t *prg, uint32_t prg_bytes,
     nes->cpu.bank = 0;
     nes->cpu.banked = (uint8_t)(prg_bytes > 32768u);
     nes->cpu.bank_count = (uint8_t)(prg_bytes / 16384u);
+    nes->cpu.wide = (uint8_t)(nes_mapper == 7);
+    if (nes->cpu.wide) {
+        nes->cpu.fixed_base = 16384u;
+        nes->cpu.banked = 1;
+        nes->cpu.bank_count = (uint8_t)(prg_bytes / 32768u);
+    }
     nes->ppu.nametable = nametable;
     nes->ppu.palette = palette;
     nes->ppu.oam = nes->oam;
     nes->ppu.chr = nes->chr;
     nes->ppu.chr_writable = (uint8_t)chr_is_ram;
-    nes->ppu.vertical_mirror = vertical_mirror != 0;
+    nes->ppu.vertical_mirror = nes->cpu.wide ? 2u : vertical_mirror != 0;
 #ifdef NES_PPU_REFERENCE
     nes->ppu.render_row = row_bridge;
     nes->row = 0;

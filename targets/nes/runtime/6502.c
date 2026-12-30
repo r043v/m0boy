@@ -54,7 +54,7 @@ static void nes_cov_trace(const nes6502_t *cpu, uint16_t pc) {
 #ifndef NES_TRACE
 #define rd(cpu, at) (__extension__({ (void)(cpu); uint16_t a_ = (at); \
     a_ < 0x2000u ? ram_[a_ & 0x7FFu] \
-    : a_ >= 0x8000u ? prg_[(a_ & 0x3FFFu) + (a_ >= 0xC000u ? fixed_base_ : cpu->bank_base)] \
+    : a_ >= 0x8000u ? prg_[(a_ & 0x3FFFu) + (a_ >= 0xC000u ? cpu->fixed_base : cpu->bank_base)] \
     : nes_bus_read(a_); }))
 #define wr(cpu, at, v) do { (void)(cpu); uint16_t a_ = (at); \
     if (a_ < 0x2000u) ram_[a_ & 0x7FFu] = (v); else nes_bus_write(a_, (v)); } while (0)
@@ -66,7 +66,7 @@ static void nes_cov_trace(const nes6502_t *cpu, uint16_t pc) {
 #define NES_T_WR(cpu, a_, v) do { if (nes_trace.wr) nes_trace.wr(nes_trace.user, (a_), (v)); } while (0)
 #define rd(cpu, at) (__extension__({ (void)(cpu); uint16_t a_ = (at); \
     uint8_t v_ = a_ < 0x2000u ? ram_[a_ & 0x7FFu] \
-    : a_ >= 0x8000u ? prg_[(a_ & 0x3FFFu) + (a_ >= 0xC000u ? fixed_base_ : cpu->bank_base)] \
+    : a_ >= 0x8000u ? prg_[(a_ & 0x3FFFu) + (a_ >= 0xC000u ? cpu->fixed_base : cpu->bank_base)] \
     : nes_bus_read(a_); \
     NES_T_RD(cpu, a_, v_); v_; }))
 /* the value is evaluated once: ROR/ROL carry side effects must not run twice */
@@ -250,11 +250,11 @@ void nes_coverage_init(unsigned banks) {
     if (!nes_coverage_hits || !nes_coverage_dynamic) { fprintf(stderr, "no memory for coverage\n"); exit(2); }
 }
 #define COVER(pc) do { if ((pc) >= 0x8000u) { \
-    const unsigned slot_ = !cpu->banked ? 0u : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
+    const unsigned slot_ = !cpu->banked ? 0u : cpu->wide ? cpu->bank : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
     uint32_t *hit_ = &nes_coverage_hits[slot_ * 0x8000u + ((pc) - 0x8000u)]; \
     if (!(*hit_)++) nes_coverage_locations++; } } while (0)
 #define COVER_DYNAMIC(pc) do { if ((pc) >= 0x8000u) { \
-    const unsigned slot_ = !cpu->banked ? 0u : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
+    const unsigned slot_ = !cpu->banked ? 0u : cpu->wide ? cpu->bank : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
     nes_coverage_dynamic[slot_ * 0x8000u + ((pc) - 0x8000u)] = 1; } } while (0)
 #else
 #define COVER(pc) do { } while (0)
@@ -271,7 +271,6 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
     const uint8_t *prg_ = cpu->prg;
     /* the fixed window never moves; the bank at $8000 does, mid-slice
      * (a banked game's write to $8000-$FFFF): read cpu->bank_base live */
-    const uint32_t fixed_base_ = cpu->fixed_base;
     uint32_t left;
 #ifndef NES_NATIVE
     const int to_transfer = 0;
@@ -317,7 +316,7 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
 #endif
             const uint8_t op = (__extension__({ uint16_t a_ = (uint16_t)pc_; \
                 a_ < 0x2000u ? ram_[a_ & 0x7FFu] \
-                : prg_[(a_ & 0x3FFFu) + (a_ >= 0xC000u ? fixed_base_ : cpu->bank_base)]; }));
+                : prg_[(a_ & 0x3FFFu) + (a_ >= 0xC000u ? cpu->fixed_base : cpu->bank_base)]; }));
             if (nes_trace.step) {
                 /* the loop keeps pc, s and cycles in locals: sync them so a
                  * hook (and any snapshot it takes) sees the exact state */

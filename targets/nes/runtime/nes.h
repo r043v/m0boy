@@ -81,6 +81,14 @@ typedef struct {
     void *host;
 } nes_t;
 
+/* The iNES mapper number, set before nes_init (NES_MAPPER by default): the
+ * sizes alone do not tell AxROM from UxROM. */
+#ifndef M0_TL
+#define M0_TL   /* -DM0_TL=__thread: one machine per worker thread */
+#endif
+extern M0_TL unsigned nes_mapper;
+void nes_axrom_write(uint8_t value);
+
 /* NROM: prg 16 or 32 KiB, chr 8 KiB, vertical_mirror from iNES flags 6. */
 #ifndef M0_TL
 #define M0_TL

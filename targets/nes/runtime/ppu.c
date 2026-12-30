@@ -100,6 +100,7 @@ void nes_ppu_reset(nes_ppu_t *ppu) {
  * mirroring (vertical mirroring mirrors horizontally, and conversely). */
 static uint16_t mirror(nes_ppu_t *ppu, uint16_t at) {
     at &= 0x0FFF;
+    if (ppu->vertical_mirror >= 2) return (uint16_t)((at & 0x03FF) | (ppu->vertical_mirror - 2) << 10);
     if (ppu->vertical_mirror) return (uint16_t)(at & 0x07FF);
     return (uint16_t)((at & 0x03FF) | ((at & 0x0800) >> 1));
 }
@@ -347,6 +348,12 @@ void nes_ppu_state_loaded(nes_ppu_t *ppu) {
 #endif
 }
 
+void nes_ppu_set_mirroring(nes_ppu_t *ppu, unsigned mode) {
+    if (ppu->vertical_mirror == mode) return;
+    ppu->vertical_mirror = mode;
+    nt_writes++; /* the cached tile row read the other page */
+}
+
 void nes_ppu_set_chr(nes_ppu_t *ppu, const uint8_t *chr) {
     if (ppu->chr == chr) return;
     ppu->chr = chr;
@@ -361,7 +368,8 @@ static void nes_ppu_tile_row(const nes_ppu_t *ppu) {
     unsigned cx = v & 31;
     const unsigned cy = (v >> 5) & 31, table = (v >> 10) & 3;
     unsigned half, other;
-    if (ppu->vertical_mirror) { half = table & 1; other = half ^ 1; }
+    if (ppu->vertical_mirror >= 2) { half = other = ppu->vertical_mirror - 2; }
+    else if (ppu->vertical_mirror) { half = table & 1; other = half ^ 1; }
     else { half = table >> 1; other = half; }
     const uint8_t *chr = ppu->chr + ((ppu->ctrl & CTRL_BG_PAGE) ? 0x1000 : 0);
     const unsigned yshift = (cy & 2) << 1;
@@ -724,9 +732,9 @@ static void render_line(nes_ppu_t *ppu, unsigned line) {
 #endif
         for (unsigned t = 0; t < 33; t++) {
             const unsigned at = (unsigned)((0x2000 + table) | (coarse_y << 5) | coarse_x);
-            const uint8_t tile = nt[vm ? at & 0x07FF : (at & 0x03FF) | ((at & 0x0800) >> 1)];
+            const uint8_t tile = nt[vm >= 2 ? (at & 0x03FF) | (vm - 2) << 10 : vm ? at & 0x07FF : (at & 0x03FF) | ((at & 0x0800) >> 1)];
             const unsigned aa = (at & 0x2C00) | 0x03C0 | ((coarse_y & 0x1C) << 1) | ((coarse_x & 0x1C) >> 2);
-            const uint8_t attr = nt[vm ? aa & 0x07FF : (aa & 0x03FF) | ((aa & 0x0800) >> 1)];
+            const uint8_t attr = nt[vm >= 2 ? (aa & 0x03FF) | (vm - 2) << 10 : vm ? aa & 0x07FF : (aa & 0x03FF) | ((aa & 0x0800) >> 1)];
             const unsigned shift = ((coarse_x & 2) | ((coarse_y & 2) << 1));
             const unsigned c = ((attr >> shift) & 3) << 4;
             const unsigned pattern = page + tile * 16 + fine_y;

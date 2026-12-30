@@ -32,7 +32,8 @@ typedef struct {
     uint32_t fixed_base;
     uint8_t bank;
     uint8_t banked;
-    uint8_t bank_count; /* the PRG's 16 KiB banks (1 when unbanked) */
+    uint8_t bank_count; /* the PRG's banks (1 when unbanked): 16 KiB, or 32 KiB when wide */
+    uint8_t wide;       /* AxROM: the whole $8000-$FFFF window switches */
 } nes6502_t;
 
 /* p: N V - B D I Z C */

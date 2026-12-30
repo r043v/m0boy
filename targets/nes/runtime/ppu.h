@@ -70,6 +70,8 @@ typedef struct {
 
 void nes_ppu_reset(nes_ppu_t *ppu);
 /* A cartridge CHR bank switch: the patterns under $2000 change at once. */
+/* 0 horizontal, 1 vertical, 2 and 3 the single screen's page */
+void nes_ppu_set_mirroring(nes_ppu_t *ppu, unsigned mode);
 void nes_ppu_set_chr(nes_ppu_t *ppu, const uint8_t *chr);
 uint8_t nes_ppu_read(nes_ppu_t *ppu, unsigned reg);
 void nes_ppu_write(nes_ppu_t *ppu, unsigned reg, uint8_t value);

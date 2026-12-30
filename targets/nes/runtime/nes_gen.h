@@ -156,6 +156,7 @@ static inline __attribute__((always_inline)) void nes_gen_port_io_wr(uint16_t at
 }
 static inline __attribute__((always_inline)) void nes_gen_port_bank_write(uint8_t v) {
     nes6502_t *c = &machine.cpu;
+    if (c->wide) { nes_axrom_write(v); return; }
     if (!c->banked) return;
     const unsigned banks = (unsigned)(machine.prg_size / 16384u);
     c->bank = (uint8_t)(v & (banks - 1u));

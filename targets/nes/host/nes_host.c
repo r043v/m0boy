@@ -261,6 +261,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     prg_bytes = header[4] * 16384u; chr_bytes = header[5] * 8192u;
+    nes_mapper = (unsigned)((header[7] & 0xf0) | (header[6] >> 4));
     prg = malloc(prg_bytes); chr = malloc(chr_bytes ? chr_bytes : 8192);
     if (fread(prg, 1, prg_bytes, file) != prg_bytes) { fprintf(stderr, "truncated PRG\n"); return 2; }
     if (chr_bytes && fread(chr, 1, chr_bytes, file) != chr_bytes) { fprintf(stderr, "truncated CHR\n"); return 2; }
@@ -363,6 +364,7 @@ int main(int argc, char **argv) {
                 const uint32_t pc = 0x8000u + i;
                 uint32_t at;
                 if (!banks) at = (pc - base) & (prg_bytes - 1u);
+                else if (machine.cpu.wide) at = slot * 32768u + (pc - 0x8000u);
                 else if (slot < banks) at = slot * 16384u + (pc - 0x8000u);
                 else at = prg_bytes - 16384u + (pc - 0xC000u);
                 const unsigned flags = 1u | 32u | (nes_coverage_dynamic[slot * 0x8000u + i] ? 2u : 0u);

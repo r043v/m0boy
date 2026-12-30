@@ -634,12 +634,117 @@ def cnrom(work):
     return reference
 
 
+AXROM = """
+reset:
+        sei
+        cld
+        ldx #$ff
+        txs
+        lda #0
+        sta $2000
+        sta $2001
+        sta $11
+        sta $12
+main:
+        jsr k
+        lda #$11        ; bank 1, page 1: the next instruction is bank 1's
+        sta $8000
+        jsr k
+        lda #0
+        sta $8000
+        inc $12
+        lda $12
+        cmp #20
+        bne main
+        lda #$20        ; page 0 takes 5 ...
+        sta $2006
+        lda #0
+        sta $2006
+        lda #5
+        sta $2007
+        lda #$10        ; ... page 1 takes 9
+        ldx #0
+        sta $8000,x
+        lda #$20
+        sta $2006
+        lda #0
+        sta $2006
+        lda #9
+        sta $2007
+        lda #0
+        sta $8000
+        lda #$28        ; page 0 everywhere
+        sta $2006
+        lda #0
+        sta $2006
+        lda $2007
+        lda $2007
+        cmp #5
+        bne bad
+        lda $11         ; 20 * (1 + 3 + 2 + 4)
+        cmp #$c8
+        bne bad
+        ldx #$16        ; red
+        jmp show
+bad:
+        ldx #$12        ; blue
+show:
+        lda #$3f
+        sta $2006
+        lda #0
+        sta $2006
+        stx $2007
+        lda #$08
+        sta $2001
+idle:
+        jmp idle
+k:
+        clc
+        lda #1          ; per bank
+        adc $9000
+        clc
+        adc $11
+        sta $11
+        rts
+"""
+
+
+def axrom(work):
+    """two 32 KiB banks: the switch moves the running code, a subroutine and
+    a table; the mirroring bit picks the single screen's page"""
+    code, labels = assemble(AXROM)
+    prg = b""
+    for bank in (0, 1):
+        page = bytearray(code.ljust(32768, b"\xEA"))
+        page[labels["k"] - 0x8000 + 2] = 1 + bank
+        page[0x1000] = 3 + bank
+        page[-6:] = bytes([labels["idle"] & 0xFF, labels["idle"] >> 8]) + bytes([0x00, 0x80]) * 2
+        prg += bytes(page)
+    rom = work / "axrom.nes"
+    rom.write_bytes(bytes([0x4E, 0x45, 0x53, 0x1A, 4, 0, 0x70, 0x00] + [0] * 8) + prg)
+    frames = ("--frames", "30")
+    host = project(rom, work / "axrom-interp", "--nes-interp")
+    reference = run_hash(run(host, *frames, "--ppm", work / "axrom.ppm"))
+    px = (work / "axrom.ppm").read_bytes().split(b"\n255\n", 1)[1][:3]
+    assert px[0] > 150 and px[2] < 100, f"AxROM checks failed: {tuple(px)}"
+    coverage = work / "axrom.cov"
+    run(host, *frames, "--coverage", coverage)
+    banks = {l.split()[0] for l in coverage.read_text().splitlines() if l and not l.startswith("#")}
+    assert {"00", "02"} <= banks, f"coverage banks: {banks}"
+    for name, options in (("static", ()), ("profiled", ("--coverage", coverage))):
+        host = project(rom, work / f"axrom-{name}", "--meta-precise", *options)
+        native = run_hash(run(host, *frames))
+        assert native == reference, f"AxROM {name} {native} != interpreter {reference}"
+    return reference
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix="nes_e2e_"))
     h = picture(work)
     r = recompiler(work)
     u = unrom(work)
     cnrom(work)
+    axrom(work)
     p = pokitto(work)
     print("ok: NES e2e (picture stable", h + "; recompiled precise = interpreter", r + ", static and profiled; UNROM",
           u + "; Pokitto", p + ")")
