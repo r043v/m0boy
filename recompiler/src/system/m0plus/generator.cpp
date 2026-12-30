@@ -476,6 +476,8 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
             shared.push_back(runtime_dir / "lpc11u68.h");
             shared.push_back(runtime_dir / "lpc11u68.c");
             shared.push_back(host);
+            shared.push_back(runtime_dir / "m0_domains.h");   // the host's desync capture
+            shared.push_back(runtime_dir / "samd21.h");
             shared.push_back(runtime_dir / "m0_machine_native.c");
             shared.push_back(runtime_dir / "m0_native_glue.h");
         }

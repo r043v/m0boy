@@ -11,8 +11,11 @@
  * --input holds "frame mask" lines (mask in hex, LPC_BTN_*): the pad from
  * that frame on.  --sd (or a bare file name) puts a raw card image in the
  * slot, written in place; --eeprom and --flash keep what the firmware writes
- * there.  The last line is a hash of the state, the pictures and the sound. */
+ * there.  The last line is a hash of the state, the pictures and the sound.
+ * --capture FILE [--capture-every N] writes a DRP1 stream of the board's state
+ * every N instructions, for `deepeel desync ingest --aligned`. */
 #include "lpc11u68.h"
+#include "m0_domains.h"
 #include "m0_host_files.h"
 #ifndef M0_NO_SDL
 #include "m0_window.h"
@@ -35,16 +38,32 @@ static uint32_t hash_bytes(uint32_t h, const void *data, size_t size) {
     while (size--) h = (h ^ *p++) * 0x01000193u;
     return h;
 }
+static void put32(FILE *f, uint32_t v) { for (unsigned i = 0; i < 4; ++i) fputc((v >> (8 * i)) & 255u, f); }
+/* One DRP1 frame; frames count from 1 (`ingest` skips frame 0). */
+static void capture_frame(FILE *f, uint32_t frame) {
+    M0Domain d[M0_DOMAINS_MAX];
+    const unsigned n = m0_board_domains(&board.m, &board, NULL, d);
+    uint32_t size = 2;
+    for (unsigned i = 0; i < n; ++i) size += 1u + (uint32_t)strlen(d[i].name) + 4u + (uint32_t)d[i].len;
+    put32(f, frame); put32(f, size);
+    fputc((int)n, f); fputc(0, f);
+    for (unsigned i = 0; i < n; ++i) {
+        fputc((int)strlen(d[i].name), f); fputs(d[i].name, f);
+        put32(f, (uint32_t)d[i].len); fwrite(d[i].data, 1, d[i].len, f);
+    }
+}
 #define HASH(field) (hash = hash_bytes(hash, &final_state.field, sizeof final_state.field))
 
 static int usage(const char *name) {
     fprintf(stderr, "usage: %s [--frames N | --steps N] [--window] [--interp] [--input FILE] [--sd card.img]\n"
-                    "       [--eeprom FILE] [--flash FILE] [--ppm FILE] [--wav FILE] [--rate HZ]\n", name);
+                    "       [--eeprom FILE] [--flash FILE] [--ppm FILE] [--wav FILE] [--rate HZ]\n"
+                    "       [--capture FILE [--capture-every N]]\n", name);
     return 2;
 }
 
 int main(int argc, char **argv) {
-    uint64_t steps = 0, frames = 0;
+    uint64_t steps = 0, frames = 0, every = 1;
+    FILE *capture = 0;
     int interpret = 0, keep_window = 0;
     unsigned rate = 22050;
     FILE *input = 0, *wf = 0, *image_file = 0;
@@ -55,6 +74,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--window")) keep_window = 1;
         else if (!strcmp(argv[i], "--steps") && more) steps = strtoull(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--frames") && more) frames = strtoull(argv[++i], 0, 0);
+        else if (!strcmp(argv[i], "--capture") && more) {
+            if (!(capture = fopen(argv[++i], "wb"))) { perror(argv[i]); return 2; }
+            fputs("DRP1", capture);
+        } else if (!strcmp(argv[i], "--capture-every") && more) every = strtoull(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--sd") && more) card = argv[++i];
         else if (!strcmp(argv[i], "--eeprom") && more) eeprom_path = argv[++i];
         else if (!strcmp(argv[i], "--flash") && more) flash_path = argv[++i];
@@ -68,7 +91,7 @@ int main(int argc, char **argv) {
         else return usage(argv[0]);
     }
     const int window = keep_window || (!steps && !frames);
-    if (!rate || rate > 96000) return usage(argv[0]);
+    if (!every || !rate || rate > 96000) return usage(argv[0]);
     if (lpc11u68_init(&board, m0_rom, m0_rom_size)) { fputs("cannot start the board\n", stderr); return 1; }
     lpc11u68_screen(&board, pixels);
     memset(flash, 0xff, sizeof flash);
@@ -118,10 +141,12 @@ int main(int argc, char **argv) {
         lpc11u68_buttons(&board, pressed);
         lpc11u68_audio_frame(&board);
         while (board.frames == frame && !board.m.cpu.fault && (!steps || done < steps)) {
-            const uint64_t left = steps ? steps - done : UINT32_MAX;
+            uint64_t left = steps ? steps - done : UINT32_MAX;
+            if (capture && every - done % every < left) left = every - done % every;
             const uint32_t ran = interpret ? 0 : m0_native_run(&board.m.cpu, left > UINT32_MAX ? UINT32_MAX : (uint32_t)left);
             if (ran) { native += ran; done += ran; }
             else { m0_cpu_step(&board.m.cpu); ++done; }
+            if (capture && done % every == 0) { m0_machine_sync(&board.m); capture_frame(capture, (uint32_t)(done / every)); }
         }
         if (board.frames == frame) break;       /* the step budget ran out */
         phase += rate;
@@ -173,6 +198,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "cannot write %s\n", eeprom_path);
     if (input) fclose(input);
     if (wf) fclose(wf);
+    if (capture && fclose(capture)) { perror("capture"); return 1; }
     if (image_file) fclose(image_file);
     printf("run_hash=%08x steps=%llu native=%llu pc=%08x fault=%u bus_fault=%u frames=%llu "
            "image_hash=%08x audio_hash=%08x\n",
