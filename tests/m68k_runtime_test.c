@@ -69,6 +69,42 @@ static unsigned constant_shifts(void) {
     return wrong;
 }
 
+/* Motorola MC68000UM, sections 6 and 8. The platform has already
+ * accepted the interrupt. Use literal vector offsets and inspect the
+ * frame as bytes before RTE can hide a matching push/pop error. */
+static void check_autovectors(void) {
+    static const uint16_t vectors[] = {0x64, 0x68, 0x6c, 0x70, 0x74, 0x78, 0x7c};
+    static const uint16_t rte[] = {0x4e73};
+    for (unsigned i = 0; i < 7; ++i) {
+        m68k_wr16(&cpu, vectors[i], (uint16_t)(0x10 + i));
+        m68k_wr16(&cpu, vectors[i] + 2, 0x1000);
+    }
+    for (unsigned supervisor = 0; supervisor <= 1; ++supervisor) {
+        for (unsigned level = 1; level <= 7; ++level) {
+            boot(rte, 1);
+            const uint16_t saved = (supervisor ? 0xa015u : 0x8015u) | ((level - 1) << 8);
+            cpu.sr = saved;
+            cpu.pc = 0x345678;
+            cpu.a[7] = supervisor ? 0x8000 : 0x6000;
+            cpu.usp = supervisor ? 0x6000 : 0x8000;
+            memset(ram + 0x7ffa, 0xcc, 6);
+            m68k_interrupt(&cpu, level);
+            CHECK("IRQ vector", cpu.pc, ((0xfu + level) << 16) | 0x1000u);
+            CHECK("IRQ live SR", cpu.sr, 0x2015u | (level << 8));
+            CHECK("IRQ SSP", cpu.a[7], 0x7ffa);
+            CHECK("IRQ USP", cpu.usp, 0x6000);
+            CHECK("IRQ clocks", cpu.cycles, 44);
+            const uint8_t frame[] = {(uint8_t)(saved >> 8), 0x15, 0, 0x34, 0x56, 0x78};
+            CHECK("IRQ frame", memcmp(ram + 0x7ffa, frame, sizeof frame) == 0, 1);
+            m68k_step_interp(&cpu);
+            CHECK("RTE PC", cpu.pc, 0x345678);
+            CHECK("RTE SR", cpu.sr, saved);
+            CHECK("RTE active stack", cpu.a[7], supervisor ? 0x8000 : 0x6000);
+            CHECK("RTE other stack", cpu.usp, supervisor ? 0x6000 : 0x8000);
+        }
+    }
+}
+
 int main(void) {
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */
@@ -98,6 +134,7 @@ int main(void) {
     boot(sum, 0);
     device_region(&cpu);
     CHECK("device", device_writes, 1);
+    check_autovectors();
     CHECK("constant shifts", constant_shifts(), 0);
     if (!failures) puts("m68k runtime: ok");
     return failures != 0;
