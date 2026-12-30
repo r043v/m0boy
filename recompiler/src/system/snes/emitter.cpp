@@ -1090,12 +1090,12 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         std::string pre2;
         const std::string at = ea(in, pre2);
         if (!pre2.empty()) pre += pre2;
-        if (opt_.port && in.info.mode == Mode::abs) {
+        const bool wide = (op == Op::sta || op == Op::stz) ? !mf : !xf;
+        if (opt_.port && !wide && in.info.mode == Mode::abs) {
             const uint32_t w = uint32_t(ctx_dbr(in.ctx)) << 16 | (in.o[0] | in.o[1] << 8);
             if ((w & 0x400000u) == 0 && (w & 0xFFFFu) >= 0x2000u && (w & 0xFFFFu) < 0x6000u)
                 return "snes_gen_port_wr_s(" + hex24(w) + "u, (uint8_t)(" + value + "), &slow_);";
         }
-        const bool wide = (op == Op::sta || op == Op::stz) ? !mf : !xf;
         if (!wide) return "SNES_WR(" + at + ", (uint8_t)(" + value + "));";
         /* Absolute and long operands can span banks. */
         return absolute || m == Mode::long_ || m == Mode::longx

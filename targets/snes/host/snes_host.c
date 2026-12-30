@@ -53,6 +53,16 @@ static void snes_sync_log_stop(uint32_t pc24, uint32_t cycles, uint32_t slow)
     if (sync_log) fprintf(sync_log, "st %llu %06x\n", (unsigned long long)(6ULL * cycles + slow), pc24);
 }
 
+/* --io-log: the hardware accesses in --sync-log's format, the access in the place
+ * of the address, so that `deepeel desync syncpoints` compares two runs whose
+ * times differ (a port against --interp) */
+static FILE *io_log;
+static uint32_t io_count;
+static void snes_io_log(uint32_t access)
+{
+    fprintf(io_log, "sp %u %06x\n", ++io_count, (unsigned)access);
+}
+
 /* the 65816 interpreter calls these every instruction when the build
  * defines SNES_TRACE (the generated host projects do); --coverage dumps
  * them.  The context bytes of the instruction (up to four an address) and
@@ -250,7 +260,7 @@ static void explore_play(unsigned count) {
 
 
 int main(int argc, char **argv) {
-    const char *rom_path = 0, *input_path = 0, *input2_path = 0, *coverage = 0, *capture = 0, *wav_path = 0, *sync_path = 0;
+    const char *rom_path = 0, *input_path = 0, *input2_path = 0, *coverage = 0, *capture = 0, *wav_path = 0, *sync_path = 0, *io_path = 0;
     const char *firmware = 0;
     const char *sa1_trace_path = 0;
     unsigned frames = 60;
@@ -272,6 +282,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--wram") && i + 1 < argc) wram_dump = (unsigned)strtoul(argv[++i], 0, 16);
         else if (!strcmp(argv[i], "--rom-trace-out") && i + 1 < argc) rom_trace_path = argv[++i];
         else if (!strcmp(argv[i], "--sync-log") && i + 1 < argc) sync_path = argv[++i];
+        else if (!strcmp(argv[i], "--io-log") && i + 1 < argc) io_path = argv[++i];
         else if (m0xh_arg(&xh, argc, argv, &i)) { /* --explore, --random */ }
         else rom_path = argv[i];
     }
@@ -354,6 +365,11 @@ int main(int argc, char **argv) {
         if (!sync_log) { fprintf(stderr, "cannot write %s\n", sync_path); return 2; }
         snes_sync_trace = snes_sync_log;
         snes_sync_stop_trace = snes_sync_log_stop;
+    }
+    if (io_path) {
+        io_log = fopen(io_path, "w");
+        if (!io_log) { fprintf(stderr, "cannot write %s\n", io_path); return 2; }
+        snes_io_trace = snes_io_log;
     }
     pc_input_t script = {0};
     if (input_path && !pc_input_load(&script, input_path, names, 12)) return 2;

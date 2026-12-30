@@ -315,6 +315,16 @@ static inline void virt_io(void) {
 uint32_t snes_cpu_access_ticks(int write) {
     return snes_cur_fetch_master + snes_cur_bus_master + (write ? 6u : 2u);
 }
+void (*snes_io_trace)(uint32_t access); /* register << 8 | value */
+
+/* the main CPU's register writes, without their times (the values read back
+ * depend on the time, which a port does not keep) */
+static inline void io_trace(const snes_cpu_t *c, uint32_t at, uint8_t v) {
+    const uint32_t reg = at & 0xFFFFu;
+    if (snes_io_trace && c == &machine.cpu && !(at & 0x400000u) && reg >= 0x2100u && reg < 0x4400u)
+        snes_io_trace(reg << 8 | v);
+}
+
 static inline uint8_t timed_read(snes_cpu_t *c, uint32_t at) {
     snes_virt_read_begin(c, at, 6u + snes_speed_extra(at));
     if (!c->vec_custom)
@@ -357,6 +367,7 @@ static inline void timed_write(snes_cpu_t *c, uint32_t at, uint8_t v) {
         machine.cpu_wait_addr = 0;
     if (!c->vec_custom)
         c->slow += machine.s9x_idle_skip ? s9x_memory_speed(at) : snes_speed_extra(at);
+    io_trace(c, at, v);
     snes_bus_write(at, v);
     if (c == &machine.cpu) {
         snes_cur_bus_master += 6u;
