@@ -300,7 +300,7 @@ uint32_t md_full_gens_dma_line(MdFull *m) { return m->gdma_rem ? gens_update_dma
 /* A 68K DMA can straddle vertical blank. Count whole transfers in each
  * active line and in the remaining blank, including across frame wraps. */
 static void gpgx_dma_wait(MdFull *m, unsigned words) {
-    unsigned now = m->frame_cycles * 7u;
+    unsigned now = vdp_master_time(m);
     const unsigned begin = now, lines = md_frame_lines(m);
     const int wide = m->vdp_reg[12] & 1;
     while (words) {
@@ -317,7 +317,14 @@ static void gpgx_dma_wait(MdFull *m, unsigned words) {
         words -= capacity;
         now += span;
     }
-    unsigned wait = (now - begin + 6u) / 7u;
+    unsigned wait;
+    if (md_gpgx_clock(m)) {
+        wait = now / 7u - m->frame_cycles;
+        m->clock_off = (uint8_t)(now % 7u);
+        m->slice_limit = 0; /* Recompute the CPU deadline after the phase change. */
+    } else {
+        wait = (now - begin + 6u) / 7u;
+    }
     m->cycles += wait;
     m->frame_cycles += wait;
 }

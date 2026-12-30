@@ -413,6 +413,35 @@ static void test_wake(void) {
     if (f) fclose(f);
 }
 
+static void test_gpgx_dma_phase(void) {
+    for (unsigned phase = 0; phase < 7; ++phase) {
+        boot();
+        md.mul_fixed = md.exact_clock = 0;
+        md.gpgx_bus = 1;
+        md.line_master = 3420;
+        md.clock_off = phase;
+        reg(1, 0x54);
+        reg(12, 0x81);
+        md.frame_cycles = 490;
+        unsigned start = md.cycles;
+        /* Two separate H40 VRAM transfers, each 3420 / 9 clocks. */
+        for (unsigned n = 1; n <= 2; ++n) {
+            reg(19, 1);
+            command(0x21, 0x100);
+            unsigned end = 3430 + phase + n * 380;
+            CHECK("DMA master time", md.frame_cycles * 7 + md.clock_off, end);
+            CHECK("DMA CPU charge", md.cycles - start, end / 7 - 490);
+        }
+        reg(12, 0);
+        /* At 6412 + phase only phase zero has room for a full word. */
+        md.frame_cycles = 916;
+        md.clock_off = phase;
+        reg(19, 1);
+        command(0x21, 0x100);
+        CHECK("DMA line capacity", md.frame_cycles * 7 + md.clock_off, phase ? 6840 + 427 : 6840);
+    }
+}
+
 static void test_gpgx_vdp_phase(void) {
     for (unsigned phase = 0; phase < 7; ++phase) {
         boot();
@@ -489,6 +518,7 @@ int main(void) {
     test_z80_bus_wait();
     test_gpgx_clock();
     test_gpgx_vdp_phase();
+    test_gpgx_dma_phase();
     printf("megadrive_full_bus: %d failure(s)\n", failures);
     return failures != 0;
 }

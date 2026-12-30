@@ -95,10 +95,12 @@ static unsigned irq_latched_level(const MdFull *m) {
     return 0;
 }
 
-static void run_slice(MdFull *m, uint32_t end, int native) {
+static void run_until(MdFull *m, uint32_t end, int native, uint32_t master_end) {
     static int latency = -1;
     if (latency < 0) latency = getenv("MD_IRQ_IMMEDIATE") == NULL;   /* default: the reference latency */
-    while (m->frame_cycles < end && !m->fault) {
+    while (!m->fault) {
+        if (master_end) end = (master_end + 6u - m->clock_off) / 7u;
+        if (m->frame_cycles >= end) break;
         if (latency && !m->stopped) {
             const unsigned latched = irq_latched_level(m);
             if (latched) {
@@ -117,6 +119,10 @@ static void run_slice(MdFull *m, uint32_t end, int native) {
         if (native) md_full_step_native(m); else md_full_step_interp(m);
         if (m->instructions > 2000000000u) { m->fault = 6; break; }
     }
+}
+
+static void run_slice(MdFull *m, uint32_t end, int native) {
+    run_until(m, end, native, 0);
 }
 
 enum { LINE_CYCLES = 488 };
@@ -158,7 +164,8 @@ static inline __attribute__((always_inline)) void md_frame_run(MdFull *m, int na
         { static int vd = -1; if (vd < 0) vd = getenv("DP_MD_VINT_DELAY") ? atoi(getenv("DP_MD_VINT_DELAY")) : 0;
           if (line == vint && m->irq_pending && (vd || m->gpgx_bus)) {
               m->irq_pending = 0;
-              run_slice(m, m->gpgx_bus ? (vint * 3420u + 788u + 6u - (md_gpgx_clock(m) ? m->clock_off : 0u)) / 7u : (uint32_t)vd, native);
+              if (md_gpgx_clock(m)) run_until(m, 0, native, vint * 3420u + 788u);
+              else run_slice(m, m->gpgx_bus ? (vint * 3420u + 788u + 6u) / 7u : (uint32_t)vd, native);
               m->irq_pending = 1;   /* Re-enter the delay on a budget cut. */
           } }   /* Gens raises the V-int 128 cycles into its line */
         { static MdFrameSel vsel2; if (line == 0 && md_frame_sel(&vsel2, "DP_MD_VDBG2", m->frames)) fprintf(stderr, "F f=%u pc=%x sr=%x r1=%x pend=%d\n", (unsigned)m->frames, (unsigned)m->pc, (unsigned)m->sr, m->vdp_reg[1], m->irq_pending); }
@@ -191,7 +198,8 @@ static inline __attribute__((always_inline)) void md_frame_run(MdFull *m, int na
             if (!m->fault) { m->gdma_done = m->frames * lines + line + 1u;
                 if (m->gdma_rem) { const uint32_t st = md_full_gens_dma_line(m); m->cycles += st; m->frame_cycles += st; } }
         }
-        run_slice(m, md_line_end(m, line), native);
+        if (md_gpgx_clock(m)) run_until(m, 0, native, (line + 1u) * 3420u);
+        else run_slice(m, md_line_end(m, line), native);
 #ifdef MD_TRACE
         if (m->fault) break;   /* a budget cut inside the line: its end runs once, when it really finishes */
 #endif
