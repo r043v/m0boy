@@ -6,6 +6,7 @@ and idles on a self-branch.  The port build must resolve constant I/O ports,
 list its waits and match the faithful build and --interp picture and state."""
 from __future__ import annotations
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +30,11 @@ def build(cli, work, tag, rom, cov, options):
     b = work / (tag + '_build')
     run('cmake', '-G', 'Ninja', '-S', p / 'host', '-B', b, '-DCMAKE_BUILD_TYPE=Release')
     run('cmake', '--build', b)
+    # the window is built without SNES_TRACE: the harness alone does not prove it compiles
+    if shutil.which('pkg-config') and subprocess.run(['pkg-config', '--exists', 'sdl2']).returncode == 0:
+        w = work / (tag + '_window')
+        run('cmake', '-G', 'Ninja', '-S', p, '-B', w, '-DCMAKE_BUILD_TYPE=Release')
+        run('cmake', '--build', w)
     return p, b / (tag + '_host'), out
 
 

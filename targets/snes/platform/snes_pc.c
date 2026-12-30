@@ -74,6 +74,7 @@ static void trace_append(uint8_t *block, uint32_t *fill, const void *data, unsig
     *fill += n;
 }
 
+#ifdef SNES_TRACE /* the sinks only exist in such a build; without it the capture holds the audio alone */
 static void trace_dsp_write(void *ctx, uint8_t reg, uint8_t value) {
     (void)ctx;
     uint8_t e[16] = {0};
@@ -82,6 +83,7 @@ static void trace_dsp_write(void *ctx, uint8_t reg, uint8_t value) {
     e[12] = value;
     trace_append(trace_events, &events_fill, e, sizeof e);
 }
+#endif
 
 static void trace_frame(const int16_t *pcm, unsigned slots) {
     if (!trace_on) return;
@@ -163,7 +165,10 @@ int main(int argc, char **argv) {
 
     snes_init(snes_rom, SNES_ROM_SIZE, SNES_MAP, SNES_SRAM_BYTES, SNES_DSP1, SNES_SA1, SNES_FX, SNES_SDD1);
     snes_firmware_load(0, argv[0]);
-    if ((trace_on = m0_desync_on())) snes_sinks.dsp_write = trace_dsp_write;
+    trace_on = m0_desync_on();
+#ifdef SNES_TRACE
+    if (trace_on) snes_sinks.dsp_write = trace_dsp_write;
+#endif
     /* a played session keeps its battery beside the program; a bounded or
      * scripted run starts blank unless --save names a file */
     static char default_save[1024];

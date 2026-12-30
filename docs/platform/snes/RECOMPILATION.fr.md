@@ -51,6 +51,8 @@ Le chantier « portage natif du son » (plan dans deepeel,
   compare (`--layout s16,s16`, `--write-kind 4`, ports $00-$7F).  Une rangée
   perdue (bloc plein) est comptée et signalée en fin de course, jamais
   silencieuse.
+- La fenêtre générée n'est pas construite avec `SNES_TRACE` : sa capture porte le bloc « audio » seul (les
+  écritures du DSP demandent le harnais, ou une fenêtre construite avec `-DSNES_TRACE`).
 - Le générateur copie `m0_desync.h` dans `src/` : le projet généré (fenêtre)
   comme le harnais produit la même trace.
 
