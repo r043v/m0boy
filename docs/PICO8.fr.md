@@ -144,9 +144,13 @@ change de mode d'affichage.
   gourmandes en RAM.
 - `reset` et `run` (sans paramètre) : `run` relance la cartouche.
 - **Non pris en charge** (la cartouche est compilée, l'appel arrête le jeu) :
-  `cstore`, `tline`, `rrect`,
-  `load`. Le compilateur signale les globales lues
-  sans être définies.
+  `cstore`, `load`. Le compilateur signale les globales lues sans être définies.
+- `rrect`, `rrectfill`, `tline` (précision et registres `0x5f38`–`0x5f3b`
+  compris) : **vérifiés** contre femto8 sur 600 trames (`tests/pico8_api.py`
+  de deepeel). `rrectfill(x,y,w,h,r)` couvre `w` × `h` pixels comme `rrect` ;
+  femto8 en remplit un de plus dans chaque sens. `tline` lit la carte et la
+  feuille aux adresses habituelles : le déplacement de la carte (`0x5f56`), le
+  sprite 0 opaque et les masques d'écriture ne sont pas pris en charge.
 - Texte : `print` dessine les caractères de base (4 ou 8 pixels de large) et
   `\n` ; pas de codes de contrôle P8SCII ni de polices personnalisées.
 - Son : quatre canaux, les huit formes d'onde sauf la huitième (silence), les

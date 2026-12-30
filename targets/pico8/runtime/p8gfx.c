@@ -41,6 +41,7 @@ const uint32_t p8_palette_rgb[16] = {
 void p8_gfx_reset(void) {
     memset(&p8g, 0, sizeof p8g);
     p8g.pen = 6;
+    p8g.tline_precision = 13;
     for (int i = 0; i < 16; i++) {
         p8g.pal_draw[i] = (uint8_t)(i == 0 ? 0x10 : i);
         p8g.pal_screen[i] = (uint8_t)i;
@@ -223,7 +224,8 @@ static void oval_fill_segment(int xc, int yc, int ax, int by, int ay, int bx, un
     if (mask & 128) hline(xc - ay, xc, yc - bx, c);
 }
 
-static void oval(int xc, int yc, int xr, int yr, int col, int fill) {
+/* mask: the eight octants of oval_segment */
+static void oval(int xc, int yc, int xr, int yr, int col, int fill, int mask) {
     const int r = xr > yr ? xr : yr;
     if (r <= 0) return;
     const unsigned c = draw_color(col);
@@ -231,22 +233,46 @@ static void oval(int xc, int yc, int xr, int yr, int col, int fill) {
     OvalScale xx = oval_scale(xr, r, 0), xy = oval_scale(yr, r, 0); /* x by each radius */
     OvalScale yx = oval_scale(xr, r, 1), yy = oval_scale(yr, r, 1); /* y by each radius */
     void (*seg)(int, int, int, int, int, int, unsigned, int) = fill ? oval_fill_segment : oval_segment;
-    seg(xc, yc, xx.sign * xx.q, yy.sign * yy.q, yx.sign * yx.q, xy.sign * xy.q, c, 0xff);
+    seg(xc, yc, xx.sign * xx.q, yy.sign * yy.q, yx.sign * yx.q, xy.sign * xy.q, c, mask);
     while (y >= x) {
         x++;
         oval_up(&xx, r);
         oval_up(&xy, r);
         if (d > 0) { y--; oval_down(&yx, r); oval_down(&yy, r); d = d + 4 * (x - y) + 10; }
         else d = d + 4 * x + 6;
-        seg(xc, yc, xx.sign * xx.q, yy.sign * yy.q, yx.sign * yx.q, xy.sign * xy.q, c, 0xff);
+        seg(xc, yc, xx.sign * xx.q, yy.sign * yy.q, yx.sign * yx.q, xy.sign * xy.q, c, mask);
     }
 }
 
-void p8_gfx_circ(int x, int y, int r, int col) { oval(x, y, r, r, col, 0); }
+void p8_gfx_circ(int x, int y, int r, int col) { oval(x, y, r, r, col, 0, 0xff); }
 
 /* oval(x0, y0, x1, y1): the centre and radii of the box, as femto8 does */
-void p8_gfx_oval(int x0, int y0, int x1, int y1, int col, int fill) { oval((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, col, fill); }
-void p8_gfx_circfill(int x, int y, int r, int col) { oval(x, y, r, r, col, 1); }
+void p8_gfx_oval(int x0, int y0, int x1, int y1, int col, int fill) { oval((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, col, fill, 0xff); }
+void p8_gfx_circfill(int x, int y, int r, int col) { oval(x, y, r, r, col, 1, 0xff); }
+
+/* rrect(x, y, w, h, r): a w by h box, each corner one quadrant of a circle of radius r */
+void p8_gfx_rrect(int x, int y, int w, int h, int r, int col, int fill) {
+    if (w <= 0 || h <= 0) return;
+    const int half = (w < h ? w : h) / 2;
+    r = r < 0 ? 0 : r > half ? half : r;
+    const int right = x + w - 1, bottom = y + h - 1;
+    if (fill) {
+        p8_gfx_rectfill(x, y + r, right, bottom - r, col);
+        if (!r) return;
+        p8_gfx_rectfill(x + r, y, right - r, y + r, col);
+        p8_gfx_rectfill(x + r, bottom - r, right - r, bottom, col);
+    } else {
+        const unsigned c = draw_color(col);
+        hline(x + r, right - r, y, c);
+        hline(x + r, right - r, bottom, c);
+        vline(x, y + r, bottom - r, c);
+        vline(right, y + r, bottom - r, c);
+    }
+    oval(x + r, y + r, r, r, col, fill, 0x88);
+    oval(right - r, y + r, r, r, col, fill, 0x44);
+    oval(x + r, bottom - r, r, r, col, fill, 0x22);
+    oval(right - r, bottom - r, r, r, col, fill, 0x11);
+}
 
 /* ---- sprites ---- */
 static inline unsigned sheet_pixel(int x, int y) { /* 0 <= x, y < 128 */
@@ -394,6 +420,33 @@ void p8_gfx_map(int celx, int cely, int sx, int sy, int celw, int celh, int laye
             if (index != 0 && (layer == 0 || (layer & flags) == layer))
                 p8_gfx_sprite(index, sx + x * 8, sy + y * 8, 0, 0);
         }
+}
+
+/* tline: the line of p8_gfx_line, each pixel read from the map at (mx, my) in
+ * tiles; `precision` low bits are below one texel (13: 16.16 tiles). */
+void p8_gfx_tline(int x0, int y0, int x1, int y1, uint32_t mx, uint32_t my, uint32_t mdx, uint32_t mdy, int layer) {
+    const unsigned precision = p8g.tline_precision;
+    /* a zero mask wraps to all ones */
+    const uint32_t mask_x = ((uint32_t)p8g.tline[0] << (precision + 3)) - 1, mask_y = ((uint32_t)p8g.tline[1] << (precision + 3)) - 1;
+    const int dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
+    const int dy = -(y1 > y0 ? y1 - y0 : y0 - y1), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    for (;; mx += mdx, my += mdy) {
+        const int u = (int32_t)(mx & mask_x) >> precision, v = (int32_t)(my & mask_y) >> precision;
+        const int tx = u + p8g.tline[2] * 8, ty = v + p8g.tline[3] * 8;
+        /* a negative coordinate stays outside the map, whatever the offset */
+        const int n = u >= 0 && v >= 0 ? p8_gfx_mget(tx >> 3, ty >> 3) : 0;
+        if (n && (!layer || (p8_rom_u8(&p8_cart[0x3000 + n]) & layer) == layer)) {
+            const unsigned color = p8g.pal_draw[sheet_pixel((n & 15) * 8 + (tx & 7), (n >> 4) * 8 + (ty & 7))];
+            const int px = x0 - p8g.cam_x, py = y0 - p8g.cam_y;
+            if (!(color & 0xf0) && px >= p8g.clip_x0 && px < p8g.clip_x1 && py >= p8g.clip_y0 && py < p8g.clip_y1)
+                put(px, py, color & 15u);
+        }
+        if (x0 == x1 && y0 == y1) break;
+        const int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
 }
 
 /* ---- text ---- */

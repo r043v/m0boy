@@ -24,6 +24,8 @@ typedef struct P8Gfx {
     uint8_t pal_simple;     /* the draw palette is the default one: colour 0 transparent, the others as they are */
     uint16_t fillp;         /* 4x4 pattern of the shapes, bit 15 top left */
     uint8_t fillp_clear;    /* pattern pixels are left alone */
+    uint8_t tline[4];       /* 0x5f38: mask x and y, offset x and y, in tiles */
+    uint8_t tline_precision;
 } P8Gfx;
 
 extern P8Gfx p8g;
@@ -52,6 +54,8 @@ void p8_gfx_reset(void);
 void p8_gfx_pal_changed(void);
 void p8_gfx_cls(int color);
 void p8_gfx_oval(int x0, int y0, int x1, int y1, int col, int fill);
+void p8_gfx_rrect(int x, int y, int w, int h, int r, int col, int fill);
+void p8_gfx_tline(int x0, int y0, int x1, int y1, uint32_t mx, uint32_t my, uint32_t mdx, uint32_t mdy, int layer);
 int p8_gfx_sget(int x, int y);
 int p8_gfx_print(const char *s, unsigned len, int x, int y, int col, int margin, int *out_x, int *out_y);
 /* RGB of the 16 base colours, 0xRRGGBB */

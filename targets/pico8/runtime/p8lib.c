@@ -480,6 +480,28 @@ int n_ovalfill(Val *base, int nargs, Clo *cl) {
     return 0;
 }
 
+int n_rrect(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    p8_gfx_rrect(INT(0, 0), INT(1, 0), INT(2, 0), INT(3, 0), INT(4, 0), PEN(5), 0);
+    return 0;
+}
+
+int n_rrectfill(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    p8_gfx_rrect(INT(0, 0), INT(1, 0), INT(2, 0), INT(3, 0), INT(4, 0), PEN(5), 1);
+    return 0;
+}
+
+/* tline(x0, y0, x1, y1, mx, my, [mdx, mdy, layers]), or tline(precision) */
+int n_tline(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs == 1) { p8g.tline_precision = (uint8_t)(INT(0, 13) & 31); return 0; }
+    if (nargs < 6) return 0;
+    p8_gfx_tline(INT(0, 0), INT(1, 0), INT(2, 0), INT(3, 0), (uint32_t)NUM(4, 0), (uint32_t)NUM(5, 0),
+                 (uint32_t)NUM(6, 0x2000), (uint32_t)NUM(7, 0), INT(8, 0));
+    return 0;
+}
+
 int n_sget(Val *base, int nargs, Clo *cl) { (void)cl; RET_INT(p8_gfx_sget(INT(0, 0), INT(1, 0))); }
 
 int n_circfill(Val *base, int nargs, Clo *cl) {
@@ -763,6 +785,7 @@ static uint8_t mem_peek(unsigned a) {
     case 0x5f2a: case 0x5f2b: return (uint8_t)mem_word(p8g.cam_y, a & 1);
     case 0x5f31: case 0x5f32: return (uint8_t)mem_word(p8g.fillp, (a - 0x5f31) & 1);
     case 0x5f33: return p8g.fillp_clear;
+    case 0x5f38: case 0x5f39: case 0x5f3a: case 0x5f3b: return p8g.tline[a - 0x5f38];
     }
     return mem_ram[a - 0x4300];
 }
@@ -806,6 +829,7 @@ static void mem_poke(unsigned a, uint8_t v) {
     case 0x5f31: p8g.fillp = (uint16_t)((p8g.fillp & 0xff00) | v); return;
     case 0x5f32: p8g.fillp = (uint16_t)((p8g.fillp & 0x00ff) | v << 8); return;
     case 0x5f33: p8g.fillp_clear = v & 1; return;
+    case 0x5f38: case 0x5f39: case 0x5f3a: case 0x5f3b: p8g.tline[a - 0x5f38] = v; return;
     }
     mem_ram[a - 0x4300] = v;
 }
