@@ -240,8 +240,14 @@ static inline uint32_t m68k_pop32(M68kMachine *m) { const uint32_t v = m68k_rd32
 static inline void m68k_exception(M68kMachine *m, unsigned vector, uint32_t pc) {
     const uint16_t old = m->sr;
     m68k_set_sr(m, (uint16_t)((old | M68K_S) & ~0x8000u));
-    m68k_push32(m, pc);
-    m68k_push16(m, old);
+    /* The 68000 writes PC low first, then SR, then PC high. */
+    m68k_push16(m, (uint16_t)pc);
+    if (m->fault) return;
+    m->a[7] -= 4u;
+    m68k_wr16(m, m->a[7], old);
+    if (m->fault) return;
+    m68k_wr16(m, m->a[7] + 2u, (uint16_t)(pc >> 16));
+    if (m->fault) return;
     m->pc = m68k_rd32(m, vector * 4u);
 }
 

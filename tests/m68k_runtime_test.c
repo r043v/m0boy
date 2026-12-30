@@ -8,6 +8,8 @@
 typedef M68kCpu M68kMachine;
 static uint8_t ram[0x10000];
 static unsigned device_writes;
+static uint32_t write_addr[3];
+static unsigned write_count;
 
 static uint8_t m68k_rd8(M68kMachine *m, uint32_t a) { (void)m; return ram[a & 0xffffu]; }
 static uint16_t m68k_rd16(M68kMachine *m, uint32_t a) { return (uint16_t)(m68k_rd8(m, a) << 8 | m68k_rd8(m, a + 1u)); }
@@ -15,7 +17,12 @@ static void m68k_wr8(M68kMachine *m, uint32_t a, uint8_t v) {
     if ((a & 0xffffffu) == 0xff0000u) { ++device_writes; m->slice_limit = 0; return; }
     ram[a & 0xffffu] = v;
 }
-static void m68k_wr16(M68kMachine *m, uint32_t a, uint16_t v) { m68k_wr8(m, a, (uint8_t)(v >> 8)); m68k_wr8(m, a + 1u, (uint8_t)v); }
+static void m68k_wr16(M68kMachine *m, uint32_t a, uint16_t v) {
+    if (write_count < 3) write_addr[write_count] = a;
+    ++write_count;
+    m68k_wr8(m, a, (uint8_t)(v >> 8));
+    m68k_wr8(m, a + 1u, (uint8_t)v);
+}
 #include "../targets/m68k/runtime/m68k_interp.h"
 #include "../targets/m68k/runtime/m68k_native.h"
 
@@ -116,8 +123,13 @@ int main(void) {
     };
     boot(sum, sizeof sum / sizeof *sum);
     m68k_wr16(&cpu, 33u * 4u + 2u, 0x2000u);
+    write_count = 0;
     for (unsigned i = 0; i < 24u; ++i) m68k_step_interp(&cpu);
     CHECK("sum", cpu.d[1], 135);
+    CHECK("trap writes", write_count, 3);
+    CHECK("trap PC low", write_addr[0], 0x7ffe);
+    CHECK("trap SR", write_addr[1], 0x7ffa);
+    CHECK("trap PC high", write_addr[2], 0x7ffc);
     CHECK("trap pc", cpu.pc, 0x2000);
     CHECK("return address", m68k_rd32(&cpu, cpu.a[7] + 2u), 0x1010);
     CHECK("time", cpu.cycles, 8 + 10 * 4 + 9 * 10 + 14 + (42 + 2 * 2) + 34);
