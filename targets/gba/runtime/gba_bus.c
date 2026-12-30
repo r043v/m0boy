@@ -599,6 +599,12 @@ static void write_register(GbaBus *g, unsigned a, unsigned data, unsigned lanes)
             if (!(d->control & 0x3000)) {
                 dma_ask(g, i, g->now);
                 g->next = g->now;
+#ifdef M0_ARM_PORT
+                /* No fetch is charged: the start delay would never pass and
+                   the program would reprogram the channel first. */
+                g->now += 2;
+                gba_events(g);
+#endif
             }
         } else if (!(d->control & 0x8000)) {
             g->dma_pending &= ~(1u << i);

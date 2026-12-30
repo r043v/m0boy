@@ -9,6 +9,11 @@ if(BUILD_TESTS)
         target_link_libraries(test_gba_${part} PRIVATE m0_gba_bus)
         add_test(NAME gba_${part} COMMAND test_gba_${part})
     endforeach()
+    add_executable(test_gba_port test_gba_port.c gba_bus.c gba_ppu.c gba_audio.c
+        gba_save.c gba_bios.c gba_run.c gba_code.c)
+    target_include_directories(test_gba_port PRIVATE $<TARGET_PROPERTY:m0_gba_bus,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(test_gba_port PRIVATE M0_ARM_PORT)
+    add_test(NAME gba_port COMMAND test_gba_port)
     add_executable(test_gba_capture test_gba_capture.c gba_bus.c gba_ppu.c gba_audio.c
         gba_save.c gba_bios.c gba_run.c gba_code.c ../video/gba_capture.c
         ../../common/video/m0_vcapture.c)
