@@ -716,7 +716,10 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
                 } else
                 must({"cmake", "-DTRAIN=" + train, "-DOUT=" + b.string(),
                       "-DJOBS=" + std::to_string(jobs), "-P", script.string()});
-            } else say("warning: --pgo: this project has no single program to train; built without a profile");
+            } else {
+                say("warning: --pgo: this project has no single program to train; built without a profile");
+                if (direct) direct_build(project, dopt);
+            }
         }
         files = programs();
         if (result) snprintf(result->build_dir, sizeof result->build_dir, "%s", b.string().c_str());

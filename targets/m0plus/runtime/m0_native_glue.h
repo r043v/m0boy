@@ -72,6 +72,14 @@ static inline uint32_t m0_ld(M0Cpu *m, uint32_t a, unsigned n, uint32_t *c, int 
     if (__builtin_expect(o <= M0_RAM_BYTES - n, 1)) { memcpy(&v, b->ram + o, n); return v; }
     return m0_native_ld_slow(m, a, n, c, hw);
 }
+/* code a copy put in RAM still holds the bytes it was translated from */
+static inline int m0_native_same(M0Cpu *m, uint32_t a, uint32_t value, unsigned n) {
+    const M0Machine *b = (const M0Machine *)m->board;
+    uint32_t o = a - b->ram_base, v = 0;
+    if (o > M0_RAM_BYTES - n) return 0;
+    memcpy(&v, b->ram + o, n);
+    return v == value;
+}
 static inline void m0_st(M0Cpu *m, uint32_t a, uint32_t v, unsigned n, uint32_t *c, int *hw) {
     M0Machine *b = (M0Machine *)m->board;
     uint32_t o = a - b->ram_base;

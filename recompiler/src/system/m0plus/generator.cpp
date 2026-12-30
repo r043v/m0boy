@@ -48,6 +48,25 @@ std::set<uint32_t> coverage_heads(const std::vector<uint8_t>& bytes, uint32_t ba
 }
 }
 
+/* "#ram ADDRESS OFFSET": an instruction deepeel saw running in RAM, whose bytes
+ * a verbatim copy took from that offset of the firmware.  It is translated at
+ * its RAM address; the translation compares the bytes before running. */
+std::map<uint32_t, uint32_t> coverage_ram_heads(const std::vector<uint8_t>& bytes,
+                                                const std::vector<fs::path>& coverage) {
+    std::map<uint32_t, uint32_t> found;
+    for (const auto& path : coverage) {
+        std::ifstream file(path);
+        for (std::string line; std::getline(file, line); ) {
+            unsigned address = 0, offset = 0;
+            if (std::sscanf(line.c_str(), "#ram %x %x", &address, &offset) != 2) continue;
+            if ((address & 1u) || (offset & 1u) || offset + 2u > bytes.size()) continue;
+            if ((half(bytes, offset) & 0xf800u) >= 0xe800u && offset + 4u > bytes.size()) continue;
+            found.emplace(address, offset);   /* one translation per address */
+        }
+    }
+    return found;
+}
+
 /* Straight-line blocks of the translated instructions.  A block starts at a
  * leader (branch target, return site, entry without a sequential
  * predecessor) and runs up to a branch or the next leader.  Each instruction
@@ -179,7 +198,7 @@ static bool terminates(const Entry& e) {
 bool write_native_pages(const fs::path& source,
                         const std::map<uint32_t, std::pair<uint16_t, std::string>>& bodies,
                         uint32_t base, const std::vector<uint8_t>& rom, std::string& error,
-                        bool generic) {
+                        bool generic, const std::map<uint32_t, uint32_t>& ram = {}) {
     const size_t rom_size = rom.size();
     /* a load from a constant flash address (a literal pool word) is the constant */
     auto fold_literals = [&](std::string text) {
@@ -271,8 +290,9 @@ bool write_native_pages(const fs::path& source,
                     "  for (;;) {\n"
                     "    if (!steps) break;\n"
                     "    uint32_t pc = m->r[15];\n"
-                    "    if (pc - M0_FLASH_BASE >= " << rom_size << "u || m->fault) break;\n"
-                    "    if (m0_flash_dirty((const M0Machine *)m->board, pc - M0_FLASH_BASE)) break;\n"
+                    "    if (m->fault) break;\n"
+                    "    if (pc - M0_FLASH_BASE < " << rom_size << "u &&\n"
+                    "        m0_flash_dirty((const M0Machine *)m->board, pc - M0_FLASH_BASE)) break;\n"
                     "    uint32_t used = (uint32_t)(m->cycles - start);\n"
                     "    if (used >= room) break;\n"
                     "    uint32_t left = room - used, before = steps;\n"
@@ -353,8 +373,14 @@ bool write_native_pages(const fs::path& source,
                 continue;
             }
             /* generic machine: bounded chain, per-instruction budget, exact PC/fault state */
-            line << "i_" << e.pc << ": {\n"
-                 << "m->r[15] = 0x" << next << "u;\n"
+            line << "i_" << e.pc << ": {\n";
+            if (const auto copied = ram.find(e.pc); copied != ram.end()) {
+                uint32_t value = 0;
+                for (unsigned k = e.size; k--; ) value = value << 8 | rom[copied->second + k];
+                line << "if (!m0_native_same(m, 0x" << e.pc << "u, 0x" << value << "u, " << e.size
+                     << ")) { m->r[15] = 0x" << e.pc << "u; if (left == *steps) return 0; goto out_norm; }\n";
+            }
+            line << "m->r[15] = 0x" << next << "u;\n"
                  << "--left;\n"
                  << "uint32_t cyc = 1; int br = 0; uint32_t bt = 0; int blocal = 0; (void)bt; (void)br; (void)blocal;\n"
                  << e.body << "\n";
@@ -528,8 +554,16 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
         const std::vector<uint8_t> bytes(std::istreambuf_iterator<char>{binary}, {});
         if (bytes.empty()) { error = "Cannot read firmware for M0+ C translation"; return false; }
         const uint32_t base = system == SystemId::meta ? 0x4000u : 0u;
-        const auto compiled = coverage_heads(bytes, base, coverage, error);
+        auto compiled = coverage_heads(bytes, base, coverage, error);
         if (!error.empty()) return false;
+        std::map<uint32_t, uint32_t> ram_heads;
+        if (system == SystemId::pokitto) ram_heads = coverage_ram_heads(bytes, coverage);
+        for (const auto& [pc, offset] : ram_heads) compiled.insert(pc);
+        /* where the bytes of an instruction are in the firmware */
+        auto offset_of = [&](uint32_t pc) {
+            const auto copied = ram_heads.find(pc);
+            return size_t(copied == ram_heads.end() ? pc - base : copied->second);
+        };
         /* Host coverage reporting skips heads this build already translates
          * (a boundary fallback must not be reported as a missing head). */
         {
@@ -566,7 +600,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
             std::map<uint32_t, std::string> pages;
             std::map<uint32_t, std::pair<uint16_t, std::string>> bodies;
             for (uint32_t pc : compiled) {
-                const uint16_t op = half(bytes, pc - base);
+                const uint16_t op = half(bytes, offset_of(pc));
                 std::ostringstream body;
                 body << std::hex;
                 const unsigned rd = (op >> 8) & 7u, imm = op & 255u;
@@ -732,7 +766,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                      * a RAM word that only an event can change.  The runtime
                      * spends the wait up to the next event (gm0 idle_spin). */
                     std::string spin;
-                    if (to + 4u == pc && pc - base >= 4u && to >= base) {
+                    if (to + 4u == pc && pc - base >= 4u && to >= base && !ram_heads.count(pc)) {
                         const uint16_t ld = half(bytes, to - base), cmp = half(bytes, to + 2u - base);
                         const unsigned kind = ld & 0xf800u;
                         if ((kind == 0x6800u || kind == 0x7800u || kind == 0x8800u) &&
@@ -745,7 +779,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                             spin = address.str();
                         }
                     }
-                    if (spin.empty() && to >= base && to < pc && pc - to <= 40u) {
+                    if (spin.empty() && to >= base && to < pc && pc - to <= 40u && !ram_heads.count(pc)) {
                         /* a short loop with no store of its own (calls aside) */
                         bool stores = false;
                         for (uint32_t at = to; at < pc; at += 2) {
@@ -763,9 +797,9 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                 else if ((op & 0xf800u) == 0xe000u) {
                     const int32_t off = int32_t((op & 0x7ffu) << 21) >> 20;
                     body << "BRANCH(0x" << pc + 4u + uint32_t(off) << "u);";
-                } else if ((op & 0xf800u) == 0xf000u && pc - base + 3u < bytes.size() &&
-                           (half(bytes, pc - base + 2u) & 0xd000u) == 0xd000u) {
-                    const uint16_t op2 = half(bytes, pc - base + 2u);
+                } else if ((op & 0xf800u) == 0xf000u && offset_of(pc) + 3u < bytes.size() &&
+                           (half(bytes, offset_of(pc) + 2u) & 0xd000u) == 0xd000u) {
+                    const uint16_t op2 = half(bytes, offset_of(pc) + 2u);
                     const uint32_t s = (op >> 10) & 1u;
                     const uint32_t i1 = !(((op2 >> 13) & 1u) ^ s), i2 = !(((op2 >> 11) & 1u) ^ s);
                     const uint32_t bits = (s << 24) | (i1 << 23) | (i2 << 22) |
@@ -793,7 +827,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                          << "(T, pc, op, waits, cycles);\n";
             }
             if (viewer && (!code || !dispatch)) { error = "Cannot write gm0 native entries"; return false; }
-            if (!write_native_pages(source, bodies, base, bytes, error, system != SystemId::meta))
+            if (!write_native_pages(source, bodies, base, bytes, error, system != SystemId::meta, ram_heads))
                 return false;
         }
         {
