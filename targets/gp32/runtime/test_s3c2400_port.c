@@ -1,5 +1,5 @@
-/* s3c2400_run in a port build: which steps go to the translated code and which
-   take the faithful step, and what the interrupt observer sees.  The stub
+/* s3c2400_run in a port build: how translated passes are charged, per mode,
+   and what the interrupt observer sees.  The stub
    below stands for the generated application, which counts no clock. */
 #include "s3c2400.h"
 
@@ -35,15 +35,17 @@ int main(void)
                              (S3c2400Hooks){0}, (S3c2400Video){0}));
     s->ram[0] = 0xfe, s->ram[1] = 0xff, s->ram[2] = 0xff, s->ram[3] = 0xea;
 
-    /* IRQ and FIQ modes: faithful steps, one clock each. */
+    /* IRQ and FIQ modes: translated in short passes, each retired instruction
+       charged one budget, so a long handler still loses timer deadlines. */
     for (uint32_t mode = 0x92; mode >= 0x91; --mode) {
         s->cpu.cpsr = 0xc0 | mode;
         s->cpu.r[15] = S3C2400_SDRAM_BASE;
-        const uint64_t cycles = s->cycles, steps = s->steps, missed = s->interpreted_steps;
+        const uint64_t cycles = s->cycles, steps = s->steps;
+        translated = 0;
         s3c2400_run(s, 1000);
-        assert(!translated && s->steps - steps == 1000 && s->cycles - cycles == 1000);
-        assert(s->interpreted_steps - missed == 1000);
+        assert(translated && s->steps - steps == 1000 && s->cycles - cycles >= 1000);
     }
+    translated = 0;
 
     /* Any other mode, interrupts masked or not, stays on the translated code. */
     s->cpu.cpsr = 0xd3;

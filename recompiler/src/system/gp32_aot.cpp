@@ -202,7 +202,7 @@ std::string port_tokens(std::string text, bool port) {
             "    if (__builtin_expect(++run->port_spins >= 4096u, 0)) { \\\n"
             "        run->port_spins = 0; \\\n"
             "        run->pc = (at); \\\n"
-            "        run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u; \\\n"
+            "        run->wait_span = 16384u * run->cost; \\\n"
             "        return ARM920T_INSTRUCTION; \\\n"
             "    } \\\n");
         replace_all("@COMPACT_BUDGET_STOP@", "");
@@ -212,7 +212,7 @@ std::string port_tokens(std::string text, bool port) {
             "        if (__builtin_expect(++run->port_spins >= 4096u, 0)) {\n"
             "            run->port_spins = 0;\n"
             "            run->pc = at;\n"
-            "            run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u;\n"
+            "            run->wait_span = 16384u * run->cost;\n"
             "            return result;\n"
             "        }\n");
     } else {
@@ -362,12 +362,12 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
                 if (++run->port_spins >= 4096u) {
                     run->port_spins = 0;
                     run->pc = 0x%08xu;
-                    run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u;
+                    run->wait_span = 4096u * %zuu * run->cost;
                     return ARM920T_INSTRUCTION;
                 }
                 goto repeat_%08x;
             }
-)", n, n, start, start, start);
+)", n, n, start, start, n, start);
             } else if (loop) {
                 out += fmt(R"(#ifdef M0_ARM_PORT_CLOCK
             if (taken && extra < limit) {
@@ -504,8 +504,20 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
         uint32_t target;
         if (direct_target(ARM, at, opcode, target)) {
             const auto branch = armv4t_arm(opcode);
-            if (target != pc || branch.op != A4_B || branch.cond >= 14) break;
-            const unsigned n = unsigned(i - first + 1);
+            if (branch.op != A4_B || branch.cond >= 14) break;
+            unsigned n = unsigned(i - first + 1);
+            // Flag wait written as a conditional exit, then an unconditional
+            // back edge: the port waits while the exit is not taken.
+            const bool exits = target != pc;
+            if (exits) {
+                uint32_t back;
+                if (!port || !code.count(at + 4) || (hot && !hot->count(at + 4)) ||
+                    (pc & 31) + 4 * (n + 1) > 64 ||
+                    !direct_target(ARM, at + 4, code.at(at + 4), back) || back != pc ||
+                    armv4t_arm(code.at(at + 4)).op != A4_B || armv4t_arm(code.at(at + 4)).cond != 14) break;
+                words.push_back(code.at(at + 4));
+                ++n;
+            }
             std::string check;
             for (size_t w = 0; w < n;) {
                 const unsigned offset = (pc + 4 * unsigned(w)) & 31;
@@ -519,6 +531,7 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
                              check.empty() ? "near.bytes" : "next_line", offset, data.c_str(), bytes);
             }
             waits.sites[{ARM, at}] = inputs.invariant(local) ? "stable" : "iterated";
+            if (exits && !inputs.invariant(local)) break;
             std::string skip;
             if (inputs.invariant(local))
                 skip = fmt(R"(                // The last load may precede the edge by just one clock.
@@ -546,7 +559,7 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
                 // True-port clock: an invariant poll is one explicit hardware
                 // wait. No lap or cycle budget is charged here.
                 out += fmt(R"(            if (span && run->left >= %u) {
-)", n) + body + fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(branch.cond), local.status().c_str()) +
+)", n) + body + fmt("                bool repeat = %sarmv4t_pass(%u, %s);\n", exits ? "!" : "", unsigned(branch.cond), local.status().c_str()) +
                     fmt(R"(                if (repeat) {
 )") + local.spill(at + 4) + fmt(R"(                    run->left -= %u;
                     cpu->r[15] = 0x%08xu;
@@ -574,7 +587,7 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
                         cpu->r[15] = 0x%08xu;
                         run->pc = 0x%08xu;
                         if (port_laps >= 4096u)
-                            run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u;
+                            run->wait_span = 4096u * %uu * run->cost;
                         return ARM920T_INSTRUCTION;
                     }
                     if (!poll_clocks(cpu, run, cpu->r[%u], &sample)) {
@@ -586,7 +599,7 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
             }
         }
         }
-)", n, next, n, pc, at, unsigned(load.rn), pc, pc);
+)", n, next, n, pc, at, n, unsigned(load.rn), pc, pc);
                 return out;
             }
             if (!skip.empty()) {
@@ -788,7 +801,7 @@ std::string gp32_function_definition(const ArmFunctionPlan& plan, int mode,
         (void)pc;
         return fmt("        if (++run->port_spins >= 4096u) {\n"
                    "            run->port_spins = 0;\n"
-                   "            run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u;\n") +
+                   "            run->wait_span = 16384u * run->cost;\n") +
                arm_function_store(fmt("0x%08xu", target), "psr") +
                fmt("            return %d;\n        }\n", LEAVE);
     };

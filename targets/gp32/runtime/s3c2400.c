@@ -1591,6 +1591,11 @@ int gp32_interp_only;
 void m0_gp32_missed(uint32_t pc, bool is_thumb, unsigned reason); /* generated code */
 #endif
 
+#ifdef M0_ARM_PORT
+/* Well under one LCD line, so a handler waiting for a line still sees it. */
+#define S3C2400_PORT_HANDLER_PASS 256u
+#endif
+
 GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
 {
 #ifdef M0_GP32_AOT
@@ -1607,13 +1612,6 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
         unsigned elapsed = cost;
 #ifdef M0_GP32_AOT
         bool translated = !observed && cost && !gp32_interp_only;
-#ifdef M0_ARM_PORT
-        /* Interrupt handlers last: requests raised meanwhile merge, and the
-           handler sees it.  The port clock counts nothing, so IRQ and FIQ
-           modes take the faithful step, one clock budget per instruction. */
-        if ((s->cpu.cpsr & 0x1fu) == 0x12u || (s->cpu.cpsr & 0x1fu) == 0x11u)
-            translated = false;
-#endif
         if (translated) {
 #ifdef M0_ARM_PORT
             /* The port clock only advances on waits and accesses; make sure
@@ -1623,7 +1621,16 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
                 s->granted_clocks = s->idle_budget = idle_clocks(s);
             }
 #endif
-            Arm920tAot run = {.stable_read = stable_read, .left = steps, .budget = &s->idle_budget, .cost = cost,
+            uint64_t granted = steps;
+#ifdef M0_ARM_PORT
+            /* The port clock counts nothing, but a handler longer than a
+               timer period must still lose deadlines: IRQ and FIQ modes run
+               short translated passes, charged one budget per instruction. */
+            const bool handler = (s->cpu.cpsr & 0x1fu) == 0x12u || (s->cpu.cpsr & 0x1fu) == 0x11u;
+            if (handler && granted > S3C2400_PORT_HANDLER_PASS)
+                granted = S3C2400_PORT_HANDLER_PASS;
+#endif
+            Arm920tAot run = {.stable_read = stable_read, .left = granted, .budget = &s->idle_budget, .cost = cost,
                               .interpreted = &s->interpreted_steps, .pc = s->cpu.r[15]};
 #ifdef M0_ARM_PORT
             m0_arm_port_run = &run;
@@ -1632,19 +1639,20 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
 #ifdef M0_ARM_PORT
             m0_arm_port_run = NULL;
 #endif
-            s->steps += steps - run.left;
-            steps = run.left;
+            const uint64_t retired = granted - run.left;
+            s->steps += retired;
+            steps -= retired;
             /* Wake at the first device edge, even if the read stays stable. */
             if (run.wait_span)
                 elapsed = run.wait_span <= s->idle_budget ? run.wait_span : s->idle_budget + 1;
+#ifdef M0_ARM_PORT
+            if (handler && (retired + 1) * cost > elapsed)
+                elapsed = (unsigned)(retired + 1) * cost;
+#endif
             result = completed(s, result);
         } else
 #endif
         {
-#if defined(M0_GP32_AOT) && defined(M0_ARM_PORT)
-            if (!observed && cost)
-                ++s->interpreted_steps; /* a handler's step */
-#endif
 #if defined(M0_GP32_AOT) && M0_GP32_PC_TOOLS
             if (gp32_interp_only) /* the whole run is the coverage to record */
                 m0_gp32_missed(s->cpu.r[15], (s->cpu.cpsr & 0x20u) != 0, 0);
