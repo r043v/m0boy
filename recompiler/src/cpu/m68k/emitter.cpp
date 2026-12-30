@@ -244,6 +244,9 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
     auto data_alterable = [&](const Ea &e) { return e.mode != 1 && alterable(e); };
     auto memory_alterable = [&](const Ea &e) { return e.mode >= 2 && alterable(e); };
     auto control = [&](const Ea &e) { return m68k_control(e.mode, e.reg) >= 0; };
+    auto rmw_store = [&](const Ea &dst, unsigned bytes, const std::string &addr) {
+        return bytes == 4 && dst.memory() ? low_first(addr, "r_") : store(dst, bytes, "r_", addr);
+    };
     switch (top) {
     case 1: case 2: case 3: {
         const unsigned size = top == 1 ? 1 : top == 2 ? 4 : 2, dmode = (op >> 6) & 7u;
@@ -313,7 +316,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             std::string pre, a;
             const std::string v = load(d, size, pre, &a);
             c = pre + "{ const uint32_t r_ = " + (sub ? "m68k_sub" : "m68k_add") + "(m, " + v + ", " + std::to_string(q) +
-                "u, " + std::to_string(size) + "); " + store(d, size, "r_", a) + "}";
+                "u, " + std::to_string(size) + "); " + rmw_store(d, size, a) + "}";
             return finish();
         }
     case 0: {
@@ -370,10 +373,10 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         std::string pre, a;
         const std::string v = load(d, size, pre, &a), S = std::to_string(size), I = hx(imm);
         switch (k) {
-        case 0: c = pre + "{ const uint32_t r_ = " + v + " | " + I + "; " + store(d, size, "r_", a) + "m68k_logic(m, r_, " + S + "); }"; break;
-        case 1: c = pre + "{ const uint32_t r_ = " + v + " & " + I + "; " + store(d, size, "r_", a) + "m68k_logic(m, r_, " + S + "); }"; break;
-        case 2: c = pre + "{ const uint32_t r_ = m68k_sub(m, " + v + ", " + I + ", " + S + "); " + store(d, size, "r_", a) + "}"; break;
-        case 3: c = pre + "{ const uint32_t r_ = m68k_add(m, " + v + ", " + I + ", " + S + "); " + store(d, size, "r_", a) + "}"; break;
+        case 0: c = pre + "{ const uint32_t r_ = " + v + " | " + I + "; " + rmw_store(d, size, a) + "m68k_logic(m, r_, " + S + "); }"; break;
+        case 1: c = pre + "{ const uint32_t r_ = " + v + " & " + I + "; " + rmw_store(d, size, a) + "m68k_logic(m, r_, " + S + "); }"; break;
+        case 2: c = pre + "{ const uint32_t r_ = m68k_sub(m, " + v + ", " + I + ", " + S + "); " + rmw_store(d, size, a) + "}"; break;
+        case 3: c = pre + "{ const uint32_t r_ = m68k_add(m, " + v + ", " + I + ", " + S + "); " + rmw_store(d, size, a) + "}"; break;
         case 5: c = pre + "{ const uint32_t r_ = " + v + " ^ " + I + "; " + store(d, size, "r_", a) + "m68k_logic(m, r_, " + S + "); }"; break;
         default: c = pre + "m68k_cmp(m, " + v + ", " + I + ", " + S + ");"; break;
         }
@@ -551,7 +554,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             return finish();
         }
         c = pre + "{ const uint32_t r_ = " + result + "; ";
-        c += size == 4 && d.memory() ? low_first(a, "r_") : store(d, size, "r_", a);
+        c += rmw_store(d, size, a);
         if (k == 2 || k == 6) c += "m68k_logic(m, r_, " + S + "); ";
         c += "}";
         return finish();
@@ -644,7 +647,8 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (!parse(at, mode, ry, size, d) || !memory_alterable(d)) return false;
             std::string pre, a;
             const std::string v = load(d, size, pre, &a);
-            c = pre + op_c(v, "m->d[" + R + "]") + store(d, size, "r_", a) + "}";
+            const std::string write = rmw_store(d, size, a);
+            c = pre + op_c(v, "m->d[" + R + "]") + write + "}";
         }
         return finish();
     }

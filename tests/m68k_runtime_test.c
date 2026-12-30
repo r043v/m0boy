@@ -225,6 +225,56 @@ int main(void) {
         CHECK("unary increment once", cpu.a[0], 0x6004);
         CHECK("unary flags", cpu.sr, unary[i].expected_sr);
     }
+    static const struct {
+        uint16_t op, sr;
+        uint32_t dst, src, result;
+    } binary[] = {
+        {0xd198, 0x2015, 0xffffffffu, 1, 0},                    /* ADD carry */
+        {0x9198, 0x2019, 0, 1, 0xffffffffu},                    /* SUB borrow */
+        {0xc198, 0x2014, 0x55555555, 0xaaaaaaaau, 0},           /* AND keeps X */
+        {0x8198, 0x2018, 0x80000000u, 0x123456, 0x80123456u},   /* OR keeps X */
+    };
+    for (unsigned i = 0; i < sizeof binary / sizeof *binary; ++i) {
+        /* D0,(A0)+ and the reverse direction with the same operands. */
+        const uint16_t ops[] = {binary[i].op, (uint16_t)(binary[i].op ^ 0x0100u)};
+        boot(ops, 2);
+        cpu.a[0] = 0x6000;
+        cpu.d[0] = binary[i].src;
+        cpu.sr = 0x201f;
+        m68k_wr32(&cpu, 0x6000, binary[i].dst);
+        m68k_wr32(&cpu, 0x6004, binary[i].src);
+        write_count = reads_before_write = 0;
+        m68k_step_interp(&cpu);
+        CHECK("binary reads before write", reads_before_write, 2);
+        CHECK("binary writes", write_count, 2);
+        CHECK("binary low first", write_addr[0], 0x6002);
+        CHECK("binary high second", write_addr[1], 0x6000);
+        CHECK("binary memory result", m68k_rd32(&cpu, 0x6000), binary[i].result);
+        CHECK("binary source", cpu.d[0], binary[i].src);
+        CHECK("binary increment once", cpu.a[0], 0x6004);
+        CHECK("binary flags", cpu.sr, binary[i].sr);
+        cpu.d[0] = binary[i].dst;
+        write_count = 0;
+        m68k_step_interp(&cpu);
+        CHECK("binary register result", cpu.d[0], binary[i].result);
+        CHECK("binary register writes", write_count, 0);
+        CHECK("binary register flags", cpu.sr, binary[i].sr);
+    }
+    /* Immediate and quick encodings have separate decoders. */
+    static const uint16_t immediate[] = {0x0698, 0x0498, 0x0298, 0x0098, 0x5298, 0x5398};
+    for (unsigned i = 0; i < sizeof immediate / sizeof *immediate; ++i) {
+        const uint16_t code[] = {immediate[i], 0, 1};
+        boot(code, 3);
+        cpu.a[0] = 0x6000;
+        m68k_wr32(&cpu, 0x6000, 2);
+        write_count = reads_before_write = 0;
+        m68k_step_interp(&cpu);
+        CHECK("immediate reads", reads_before_write, 2);
+        CHECK("immediate writes", write_count, 2);
+        CHECK("immediate low first", write_addr[0], 0x6002);
+        CHECK("immediate high second", write_addr[1], 0x6000);
+        CHECK("immediate increment", cpu.a[0], 0x6004);
+    }
     check_autovectors();
     CHECK("constant shifts", constant_shifts(), 0);
     if (!failures) puts("m68k runtime: ok");
