@@ -125,7 +125,13 @@ enum { LINE_CYCLES = 488 };
 
 /* End of a line's slice.  Exact mode follows the reference: lines run 3419 master clocks in the blanking (38) and 3418 in the
  * active display (224), the frame ends at 895780, and the 68000 runs while 7 * time + carry < the target. */
+/* GPGX counts master clocks continuously. Round only the CPU deadline. */
+static int gpgx_clock(const MdFull *m) {
+    return m->gpgx_bus && !m->exact_clock && m->line_master == 3420u;
+}
+
 static uint32_t md_line_end(const MdFull *m, unsigned line) {
+    if (gpgx_clock(m)) return ((line + 1u) * 3420u + 6u - m->clock_off) / 7u;
     if (!m->exact_clock || (m->mul_fixed & MD_PAL)) return (line + 1u) * (m->line_master ? m->line_master : 3420u) / 7u;
     uint32_t t = line < 38u ? (line + 1u) * 3419u : 38u * 3419u + (line - 38u + 1u) * 3418u;
     if (line == 261u) t = 895780u;
@@ -133,8 +139,9 @@ static uint32_t md_line_end(const MdFull *m, unsigned line) {
 }
 
 static void md_frame_wrap(MdFull *m) {
-    if (!m->exact_clock || (m->mul_fixed & MD_PAL)) { m->frame_cycles -= md_frame_lines(m) * (m->line_master ? m->line_master : 3420u) / 7u; return; }
-    const uint32_t x = 7u * m->frame_cycles + m->clock_off - 895780u;
+    if (!gpgx_clock(m) && (!m->exact_clock || (m->mul_fixed & MD_PAL))) { m->frame_cycles -= md_frame_lines(m) * (m->line_master ? m->line_master : 3420u) / 7u; return; }
+    const uint32_t duration = gpgx_clock(m) ? md_frame_lines(m) * 3420u : 895780u;
+    const uint32_t x = 7u * m->frame_cycles + m->clock_off - duration;
     m->frame_cycles = x / 7u; m->clock_off = (uint8_t)(x % 7u);
 }
 
@@ -155,7 +162,7 @@ static inline __attribute__((always_inline)) void md_frame_run(MdFull *m, int na
         { static int vd = -1; if (vd < 0) vd = getenv("DP_MD_VINT_DELAY") ? atoi(getenv("DP_MD_VINT_DELAY")) : 0;
           if (line == vint && m->irq_pending && (vd || m->gpgx_bus)) {
               m->irq_pending = 0;
-              run_slice(m, m->gpgx_bus ? (vint * 3420u + 788u + 6u) / 7u : (uint32_t)vd, native);
+              run_slice(m, m->gpgx_bus ? (vint * 3420u + 788u + 6u - (gpgx_clock(m) ? m->clock_off : 0u)) / 7u : (uint32_t)vd, native);
               m->irq_pending = 1;   /* Re-enter the delay on a budget cut. */
           } }   /* Gens raises the V-int 128 cycles into its line */
         { static MdFrameSel vsel2; if (line == 0 && md_frame_sel(&vsel2, "DP_MD_VDBG2", m->frames)) fprintf(stderr, "F f=%u pc=%x sr=%x r1=%x pend=%d\n", (unsigned)m->frames, (unsigned)m->pc, (unsigned)m->sr, m->vdp_reg[1], m->irq_pending); }

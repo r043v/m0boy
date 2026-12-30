@@ -413,6 +413,39 @@ static void test_wake(void) {
     if (f) fclose(f);
 }
 
+static unsigned phase_seen;
+static void check_deadline(void *user, const MdFull *m) {
+    (void)user;
+    unsigned base = m->frames * 262u * 3420u;
+    unsigned target = base + m->phase_line * 3420u + (m->phase_line == 225 ? 788u : 0u);
+    CHECK("GPGX line or V-int deadline", m->cycles, (target + 6u) / 7u + m->phase_cycle);
+    ++phase_seen;
+}
+
+static void test_gpgx_clock(void) {
+    const unsigned lines[] = {1, 225, 261};
+    for (unsigned i = 0; i < 3; ++i) {
+        md_full_reset(&md);
+        md.mul_fixed = 0;
+        md.gpgx_bus = md.stopped = 1;
+        md.line_master = 3420;
+        md.exact_clock = md.clock_off = 0;
+        md.phase_line = lines[i];
+        /* Force a slice past the last line to model instruction overshoot. */
+        md.phase_cycle = i == 2 ? 500 : 0;
+        md.phase_hook = check_deadline;
+        phase_seen = 0;
+        for (unsigned f = 1; f <= 7; ++f) {
+            md_full_frame(&md, 0);
+            unsigned end = f * 262u * 3420u;
+            unsigned expected = i == 2 ? (end - 3420u + 6u) / 7u + 500u : (end + 6u) / 7u;
+            CHECK("GPGX cumulative cycles", md.cycles, expected);
+            CHECK("GPGX carry", md.frame_cycles * 7u + md.clock_off, expected * 7u - end);
+        }
+        CHECK("GPGX deadlines sampled", phase_seen, 7);
+    }
+}
+
 int main(void) {
     test_wake();
     memset(rom, 0, sizeof rom);
@@ -428,6 +461,7 @@ int main(void) {
     test_pal();
     test_unused_space();
     test_z80_bus_wait();
+    test_gpgx_clock();
     printf("megadrive_full_bus: %d failure(s)\n", failures);
     return failures != 0;
 }
