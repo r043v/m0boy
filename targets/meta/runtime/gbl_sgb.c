@@ -156,6 +156,17 @@ void gbl_sgb_border(const GblSgb *s, uint16_t out[224][256]) {
         }
 }
 
+void gbl_sgb_compose(const GblSgb *s, const uint16_t shades[144][160], uint16_t out[224][256]) {
+    if (s->mask != 1)
+        for (int y = 0; y < 144; y++)
+            for (int x = 0; x < 160; x++) {
+                const int shade = s->mask ? 0 : shades[y][x] & 3;
+                /* colour 0 is shared: palette 0's */
+                out[40 + y][48 + x] = s->mask == 2 ? 0 : s->palette[shade ? s->attr[y / 8][x / 8] & 3 : 0][shade];
+            }
+    gbl_sgb_border(s, out);
+}
+
 int gbl_sgb_write(GblSgb *s, uint8_t value) {
     const uint8_t lines = value & 0x30;
     const uint8_t p15 = (lines & 0x20) != 0;

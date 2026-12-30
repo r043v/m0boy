@@ -80,6 +80,23 @@ int main(void) {
     gbl_sgb_border(&s, out);
     CHECK(out[0][0] == 0x34 && out[0][1] == s.palette[0][0]);
     CHECK(out[48][63] == 0x34 && out[48][62] == 0x1234 && out[40][47] == s.palette[0][0]);
+    {   /* the composed picture: tile attributes, the shared colour 0, MASK_EN */
+        static uint16_t shades[144][160], pic[224][256];
+        const uint16_t (*lines)[160] = (const uint16_t (*)[160])shades;
+        shades[0][0] = 3;
+        s.attr[0][0] = 1;
+        s.palette[1][3] = 0x0421;
+        s.mask = 0;
+        gbl_sgb_compose(&s, lines, pic);
+        CHECK(pic[40][48] == 0x0421 && pic[183][207] == s.palette[0][0] && pic[0][0] == out[0][0]);
+        shades[0][0] = 0;
+        s.mask = 1;
+        gbl_sgb_compose(&s, lines, pic);
+        CHECK(pic[40][48] == 0x0421);
+        s.mask = 2;
+        gbl_sgb_compose(&s, lines, pic);
+        CHECK(pic[140][148] == 0);
+    }
     memset(p, 0, sizeof p);
     p[0] = 0x08 << 3 | 2;
     CHECK(send(&s, p) == -1);

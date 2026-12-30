@@ -540,6 +540,9 @@ static void finish(void) {
 
 #ifdef GBL_SDL
 #include "pc_frontend.h"
+#if GBL_SGB
+#include "gbl_sgb.h"
+#endif
 
 /* The window of every program (targets/consoles/pc): scaling, filters,
  * full screen, screenshots, pad and pause come with it. */
@@ -589,6 +592,19 @@ static void sdl_frame(void) {
 #endif
     for (int y = 0; y < 144; y++)
         for (int x = 0; x < 160; x++) pix[y * 160 + x] = shade[frame_buf[y][x] & 3];
+#if GBL_SGB
+    const GblSgb *s = gbl_sgb_core();
+    if (s) {
+        static uint16_t picture[224][256];
+        static uint32_t wide[224 * 256];
+        gbl_sgb_compose(s, (const uint16_t (*)[160])frame_buf, picture);
+        for (int i = 0; i < 224 * 256; i++) {
+            const unsigned c = picture[0][i], r = c & 31u, g = c >> 5 & 31u, bl = c >> 10 & 31u;
+            wide[i] = 0xFF000000u | (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (bl << 3 | bl >> 2);
+        }
+        pc_frontend_present(&pc, wide, 256, 224, 256);
+    } else
+#endif
     pc_frontend_present(&pc, pix, 160, 144, 160);
 
     if (sdl_audio) {

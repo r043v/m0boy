@@ -1588,6 +1588,7 @@ static void sgb_write(uint8_t v) {
     }
     gbl_sgb_transfer(&sgb, command, data);
 }
+const GblSgb *gbl_sgb_core(void) { return sgb_on ? &sgb : 0; }
 #endif
 
 static void joypad_update(void) {

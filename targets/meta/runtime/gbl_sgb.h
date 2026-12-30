@@ -34,6 +34,12 @@ int gbl_sgb_transfer(GblSgb *s, int command, const uint8_t data[4096]);
  * palette 0's colour 0, except in the 160x144 window at (48,40) where they
  * are left alone for the Game Boy picture. */
 void gbl_sgb_border(const GblSgb *s, uint16_t out[224][256]);
+/* The whole SGB picture: the Game Boy screen (shades 0-3) through the tile
+ * attributes and MASK_EN, the border over it.  `out` is kept between frames:
+ * MASK_EN 1 leaves the last window there. */
+void gbl_sgb_compose(const GblSgb *s, const uint16_t shades[144][160], uint16_t out[224][256]);
+/* The core's receiver when it runs a cartridge declaring SGB, else null. */
+const GblSgb *gbl_sgb_core(void);
 /* P1's low nibble with both select lines high: $F pad 1, $E pad 2... */
 static inline uint8_t gbl_sgb_pad_id(const GblSgb *s) { return (uint8_t)(0x0f - s->player); }
 #endif
