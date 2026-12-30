@@ -117,9 +117,36 @@ def pokitto_board(recompiler: pathlib.Path, root: pathlib.Path) -> None:
     assert state()[0] != state("--input", pad)[0], "the pad did not reach the firmware"
 
 
+def meta_ram_copy(recompiler: pathlib.Path, root: pathlib.Path) -> None:
+    """A function copied to RAM then called: translated at its RAM address."""
+    data = bytearray(0x2C)
+    struct.pack_into("<II", data, 0, 0x20008000, 0x4009)
+    # ldr r0/r1; ldmia; stmia; ldr r4; loop: movs r0; blx r4; adds r5; b loop; nop; movs r0,#7; bx lr
+    ops = (0x4805, 0x4906, 0xC804, 0xC104, 0x4C05, 0x2000, 0x47A0, 0x182D, 0xE7FB, 0xBF00, 0x2007, 0x4770)
+    struct.pack_into("<" + "H" * len(ops), data, 8, *ops)
+    struct.pack_into("<III", data, 0x20, 0x401C, 0x20000100, 0x20000101)
+    firmware = root / "copy.bin"
+    firmware.write_bytes(data)
+    rows = ["# deepeel m0plus coverage v1: bank offset flags hits @address ~context"]
+    rows += [f"00 {off:04x} 21 1 @{0x4000 + off:08x} ~0" for off in range(8, 8 + 2 * len(ops), 2)]
+    rows += ["#ram 20000100 001c", "#ram 20000102 001e"]
+    coverage = root / "copy.cov"
+    coverage.write_text("\n".join(rows) + "\n")
+    project = root / "copy_pc"
+    run(recompiler, firmware, "--system", "meta", "--target", "pc", "--coverage", coverage, "-o", project)
+    assert (project / "src" / "m0_native_page_20000000.c").is_file()
+    run("cmake", "-G", "Ninja", "-S", project, "-B", project / "build")
+    run("ninja", "-C", project / "build", "m0_headless")
+    exe = project / "build" / "m0_headless"
+    native, interp = run(exe, "--frames", 2), run(exe, "--frames", 2, "--interp")
+    assert "fault=0" in native, native
+    assert re.sub(r"idle_skipped=\d+ ", "", native) == re.sub(r"idle_skipped=\d+ ", "", interp), (native, interp)
+
+
 def main(recompiler: pathlib.Path) -> None:
     with tempfile.TemporaryDirectory(prefix="m0boy_m0plus_") as temporary:
         root = pathlib.Path(temporary)
+        meta_ram_copy(recompiler, root)
         for board, flash, ram in (("meta", 0x4000, 0x20000000),
                                   ("pokitto", 0, 0x10000000)):
             firmware = root / f"{board}.bin"

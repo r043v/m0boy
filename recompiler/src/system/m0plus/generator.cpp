@@ -200,6 +200,11 @@ bool write_native_pages(const fs::path& source,
                         uint32_t base, const std::vector<uint8_t>& rom, std::string& error,
                         bool generic, const std::map<uint32_t, uint32_t>& ram = {}) {
     const size_t rom_size = rom.size();
+    auto value_at = [&](uint32_t offset, unsigned size) {
+        uint32_t value = 0;
+        for (unsigned k = size; k--; ) value = value << 8 | rom[offset + k];
+        return value;
+    };
     /* a load from a constant flash address (a literal pool word) is the constant */
     auto fold_literals = [&](std::string text) {
         static const std::regex literal("LD32\\(0x([0-9a-f]+)u\\)");
@@ -311,8 +316,9 @@ bool write_native_pages(const fs::path& source,
                     "  const uint64_t start = m->cycles;\n  int ran = 0;\n"
                     "  for (;;) {\n"
                     "    uint32_t pc = m->r[15], used = (uint32_t)(m->cycles - start);\n"
-                    "    if (pc - M0_FLASH_BASE >= " << rom_size << "u || used >= room) break;\n"
-                    "    if (m0_flash_dirty((const M0Machine *)m->board, pc - M0_FLASH_BASE)) break;\n"
+                    "    if (used >= room) break;\n"
+                    "    if (pc - M0_FLASH_BASE < " << rom_size << "u &&\n"
+                    "        m0_flash_dirty((const M0Machine *)m->board, pc - M0_FLASH_BASE)) break;\n"
                     "    const uint32_t left = room - used;\n    int r;\n"
                     "    switch (pc >> 10) {\n";
     }
@@ -352,7 +358,11 @@ bool write_native_pages(const fs::path& source,
                 line << "L_" << e.pc << ": if ((int32_t)(room - c) < " << std::dec << bound[e.pc] << std::hex
                      << ") { m->r[15] = 0x" << e.pc << "u; goto out_norm; }\n";
             if (!generic) {
-                line << "i_" << e.pc << ": { uint32_t cyc = 1; int br = 0; uint32_t bt = 0; (void)bt; (void)br;\n"
+                line << "i_" << e.pc << ": {";
+                if (const auto copied = ram.find(e.pc); copied != ram.end())
+                    line << " if (!m0_native_same(m, 0x" << e.pc << "u, 0x" << value_at(copied->second, e.size)
+                         << "u, " << e.size << ")) { m->r[15] = 0x" << e.pc << "u; goto out_norm; }\n";
+                line << " uint32_t cyc = 1; int br = 0; uint32_t bt = 0; (void)bt; (void)br;\n"
                      << e.body << "\nc += cyc;\n";
                 if (info.kind) {
                     line << "if (br) { ";
@@ -375,9 +385,7 @@ bool write_native_pages(const fs::path& source,
             /* generic machine: bounded chain, per-instruction budget, exact PC/fault state */
             line << "i_" << e.pc << ": {\n";
             if (const auto copied = ram.find(e.pc); copied != ram.end()) {
-                uint32_t value = 0;
-                for (unsigned k = e.size; k--; ) value = value << 8 | rom[copied->second + k];
-                line << "if (!m0_native_same(m, 0x" << e.pc << "u, 0x" << value << "u, " << e.size
+                line << "if (!m0_native_same(m, 0x" << e.pc << "u, 0x" << value_at(copied->second, e.size) << "u, " << e.size
                      << ")) { m->r[15] = 0x" << e.pc << "u; if (left == *steps) return 0; goto out_norm; }\n";
             }
             line << "m->r[15] = 0x" << next << "u;\n"
@@ -557,7 +565,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
         auto compiled = coverage_heads(bytes, base, coverage, error);
         if (!error.empty()) return false;
         std::map<uint32_t, uint32_t> ram_heads;
-        if (system == SystemId::pokitto) ram_heads = coverage_ram_heads(bytes, coverage);
+        ram_heads = coverage_ram_heads(bytes, coverage);
         for (const auto& [pc, offset] : ram_heads) compiled.insert(pc);
         /* where the bytes of an instruction are in the firmware */
         auto offset_of = [&](uint32_t pc) {
