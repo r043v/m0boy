@@ -104,6 +104,8 @@ void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
     SDL_Event ev;
     pc->escape_quits = escape_quits;
     while (SDL_PollEvent(&ev)) {
+        if (pc->event_sink && pc->event_sink(pc->event_context, &ev))
+            continue;
         if (ev.type == SDL_QUIT ||
             (escape_quits && ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE))
             pc->quit = 1;
@@ -156,7 +158,7 @@ void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
             for (int i = 0; i < SDL_NumJoysticks() && !pc->joystick && !pc->pad; ++i) open_pad(pc, i);
         }
     }
-    pc->fast = SDL_GetKeyboardState(NULL)[SDL_SCANCODE_TAB];
+    pc->fast = !pc->event_sink && SDL_GetKeyboardState(NULL)[SDL_SCANCODE_TAB];
 }
 
 unsigned pc_frontend_events(PcFrontend *pc) {

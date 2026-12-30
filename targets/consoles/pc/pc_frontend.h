@@ -159,6 +159,9 @@ typedef struct {
     void (*redraw)(void *context);
     void *redraw_context;
     unsigned events;          /* PC_WINDOW_* not taken yet */
+    /* A console with a keyboard of its own sees each event first; 1: taken, the front end ignores it. */
+    int (*event_sink)(void *context, const SDL_Event *event);
+    void *event_context;
     uint64_t frames;          /* emulated frames counted */
     uint64_t pace_next;       /* pc_frontend_pace: when the next frame is due, 0: now */
     /* F5 */

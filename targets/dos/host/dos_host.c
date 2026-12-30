@@ -8,6 +8,7 @@
 
 #ifdef DOS_HOST_SDL
 #define SDL_MAIN_HANDLED
+#include "pc_frontend.h"
 #include <SDL.h>
 #endif
 
@@ -29,8 +30,7 @@ static void host_audio(void *context, const int16_t *samples, unsigned frames)
     host->audio_hash = dos_hash64(host->audio_hash, samples, (size_t)frames * 4u);
     host->audio_frames += frames;
 #ifdef DOS_HOST_SDL
-    if (host->queue && host->audio && SDL_GetQueuedAudioSize(host->audio) < DOS_AUDIO_RATE * 4 / 8)
-        SDL_QueueAudio(host->audio, samples, frames * 4);
+    if (host->queue) pc_audio_queue(host->audio, samples, frames * 2, DOS_AUDIO_RATE);
 #endif
 }
 
@@ -57,82 +57,32 @@ static uint8_t *read_file(const char *path, size_t *size) {
 }
 
 #ifdef DOS_HOST_SDL
+/* One video frame of input: the unit M0BOY_RECORD and M0BOY_REPLAY keep. */
 typedef struct {
-    SDL_Window *window;
-    SDL_Renderer *renderer;
-    SDL_Texture *texture;
+    uint8_t count, mouse_moved, mouse_buttons, reserved;
+    uint16_t mouse_x, mouse_y;
+    uint8_t codes[24];
+} DosInput;
+
+typedef struct {
+    PcFrontend pc;
+    DosInput input;
     uint8_t keyboard[64];
     unsigned keyboard_read, keyboard_write;
     uint32_t mouse_buttons;
-    uint64_t deadline, frequency, frame_duration;
-    uint32_t frame_remainder, frame_fraction;
+    uint32_t picture[200][320];
 } DosDisplay;
-
-static bool display_open(DosDisplay *display) {
-    SDL_SetMainReady();
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) return false;
-    display->window = SDL_CreateWindow("m0boy DOS", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                       960, 600, SDL_WINDOW_RESIZABLE);
-    if (!display->window) return false;
-    display->renderer = SDL_CreateRenderer(display->window, -1, 0);
-    if (!display->renderer) return false;
-    SDL_RenderSetLogicalSize(display->renderer, 320, 200);
-    display->texture = SDL_CreateTexture(display->renderer, SDL_PIXELFORMAT_ARGB8888,
-                                         SDL_TEXTUREACCESS_STREAMING, 320, 200);
-    display->frequency = SDL_GetPerformanceFrequency();
-    display->frame_duration = display->frequency * 1000 / DOS_VGA_MILLIHZ;
-    display->frame_remainder = display->frequency * 1000 % DOS_VGA_MILLIHZ;
-    display->deadline = SDL_GetPerformanceCounter();
-    return display->texture != NULL;
-}
-
-static void display_pace(DosDisplay *display) {
-    display->deadline += display->frame_duration;
-    display->frame_fraction += display->frame_remainder;
-    if (display->frame_fraction >= DOS_VGA_MILLIHZ) {
-        display->frame_fraction -= DOS_VGA_MILLIHZ;
-        ++display->deadline;
-    }
-    uint64_t now = SDL_GetPerformanceCounter();
-    if (now > display->deadline + 3 * display->frame_duration) display->deadline = now;
-    while (now < display->deadline) {
-        unsigned ms = (display->deadline - now) * 1000 / display->frequency;
-        SDL_Delay(ms > 1 ? ms - 1 : 0);
-        now = SDL_GetPerformanceCounter();
-    }
-}
-
-
-static void audio_open(DosHost *host) {
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-        fprintf(stderr, "dos_host: SDL audio: %s\n", SDL_GetError());
-        return;
-    }
-    SDL_AudioSpec format = { .freq = DOS_AUDIO_RATE, .format = AUDIO_S16SYS,
-        .channels = 2, .samples = 512 };
-    host->audio = SDL_OpenAudioDevice(NULL, 0, &format, NULL, 0);
-    if (!host->audio) {
-        fprintf(stderr, "dos_host: SDL audio: %s\n", SDL_GetError());
-        return;
-    }
-    // Prime the queue with one VGA frame so the audio thread can start immediately.
-    int16_t silence[2 * (DOS_AUDIO_RATE * 1000 / DOS_VGA_MILLIHZ)] = {0};
-    SDL_QueueAudio(host->audio, silence, sizeof silence);
-    SDL_PauseAudioDevice(host->audio, 0);
-}
-
-static void display_close(DosDisplay *display) {
-    SDL_DestroyTexture(display->texture);
-    SDL_DestroyRenderer(display->renderer);
-    SDL_DestroyWindow(display->window);
-    SDL_Quit();
-}
 
 static void queue_key(DosDisplay *display, uint8_t code) {
     unsigned next = (display->keyboard_write + 1) % sizeof display->keyboard;
     if (next == display->keyboard_read) return;
     display->keyboard[display->keyboard_write] = code;
     display->keyboard_write = next;
+}
+
+static void input_code(DosDisplay *display, uint8_t code) {
+    if (display->input.count < sizeof display->input.codes)
+        display->input.codes[display->input.count++] = code;
 }
 
 static void display_key(DosDisplay *display, SDL_Scancode key, bool pressed) {
@@ -163,33 +113,70 @@ static void display_key(DosDisplay *display, SDL_Scancode key, bool pressed) {
     };
     if ((unsigned)key >= SDL_NUM_SCANCODES || !codes[key]) return;
     uint8_t code = codes[key];
-    if (code & 0x80) queue_key(display, 0xe0);
-    queue_key(display, (code & 0x7f) | (pressed ? 0 : 0x80));
+    if (code & 0x80) input_code(display, 0xe0);
+    input_code(display, (code & 0x7f) | (pressed ? 0 : 0x80));
+}
+
+/* The keyboard and the mouse are the program's; quit, F8, F11, F12 and Pause stay the window's. */
+static int display_event(void *context, const SDL_Event *event) {
+    DosDisplay *display = context;
+    if (event->type == SDL_KEYDOWN || event->type == SDL_KEYUP) {
+        SDL_Scancode key = event->key.keysym.scancode;
+        if (key == SDL_SCANCODE_F8 || key == SDL_SCANCODE_F11 || key == SDL_SCANCODE_F12 ||
+            key == SDL_SCANCODE_PAUSE) return 0;
+        if (!event->key.repeat) display_key(display, key, event->type == SDL_KEYDOWN);
+        return 1;
+    }
+    if (event->type != SDL_MOUSEMOTION && event->type != SDL_MOUSEBUTTONDOWN &&
+        event->type != SDL_MOUSEBUTTONUP) return 0;
+    int x = event->type == SDL_MOUSEMOTION ? event->motion.x : event->button.x;
+    int y = event->type == SDL_MOUSEMOTION ? event->motion.y : event->button.y;
+    if (event->type == SDL_MOUSEMOTION) display->mouse_buttons = event->motion.state;
+    else if (event->button.button >= 1 && event->button.button <= SDL_BUTTON_X2) {
+        unsigned mask = SDL_BUTTON(event->button.button);
+        if (event->type == SDL_MOUSEBUTTONDOWN) display->mouse_buttons |= mask;
+        else display->mouse_buttons &= ~mask;
+    }
+    int width, height;
+    SDL_GetWindowSize(display->pc.window, &width, &height);
+    SDL_Rect place = pc_display_place(display->pc.display, width, height, 320, 200, 320.0 / 200.0);
+    x = place.w > 0 ? (x - place.x) * 640 / place.w : 0;
+    y = place.h > 0 ? (y - place.y) * 200 / place.h : 0;
+    uint32_t buttons = display->mouse_buttons;
+    display->input.mouse_moved = 1;
+    display->input.mouse_x = x < 0 ? 0 : x > 639 ? 639 : x;
+    display->input.mouse_y = y < 0 ? 0 : y > 199 ? 199 : y;
+    display->input.mouse_buttons = (buttons & SDL_BUTTON_LMASK ? 1 : 0) |
+        (buttons & SDL_BUTTON_RMASK ? 2 : 0) | (buttons & SDL_BUTTON_MMASK ? 4 : 0);
+    return 1;
+}
+
+static bool display_open(DosDisplay *display) {
+    SDL_SetMainReady();
+    if (SDL_Init(SDL_INIT_VIDEO) != 0 || !pc_frontend_open(&display->pc, "m0boy DOS", 320, 200)) return false;
+    display->pc.nominal_hz = DOS_VGA_MILLIHZ / 1000.0;
+    display->pc.event_sink = display_event;
+    display->pc.event_context = display;
+    return true;
+}
+
+static void display_close(DosDisplay *display) {
+    pc_frontend_close(&display->pc);
+    SDL_Quit();
 }
 
 static bool display_frame(DosDisplay *display, DosServices *services, const uint8_t *ram) {
-    SDL_Event event;
-    while (SDL_PollEvent(&event)) {
-        if (event.type == SDL_QUIT) return false;
-        if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) && !event.key.repeat)
-            display_key(display, event.key.keysym.scancode, event.type == SDL_KEYDOWN);
-        if (event.type == SDL_MOUSEMOTION || event.type == SDL_MOUSEBUTTONDOWN ||
-            event.type == SDL_MOUSEBUTTONUP) {
-            int x = event.type == SDL_MOUSEMOTION ? event.motion.x : event.button.x;
-            int y = event.type == SDL_MOUSEMOTION ? event.motion.y : event.button.y;
-            if (event.type == SDL_MOUSEMOTION) display->mouse_buttons = event.motion.state;
-            else if (event.button.button >= 1 && event.button.button <= SDL_BUTTON_X2) {
-                unsigned mask = SDL_BUTTON(event.button.button);
-                if (event.type == SDL_MOUSEBUTTONDOWN) display->mouse_buttons |= mask;
-                else display->mouse_buttons &= ~mask;
-            }
-            uint32_t buttons = display->mouse_buttons;
-            unsigned dos_buttons = (buttons & SDL_BUTTON_LMASK ? 1 : 0) |
-                (buttons & SDL_BUTTON_RMASK ? 2 : 0) | (buttons & SDL_BUTTON_MMASK ? 4 : 0);
-            dos_services_mouse(services, x < 0 ? 0 : x * 2, y < 0 ? 0 : y, dos_buttons);
-        }
-    }
-    SDL_RenderClear(display->renderer);
+    display->input = (DosInput){0};
+    pc_frontend_poll(&display->pc, 0);
+    if (display->pc.quit) return false;
+    DosInput taped;
+    if (pc_tape_replay(&display->pc.tape, &taped, sizeof taped)) display->input = taped;
+    else pc_tape_record(&display->pc.tape, &display->input, sizeof display->input);
+    for (unsigned i = 0; i < display->input.count && i < sizeof display->input.codes; ++i)
+        queue_key(display, display->input.codes[i]);
+    if (display->input.mouse_moved)
+        dos_services_mouse(services, display->input.mouse_x, display->input.mouse_y,
+                           display->input.mouse_buttons);
     if (services->video_mode == 0x13) {
         uint32_t palette[256];
         for (unsigned i = 0; i < 256; ++i) {
@@ -200,18 +187,11 @@ static bool display_frame(DosDisplay *display, DosServices *services, const uint
             }
             palette[i] = color;
         }
-        void *pixels;
-        int pitch;
-        if (SDL_LockTexture(display->texture, NULL, &pixels, &pitch) == 0) {
-            for (unsigned y = 0; y < 200; ++y) {
-                uint32_t *row = (uint32_t *)((uint8_t *)pixels + y * pitch);
-                for (unsigned x = 0; x < 320; ++x) row[x] = palette[ram[0xa0000 + y * 320 + x]];
-            }
-            SDL_UnlockTexture(display->texture);
-            SDL_RenderCopy(display->renderer, display->texture, NULL, NULL);
-        }
-    }
-    SDL_RenderPresent(display->renderer);
+        for (unsigned y = 0; y < 200; ++y)
+            for (unsigned x = 0; x < 320; ++x) display->picture[y][x] = palette[ram[0xa0000 + y * 320 + x]];
+    } else memset(display->picture, 0, sizeof display->picture);
+    if (!pc_frontend_present(&display->pc, &display->picture[0][0], 320, 200, 320)) return false;
+    pc_frontend_pace(&display->pc);
     return true;
 }
 #endif
@@ -283,7 +263,7 @@ int main(int argc, char **argv) {
         free(ram);
         return 1;
     }
-    if (video) audio_open(&host);
+    if (video) host.audio = pc_audio_open(DOS_AUDIO_RATE);
 #endif
     uint64_t step = 0;
     DosX86Result result = DOS_X86_OK;
@@ -303,7 +283,6 @@ int main(int argc, char **argv) {
 #ifdef DOS_HOST_SDL
         if (video && (cpu.ticks & (DOS_FRAME_STEPS - 1)) == 0) {
             if (!display_frame(&display, &services, ram)) break;
-            display_pace(&display);
         }
         if (video && display.keyboard_read != display.keyboard_write &&
             dos_services_key(&bus, &cpu, display.keyboard[display.keyboard_read]))
