@@ -178,6 +178,8 @@ void p8_error(const char *msg, const char *what) __attribute__((noreturn));
 /* ---- heap ---- */
 void p8_heap_init(void);
 void p8_gc(void);
+/* compacts the heap if it got holey; only when no C code holds a pointer into it */
+void p8_gc_between_frames(void);
 size_t p8_heap_free_bytes(void);
 size_t p8_heap_total_bytes(void);
 

@@ -265,6 +265,7 @@ void p8_frame(uint16_t buttons) {
     else run_or_restart(0);
     p8_input_update(buttons);
     p8_frames++;
+    if (!suspended) p8_gc_between_frames();
 }
 
 static p8_state_fn state_fn;

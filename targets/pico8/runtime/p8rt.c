@@ -427,6 +427,8 @@ static void relocate(Hdr *moved) {
     H_SET(moved, H_UNITS(moved), H_KIND(moved), 0, H_OWNER(moved));
 }
 
+static int want_compact;
+
 void p8_gc(void) {
     p8_gc_count++;
     gray_n = 0;
@@ -481,12 +483,160 @@ void p8_gc(void) {
     while (imm_lo < HEAP_UNITS && H_KIND(hdr_at(imm_lo)) == K_FREE) imm_lo += H_UNITS(hdr_at(imm_lo));
     buf_hi = dest;
     memset(holes, 0, sizeof holes); /* lowest first, so that the highest ends up at the head */
+    uint32_t in_holes = 0;
     for (uint32_t i = imm_lo; i < HEAP_UNITS; i += H_UNITS(hdr_at(i)))
         if (H_KIND(hdr_at(i)) == K_FREE) {
+            in_holes += H_UNITS(hdr_at(i));
             uint32_t *head = &holes[hole_class(H_UNITS(hdr_at(i)))];
             FREE_NEXT(hdr_at(i)) = *head;
             *head = i;
         }
+    want_compact = in_holes > HEAP_UNITS / 32;
+}
+
+/* ------------------------------------------------- compacting the objects */
+/* Holes left between objects are one object wide: no table array or node block
+ * fits in them.  Between two frames no C code holds a pointer into the heap, so
+ * the objects can move up into the holes and the gap gets the room back.  Only
+ * one-size objects move; tables and functions used as keys are hashed by their
+ * address and stay. */
+#define F_PIN F_SCAN   /* after a collection: an object that must stay */
+#define F_MOVED F_MARK /* on a free block: its owner field is the new header unit */
+
+static void pin_keys(void) {
+    for (uint32_t i = 0; i < HEAP_UNITS; i += H_UNITS(hdr_at(i))) {
+        if (i == buf_hi) { i = imm_lo; if (i >= HEAP_UNITS) break; }
+        Hdr *h = hdr_at(i);
+        if (H_KIND(h) != K_NODES) continue;
+        const Node *nd = (const Node *)(h + 1);
+        for (size_t k = 0, n = (size_t)(H_UNITS(h) - 1) * UNIT / sizeof(Node); k < n; k++) {
+            const unsigned t = node_kt(&nd[k]);
+            if ((t == P8_TAB || t == P8_FUN || t == P8_THREAD) && in_heap(node_ku(&nd[k]).t))
+                H_ADD_FLAG(hdr_of(node_ku(&nd[k]).t), F_PIN);
+        }
+    }
+}
+
+/* where a payload is now */
+static void *forwarded(const void *payload) {
+    if (!payload || !in_heap(payload)) return (void *)payload;
+    const Hdr *h = hdr_of(payload);
+    if (H_KIND(h) != K_FREE || !(H_FLAGS(h) & F_MOVED)) return (void *)payload;
+    return hdr_at(H_OWNER(h)) + 1;
+}
+
+/* writes only what moved: a root may be a constant in flash */
+static void forward_vu(unsigned type, VU *u) {
+    const void *from, *to;
+    switch (type) {
+    case P8_STR: from = u->s; break;
+    case P8_THREAD: case P8_TAB: from = u->t; break;
+    case P8_FUN: from = u->c; break;
+    case P8_SAVED_UPVAL: from = u->uv; break;
+    default: return;
+    }
+    to = forwarded(from);
+    if (to == from) return;
+    if (type == P8_STR) u->s = to;
+    else if (type == P8_FUN) u->c = (void *)to;
+    else if (type == P8_SAVED_UPVAL) u->uv = (void *)to;
+    else u->t = (void *)to;
+}
+static void forward_root(const Val *v) { forward_vu(v->t, &((Val *)v)->u); }
+
+static void forward_block(Hdr *h) {
+    void *payload = h + 1;
+    switch (H_KIND(h)) {
+    case K_TAB: {
+        const uint32_t meta = H_OWNER(h);
+        if (meta) p8_tab_set_meta(payload, forwarded(&heap[meta]));
+        break;
+    }
+    case K_CLO: {
+        Clo *c = payload;
+        for (uint32_t i = 0, n = H_OWNER(h); i < n; i++) c->up[i] = forwarded(c->up[i]);
+        break;
+    }
+    case K_UPV: forward_vu(((UpV *)payload)->closed.t, &((UpV *)payload)->closed.u); break;
+    case K_VALS: case K_NODES: case K_CHARS:
+        H_SET(h, H_UNITS(h), H_KIND(h), H_FLAGS(h), unit_of(forwarded(&heap[H_OWNER(h)])));
+        if (H_KIND(h) == K_VALS) {
+            Val *v = payload;
+            for (size_t i = 0, n = (size_t)(H_UNITS(h) - 1) * UNIT / sizeof(Val); i < n; i++) forward_vu(v[i].t, &v[i].u);
+        } else if (H_KIND(h) == K_NODES) {
+            Node *nd = payload;
+            for (size_t i = 0, n = (size_t)(H_UNITS(h) - 1) * UNIT / sizeof(Node); i < n; i++) {
+                Val k = node_key(&nd[i]), v = node_val(&nd[i]);
+                forward_vu(k.t, &k.u);
+                forward_vu(v.t, &v.u);
+                node_set_key(&nd[i], k);
+                node_set_val(&nd[i], v);
+            }
+        }
+        break;
+    }
+}
+
+/* the highest free room for one object above `above`, or 0 */
+static uint32_t take_hole(uint32_t above) {
+    for (;;) {
+        uint32_t a = holes[1], b = holes[2];
+        if ((a > b ? a : b) <= above) return 0;
+        if (a > b) { holes[1] = FREE_NEXT(hdr_at(a)); return a; }
+        Hdr *h = hdr_at(b);
+        const uint32_t units = H_UNITS(h), next = FREE_NEXT(h);
+        const uint32_t left = units - IMM_UNITS;
+        /* a free block holds its header and a link: never leave one unit */
+        if (units < IMM_UNITS || left == 1) { holes[2] = next; continue; }
+        if (left >= IMM_UNITS) H_SET(h, left, K_FREE, 0, 0); /* stays listed, shorter */
+        else {
+            holes[2] = next;
+            if (left) H_SET(h, left, K_FREE, 0, 0);
+        }
+        return b + left;
+    }
+}
+
+static void compact_objects(void) {
+    p8_gc();
+    pin_keys();
+    unsigned moved = 0;
+    for (uint32_t i = imm_lo; i < HEAP_UNITS; i += H_UNITS(hdr_at(i))) {
+        Hdr *h = hdr_at(i);
+        const unsigned kind = H_KIND(h);
+        if (kind == K_FREE || is_buffer(kind) || H_FLAGS(h) || H_UNITS(h) != IMM_UNITS) continue;
+        const uint32_t to = take_hole(i);
+        if (!to) continue;
+        memcpy(hdr_at(to), h, (size_t)IMM_UNITS * UNIT);
+        H_SET(hdr_at(to), IMM_UNITS, kind, F_PIN, H_OWNER(h)); /* not to move again */
+        if (kind == K_UPV) {
+            UpV *old = (UpV *)(h + 1), *now = (UpV *)(hdr_at(to) + 1);
+            if (old->v == &old->closed) now->v = &now->closed;
+        }
+        H_SET(h, IMM_UNITS, K_FREE, F_MOVED, to);
+        moved++;
+    }
+    if (moved) {
+        for (Val *v = p8_stack; v < p8_top; v++) forward_root(v);
+        p8_gen_mark_roots(forward_root);
+        for (uint32_t i = 0; i < HEAP_UNITS; i += H_UNITS(hdr_at(i))) {
+            if (i == buf_hi) { i = imm_lo; if (i >= HEAP_UNITS) break; }
+            if (H_KIND(hdr_at(i)) != K_FREE) forward_block(hdr_at(i));
+        }
+    }
+    for (uint32_t i = imm_lo; i < HEAP_UNITS; i += H_UNITS(hdr_at(i))) {
+        Hdr *h = hdr_at(i);
+        H_SET(h, H_UNITS(h), H_KIND(h), 0, H_KIND(h) == K_FREE ? 0 : H_OWNER(h));
+    }
+    p8_gc(); /* merges the freed blocks and returns the lowest to the gap */
+    want_compact = 0;
+}
+
+void p8_gc_between_frames(void) {
+#ifdef P8_GC_STRESS
+    want_compact = 1;
+#endif
+    if (want_compact && p8_top == p8_stack && !p8_open_upvals) compact_objects();
 }
 
 /* Allocation can collect: the object being built is made reachable first. */
