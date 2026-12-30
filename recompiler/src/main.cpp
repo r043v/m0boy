@@ -1607,7 +1607,10 @@ static int m0recomp_run(int argc, char* argv[]) {
     }
     if (!disasm_only) { /* every wired console of the Game Boy pipeline */
         return run_meta_target(argv[0], rom_path, output_dir, output_prefix, meta_dir,
-                               coverage_paths, meta_precise, meta_bpi, emit_comments,
+                               /* faithful by default on the PC, the port is the fast mode; the console
+                                * targets keep the budgeted code until its flash cost is measured */
+                               coverage_paths, meta_precise || (!gb_port && *m0boy::parse_target(target) == m0boy::TargetId::pc),
+                               meta_bpi, emit_comments,
                                *m0boy::parse_target(target), meta_thumb, meta_compiler,
                                g_rtcode, meta_all_entries, gb_port);
     }
