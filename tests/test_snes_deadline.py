@@ -256,7 +256,7 @@ def main():
              "-flto=auto", "-fno-fat-lto-objects"]
     if os.uname().machine in ("x86_64", "amd64"):
         flags += ["-march=x86-64-v3"]
-    for mode, extra in (("precise", ["--meta-precise"])):
+    for mode, extra in (("precise", ["--meta-precise"]),):
         proj = root / mode
         run(m0recomp, "--system", "snes", rom, "--target", "desktop",
             "--output-prefix", mode, "-o", proj, "--coverage", cov, *extra)

@@ -362,7 +362,7 @@ def main():
         run('cmake', '--build', root / 'timing-seed-build')
         timing_seed = root / 'timing-seed.cov'
         run(root / 'timing-seed-build' / 'seed_host', '--frames', '30', '--interp', '--coverage', timing_seed)
-        for timing_mode, timing_extra in (('precise', ['--meta-precise'])):
+        for timing_mode, timing_extra in (('precise', ['--meta-precise']),):
             timing_project = root / f'timing-{timing_mode}'
             run(sys.argv[1], '--system', 'snes', timing_image, '--target', 'desktop',
                 '--output-prefix', f'timing_{timing_mode}', '-o', timing_project,
