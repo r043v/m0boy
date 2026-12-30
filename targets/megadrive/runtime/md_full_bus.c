@@ -297,11 +297,25 @@ static uint32_t gens_update_dma(MdFull *m) {
 }
 uint32_t md_full_gens_dma_line(MdFull *m) { return m->gdma_rem ? gens_update_dma(m) : 0u; }
 
+/* Both DMA and a full FIFO release the CPU at a VDP master-clock boundary. */
+static void gpgx_wait_until(MdFull *m, uint32_t end) {
+    unsigned wait;
+    if (md_gpgx_clock(m)) {
+        wait = end / 7u - m->frame_cycles;
+        m->clock_off = (uint8_t)(end % 7u);
+        m->slice_limit = 0; /* Recompute the CPU deadline after the phase change. */
+    } else {
+        wait = (end - m->frame_cycles * 7u + 6u) / 7u;
+    }
+    m->cycles += wait;
+    m->frame_cycles += wait;
+}
+
 /* A 68K DMA can straddle vertical blank. Count whole transfers in each
  * active line and in the remaining blank, including across frame wraps. */
 static void gpgx_dma_wait(MdFull *m, unsigned words) {
     unsigned now = vdp_master_time(m);
-    const unsigned begin = now, lines = md_frame_lines(m);
+    const unsigned lines = md_frame_lines(m);
     const int wide = m->vdp_reg[12] & 1;
     while (words) {
         unsigned line = now / 3420u % lines;
@@ -317,16 +331,7 @@ static void gpgx_dma_wait(MdFull *m, unsigned words) {
         words -= capacity;
         now += span;
     }
-    unsigned wait;
-    if (md_gpgx_clock(m)) {
-        wait = now / 7u - m->frame_cycles;
-        m->clock_off = (uint8_t)(now % 7u);
-        m->slice_limit = 0; /* Recompute the CPU deadline after the phase change. */
-    } else {
-        wait = (now - begin + 6u) / 7u;
-    }
-    m->cycles += wait;
-    m->frame_cycles += wait;
+    gpgx_wait_until(m, now);
 }
 
 static void vdp_dma(MdFull *m) {
@@ -500,10 +505,8 @@ static void fifo_write(MdFull *m) {
     unsigned head = m->fifo_head;
     uint32_t now = vdp_master_time(m);
     if (now < m->fifo_ready[head]) {
-        unsigned wait = (m->fifo_ready[head] - now + 6) / 7;
-        m->cycles += wait;
-        m->frame_cycles += wait;
-        now += wait * 7;
+        gpgx_wait_until(m, m->fifo_ready[head]);
+        now = vdp_master_time(m);
     }
     uint32_t last = m->fifo_ready[(head + 3) & 3];
     if (last > now) now = last;

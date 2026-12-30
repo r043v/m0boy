@@ -489,7 +489,9 @@ static void test_gpgx_vdp_phase(void) {
         CHECK("GPGX FIFO next slot", md.fifo_ready[0], phase < 3 ? 3650 : 3930);
         data(0); data(0); data(0);
         data(0);
-        CHECK("GPGX FIFO stall", md.frame_cycles, phase < 3 ? 522 : 561);
+        CHECK("GPGX FIFO fifth write", md.frame_cycles * 7u + md.clock_off, phase < 3 ? 3650 : 3930);
+        data(0);
+        CHECK("GPGX FIFO sixth write", md.frame_cycles * 7u + md.clock_off, phase < 3 ? 3930 : 4230);
     }
 }
 
