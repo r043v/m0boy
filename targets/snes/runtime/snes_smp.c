@@ -183,8 +183,8 @@ static void smp_write(uint16_t at, uint8_t v) {
     const int skip_s9x = machine.s9x_idle_skip &&
         (at == 0xF3 || (at >= 0xFD && at <= 0xFF));
     if (!skip_ports && !skip_s9x) {
+        SNES_SINK(smp_store, at, v);   /* before the store: the sink sees the previous byte */
         machine.smp.ram[at] = v;
-        SNES_SINK(smp_store, at, v);
     }
     switch (at & 0xFFF0u) {
     case 0x00F0:
