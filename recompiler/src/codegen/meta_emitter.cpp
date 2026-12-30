@@ -352,6 +352,7 @@ constexpr size_t kEspRomBytes = 0x2C0000;  // rom.bin area, from kEspApp (read w
 constexpr size_t kEspEmbed = 0x40000;      // ROMs up to this size are part of the application
 constexpr size_t kEspSaveBlocks = 0x03B000 / 4096;
 constexpr size_t kEspRuntime = 0x60000;    // Arduino core + runtime, before generated code
+constexpr size_t kMetaRuntime = 58u * 1024; // META firmware without generated code nor ROM
 
 class Generator {
 public:
@@ -601,11 +602,14 @@ bool Generator::load_coverage(MetaTargetStats& stats, std::string& error) {
     if (!budget && stream_) {
         budget = stream_code_budget_;
     } else if (!budget) {
-        const size_t app = app_flash(), runtime = opt_.espboy ? kEspRuntime : 40960;
+        const size_t app = app_flash(), runtime = opt_.espboy ? kEspRuntime : kMetaRuntime;
         const size_t rom_flash = rom_.size();
         budget = app > runtime + rom_flash ? app - runtime - rom_flash : 0;
     }
-    const size_t max_ins = budget / (opt_.bytes_per_instruction ? opt_.bytes_per_instruction : 20);
+    /* flash per compiled instruction, measured on a META link (arm-gcc 7.2,
+     * 5884 instructions): 22.4 budgeted, 55 with the per-instruction poll */
+    const size_t max_ins = budget / (opt_.bytes_per_instruction ? opt_.bytes_per_instruction
+                                                                : opt_.precise ? 60 : 24);
     std::vector<uint8_t> keep(all.size(), 1);
     size_t spec = 0;
     for (const Ins& in : all)
