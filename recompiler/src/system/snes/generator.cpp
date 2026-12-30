@@ -6,6 +6,7 @@
 #include "m0boy/rom_external.h"
 #include "m0boy/snes_generator.h"
 #include "m0boy/snes_emitter.h"
+#include "m0boy/snes_spx_emitter.h"
 #include "../../../../targets/snes/runtime/snes_header.h"
 #include <algorithm>
 #include <fstream>
@@ -197,6 +198,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
               "#define SNES_SDD1 " + std::to_string(sdd1) + "\n";
         /* the recompiled code's dispatcher (snes_cpu.c) */
         if (!o.interpret) config += "#ifndef SNES_NATIVE\n#define SNES_NATIVE 1\n#endif\n";
+        if (!o.spx.empty()) config += "#ifndef SNES_SMP_NATIVE\n#define SNES_SMP_NATIVE 1\n#endif\n";
         if (o.port) config += "#ifndef SNES_PORT\n#define SNES_PORT 1\n#endif\n";
         write(src / "snes_config.h", config);
 
@@ -204,8 +206,21 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
              { "snes_cpu.c", "snes.c", "snes_ppu.c", "snes_smp.c", "snes_dsp.c", "snes_dsp1.c",
                "snes_fx.c", "snes_sa1.c", "snes_sdd1.c", "snes_spc7110.c", "snes_obc1.c",
                "snes_rtc.c", "snes_upd.c", "snes_cx4.c", "snes_cx4_rom.inc", "snes_dsp_gauss.inc",
-               "snes.h", "snes_gen.h", "snes_header.h" })
+               "snes.h", "snes_gen.h", "snes_header.h", "snes_smp_gen.h" })
             copy_template(tpl / "runtime" / name, src / name);
+        /* the S-SMP driver translation (deepeel's --spx file): the guard's
+         * native gate rides on the same snes_config.h */
+        if (!o.spx.empty()) {
+            std::string spx_error;
+            SpxEmitStats ss;
+            const std::string spx_code = emit_spx_code(o.spx, (tpl / "runtime" / "snes_smp_gen.h").string(),
+                                                       ss, spx_error);
+            if (spx_code.empty()) throw std::runtime_error("SPC700 driver: " + spx_error);
+            write(src / "snes_smp_gen.c", spx_code);
+            stats.spx_regions = ss.regions;
+            stats.spx_entries = ss.entries;
+        }
+
         /* the idle loops' count (snes_gen.h, the dispatcher) */
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_idle.h", src / "m0_idle.h");
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_state_io.h", src / "m0_state_io.h");
@@ -261,7 +276,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             "${SRC}/snes.c ${SRC}/snes_cpu.c ${SRC}/snes_ppu.c ${SRC}/snes_smp.c ${SRC}/snes_dsp.c"
             " ${SRC}/snes_dsp1.c ${SRC}/snes_fx.c ${SRC}/snes_sa1.c ${SRC}/snes_sdd1.c"
             " ${SRC}/snes_spc7110.c ${SRC}/snes_obc1.c ${SRC}/snes_rtc.c ${SRC}/snes_upd.c"
-            " ${SRC}/snes_cx4.c" + std::string(ext_rom ? "" : " ${SRC}/snes_cart.c") + std::string(native ? " ${SRC}/snes_gen.c" : "");
+            " ${SRC}/snes_cx4.c" + std::string(ext_rom ? "" : " ${SRC}/snes_cart.c") +
+            std::string(native ? " ${SRC}/snes_gen.c" : "") + std::string(!o.spx.empty() ? " ${SRC}/snes_smp_gen.c" : "");
         write(o.output / "host" / "CMakeLists.txt",
               "cmake_minimum_required(VERSION 3.20)\nproject(" + o.name + "_snes_host C)\nset(CMAKE_C_STANDARD 11)\n"
               "if(NOT CMAKE_BUILD_TYPE)\n    set(CMAKE_BUILD_TYPE Release)\nendif()\n"
@@ -329,7 +345,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_rtc.c ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_upd.c "
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_cx4.c "
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_cart.c" +
-                  std::string(native ? " ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_gen.c" : "") + ")\n"
+                  std::string(native ? " ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_gen.c" : "") +
+                  std::string(!o.spx.empty() ? " ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_smp_gen.c" : "") + ")\n"
                   "target_include_directories(" + o.name + "_pc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)\n"
                   "target_compile_definitions(" + o.name + "_pc PRIVATE SNES_EMBEDDED" + (ext_rom ? " M0_ROM_EXTERNAL=1" : "") + ")\n"
                   "target_compile_options(" + o.name + "_pc PRIVATE -O2 -w -ffunction-sections -fdata-sections)\n"

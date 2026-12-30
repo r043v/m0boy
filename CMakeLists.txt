@@ -1152,6 +1152,10 @@ if(BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_random.py"
                 --m0recomp "$<TARGET_FILE:m0recomp>")
     set_tests_properties(snes_random PROPERTIES TIMEOUT 900)
+    add_test(NAME snes_spx_random
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_spx_random.py"
+                --m0recomp "$<TARGET_FILE:m0recomp>")
+    set_tests_properties(snes_spx_random PROPERTIES TIMEOUT 1800)
     add_test(NAME pce_random
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_pce_random.py"
                 --m0recomp "$<TARGET_FILE:m0recomp>" --seeds 1,3,8)

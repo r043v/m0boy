@@ -530,6 +530,18 @@ int main(int argc, char **argv) {
                (unsigned)snes_gen_calls, (unsigned)snes_gen_steps, (unsigned)snes_gen_ram_steps);
     }
 #endif
+#ifdef SNES_SMP_NATIVE
+    {
+        /* the per-game interpreted share (plan étape 2): S-SMP instructions
+         * that ran translated against the ones the interpreter took */
+        extern uint32_t smp_gen_calls, smp_gen_steps, smp_gen_interp_steps;
+        const unsigned total = smp_gen_steps + smp_gen_interp_steps;
+        printf("s-smp: %u translated steps (%u region entries), %u interpreted (%u.%u%%)\n",
+               smp_gen_steps, smp_gen_calls, smp_gen_interp_steps,
+               total ? (unsigned)(100ull * smp_gen_interp_steps / total) : 0u,
+               total ? (unsigned)((10000ull * smp_gen_interp_steps / total) % 10u) : 0u);
+    }
+#endif
     printf("frames=%u cycles=%u k=%02x pc=%04x run_hash=%08x image_hash=%08x audio_hash=%08x sram_dirty=%u\n",
            machine.frames, (unsigned)machine.cpu.cycles, machine.cpu.k, machine.cpu.pc, h, image_hash,
            audio_hash, machine.sram_dirty);

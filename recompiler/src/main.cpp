@@ -453,6 +453,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool ws_port = false;
     bool gba_port = false, gp32_port = false;
     bool gb_port = false, nes_port = false, sg_port = false, pce_port = false, ngp_port = false, snes_port = false, md_port = false, neogeo_port = false;
+    std::string spx_file;
     unsigned nes_frame_hz = 0;
     bool scout_build = false;
     bool megadrive_rom_external = false;
@@ -565,6 +566,10 @@ static int m0recomp_run(int argc, char* argv[]) {
             ngp_port = true;
         } else if (arg == "--snes-port") {
             snes_port = true;
+        } else if (arg == "--spx") {
+            spx_file = at + 1 < argc ? argv[at + 1] : "";
+            if (spx_file.empty()) { std::cerr << "Error: --spx needs a file\n"; return 1; }
+            at++;
         } else if (arg == "--md-port" || arg == "--megadrive-port") {
             md_port = true;
         } else if (arg == "--neogeo-port" || arg == "--ng-port") {
@@ -1593,6 +1598,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.port = snes_port;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
+        options.spx = spx_file;
         std::string error;
         m0boy::snes::GenerateStats stats;
         if (!m0boy::snes::generate(rom_path, options, stats, error)) {
@@ -1602,8 +1608,10 @@ static int m0recomp_run(int argc, char* argv[]) {
         if (nes_interp)
             std::cout << "  mode:               interpreter only (--nes-interp)\n";
         else
-            std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played"
+            std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played)\n"
                       << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
+                      << (stats.spx_regions ? "  S-SMP driver:       " + std::to_string(stats.spx_regions) + " regions, "
+                                                + std::to_string(stats.spx_entries) + " entries (--spx)\n" : std::string())
                       << (options.precise ? "  mode:               precise (budget checked after every instruction)\n" : "")
                       << (options.port ? "  mode:               true port (direct calls, constant registers, waits to events)\n"
                                          "  waits skipped:      " + std::to_string(stats.waits) + "\n" : "");

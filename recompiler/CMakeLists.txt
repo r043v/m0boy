@@ -75,6 +75,7 @@ add_library(m0recomp_core STATIC
     src/system/pce/emitter.cpp
     src/system/snes/generator.cpp
     src/system/snes/emitter.cpp
+    src/system/snes/spx_emitter.cpp
     src/system/megadrive/generator.cpp
     src/system/neogeo/z80_emitter.cpp
     src/system/vectrex/emitter.cpp

@@ -13,37 +13,21 @@
  * Not modelled: the TEST register ($F0) and the SPC700's own cycle-level
  * bus interleaving. */
 #include "snes.h"
+#include "snes_smp_gen.h"
 
 #include <limits.h>
 #include <setjmp.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#define PSW_N 0x80
-#define PSW_V 0x40
-#define PSW_P 0x20
-#define PSW_B 0x10
-#define PSW_H 0x08
-#define PSW_I 0x04
-#define PSW_Z 0x02
-#define PSW_C 0x01
-
 /* the DSP's face (snes_dsp.c) */
 uint8_t snes_dsp_read(uint8_t at);
 void snes_dsp_write(uint8_t at, uint8_t v);
 void snes_dsp_sample(void);
 
-static inline void smp_push_(uint8_t *sp, uint8_t v) {
-    machine.smp.ram[0x100u | *sp] = v;
-    (*sp)--;
-}
-static inline uint8_t smp_pop_(uint8_t *sp) {
-    return machine.smp.ram[0x100u | ++*sp];
-}
-
 /* the opcode whose execution is reading: snes9x records IAPU.PC there
  * (apumem.h S9xAPUGetByte/Z, the two-slot wait-address shift) */
-static uint16_t smp_op_pc;
+uint16_t smp_op_pc;
 static unsigned smp_dsp_early_ticks;
 
 const uint8_t snes_smp_ipl_rom[64] = {
@@ -60,9 +44,44 @@ const uint8_t snes_smp_ipl_rom[64] = {
  * access that yields aborts the instruction (longjmp) with the elapsed
  * half-cycles charged to the clock debt; it is re-executed on resume and
  * the already-consumed part is skipped for yield checks. */
-static unsigned smp_pos2;
-static jmp_buf smp_yield_env;
-static int smp_yield_armed;
+unsigned smp_pos2;
+/* the pause position the current instruction started at (the interpreter's
+ * prev_pause2): the yield handler charges the elapsed half-cycles from
+ * here, whatever ran the instruction — the dispatcher's loop or a
+ * translated region */
+unsigned smp_yield_base2;
+jmp_buf smp_yield_env;
+int smp_yield_armed;
+/* the master-clock units of one SPC cycle (and its half), for the
+ * translated regions' per-instruction debt charge (snes_smp_gen.h) */
+uint64_t smp_den;
+int64_t smp_den_half;
+/* the yield's rollback point: what the clock (SPC counters, timers, DSP)
+ * was at the last instruction start.  The dispatcher's snap fills it for
+ * the interpreted path; the translated regions refresh it every
+ * instruction (snes_smp_gen_mark), so a longjmp mid-region rolls back to
+ * the yielding instruction's own start. */
+static uint64_t smp_yield_spc;
+static uint8_t smp_yield_t64, smp_yield_t8, smp_yield_da;
+static uint8_t smp_yield_ph[3], smp_yield_out[3];
+static uint8_t smp_yield_marked;
+static void smp_yield_mark(void) {
+    snes_smp_t *s = &machine.smp;
+    smp_yield_spc = s->spc_cycles;
+    smp_yield_t64 = s->tick64k; smp_yield_t8 = s->tick8k; smp_yield_da = s->dsp_acc;
+    for (unsigned ti = 0; ti < 3; ti++) { smp_yield_ph[ti] = s->timer_phase[ti]; smp_yield_out[ti] = s->timer_out[ti]; }
+    snes_dsp_snapshot();
+    smp_yield_marked = 1;
+}
+/* the translated regions' per-instruction rollback point: the same rule
+ * as the interpreted snap (an access can only yield when the debt still
+ * reaches the synchronisation point), so unmarked instructions cannot
+ * yield and need no snapshot */
+void snes_smp_gen_mark(unsigned cyc, int plain) {
+    snes_smp_t *s = &machine.smp;
+    if (!plain || s->debt <= (int64_t)(cyc + 2u) * (int64_t)smp_den) smp_yield_mark();
+    else smp_yield_marked = 0;
+}
 
 static void smp_port_yield_check(unsigned pos2, unsigned den) {
     if (!smp_yield_armed) return;
@@ -75,7 +94,7 @@ static void smp_port_yield_check(unsigned pos2, unsigned den) {
 }
 
 /* the registers ($00F0-$00FF) and the IPL window */
-static uint8_t smp_read_special(uint16_t at) {
+uint8_t smp_read_special(uint16_t at) {
     switch (at & 0xFFF0u) {
     case 0x00F0:
         switch (at & 0xF) {
@@ -123,17 +142,6 @@ static uint8_t smp_read_special(uint16_t at) {
     return machine.smp.ram[at];
 }
 
-/* A read, almost always of plain RAM: that case stays in line. */
-static inline uint8_t smp_read(uint16_t at) {
-#if defined(__GNUC__)
-    if (__builtin_expect((at & 0xFFF0u) != 0x00F0u && at < 0xFFC0u, 1))
-#else
-    if ((at & 0xFFF0u) != 0x00F0u && at < 0xFFC0u)
-#endif
-        return machine.smp.ram[at];
-    return smp_read_special(at);
-}
-
 /* DEEPEEL_SNES_SPC_STATS, asked once: these probes sit on register writes. */
 static int spc_stats(void) {
     static int on = -1;
@@ -167,7 +175,7 @@ static void smp_control(uint8_t v) {
     s->control = v;
 }
 
-static void smp_write(uint16_t at, uint8_t v) {
+void smp_write(uint16_t at, uint8_t v) {
     if (machine.dsp_idle_pending && !machine.s9x_idle_skip && at <= 3)
         snes_dsp_flush_idle();
     if (!machine.s9x_idle_skip && at >= 0xF4 && at <= 0xF7) {
@@ -185,6 +193,12 @@ static void smp_write(uint16_t at, uint8_t v) {
     if (!skip_ports && !skip_s9x) {
         SNES_SINK(smp_store, at, v);   /* before the store: the sink sees the previous byte */
         machine.smp.ram[at] = v;
+#ifdef SNES_SMP_NATIVE
+        /* an automodified driver (rewritten code, jump tables) drops its
+         * guard: the next lookup re-hashes the spans and falls back to the
+         * interpreter while the bytes differ */
+        snes_smp_gen_touch(at);
+#endif
     }
     switch (at & 0xFFF0u) {
     case 0x00F0:
@@ -216,48 +230,6 @@ static void smp_write(uint16_t at, uint8_t v) {
     }
 }
 
-/* the flag and arithmetic helpers run on the interpreter's locals */
-static void nz(uint8_t v, uint8_t *psw) {
-    *psw &= (uint8_t)~(PSW_N | PSW_Z);
-    if (!v) *psw |= PSW_Z;
-    if (v & 0x80) *psw |= PSW_N;
-}
-static void nz16(uint16_t v, uint8_t *psw) {
-    *psw &= (uint8_t)~(PSW_N | PSW_Z);
-    if (!v) *psw |= PSW_Z;
-    if (v & 0x8000) *psw |= PSW_N;
-}
-static uint8_t adc(uint8_t a, uint8_t m, uint8_t *psw) {
-    const unsigned r = a + m + (*psw & PSW_C);
-    *psw &= (uint8_t)~(PSW_C | PSW_V | PSW_H);
-    if (((a ^ r) & (m ^ r) & 0x80)) *psw |= PSW_V;
-    if ((a ^ m ^ r) & 0x10) *psw |= PSW_H;
-    if (r > 0xFF) *psw |= PSW_C;
-    nz((uint8_t)r, psw);
-    return (uint8_t)r;
-}
-static uint8_t sbc(uint8_t a, uint8_t m, uint8_t *psw) {
-    const unsigned r = a - m - !(*psw & PSW_C);
-    *psw &= (uint8_t)~(PSW_C | PSW_V | PSW_H);
-    if (((a ^ r) & (a ^ m) & 0x80)) *psw |= PSW_V;
-    if (!((a ^ m ^ r) & 0x10)) *psw |= PSW_H;
-    if (!(r & 0x100)) *psw |= PSW_C;
-    nz((uint8_t)r, psw);
-    return (uint8_t)r;
-}
-static uint8_t cmpv(uint8_t reg, uint8_t m, uint8_t *psw) {
-    *psw &= (uint8_t)~PSW_C;
-    if (reg >= m) *psw |= PSW_C;
-    nz((uint8_t)(reg - m), psw);
-    return (uint8_t)(reg - m); /* for N/Z only, never stored */
-}
-
-/* snes9x's APUShutdown (spc700.cpp): a taken branch onto the last port or
- * timer reader spends the spin counter, and at zero — ICPU.CPUExecuting
- * stands only inside WAI — both clocks jump to the event horizon: the SPC
- * stops granting instructions for the rest of this sync and the S-CPU ends
- * its slice. */
-/* per-frame S-SMP throttle counters (diagnosis only, stderr) */
 static unsigned smp_stat_ops, smp_stat_wakes, smp_stat_freezes;
 static unsigned smp_stat_guard, smp_stat_starve, smp_stat_cost;
 static int smp_stat_mincredit;
@@ -293,7 +265,7 @@ void snes_smp_frame_stats(unsigned frame) {
 
 static int smp_compat_cpu_idle;
 
-static void smp_shutdown_check(uint16_t target) {
+void smp_shutdown_check(uint16_t target) {
     if (!machine.s9x_idle_skip) return;
     if (target != machine.smp_wait_addr1 && target != machine.smp_wait_addr2) return;
     if (machine.smp_wait_counter == 0) {
@@ -316,23 +288,6 @@ static void smp_shutdown_check(uint16_t target) {
     else machine.smp_wait_counter--;
 }
 
-/* cycles per opcode; a taken branch adds 2 */
-static const uint8_t smp_cycles[256] = {
-    2,8,4,5,3,4,3,6, 2,6,5,4,5,4,6,8,    2,8,4,5,4,5,5,6, 5,5,6,5,2,2,4,6,
-    2,8,4,5,3,4,3,6, 2,6,5,4,5,4,5,4,    2,8,4,5,4,5,5,6, 5,5,6,5,2,2,3,8,
-    2,8,4,5,3,4,3,6, 2,6,4,4,5,4,6,6,    2,8,4,5,4,5,5,6, 5,5,4,5,2,2,4,3,
-    2,8,4,5,3,4,3,6, 2,6,4,4,5,4,5,5,    2,8,4,5,4,5,5,6, 5,5,5,5,2,2,3,6,
-    2,8,4,5,3,4,3,6, 2,6,5,4,5,2,4,5,    2,8,4,5,4,5,5,6, 5,5,5,5,2,2,12,5,
-    3,8,4,5,3,4,3,6, 2,6,4,4,5,2,4,4,    2,8,4,5,4,5,5,6, 5,5,5,5,2,2,3,4,
-    3,8,4,5,4,5,4,7, 2,5,6,4,5,2,4,9,    2,8,4,5,5,6,6,7, 4,5,4,5,2,2,6,3,
-    2,8,4,5,3,4,3,6, 2,4,5,3,4,3,4,3,    2,8,4,5,4,5,5,6, 3,4,5,4,2,2,4,3,
-};
-
-static inline unsigned smp_instruction_cycles(uint8_t op) {
-    /* MOVW dp,YA reads the low byte before the two writes. */
-    return smp_cycles[op] + (op == 0xDA && !machine.s9x_idle_skip);
-}
-
 /* A PC gets one copy of the SPC700 decoder per opcode: with the opcode
  * constant the range test and the switches fold away. */
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__GNUC__)
@@ -343,46 +298,15 @@ static inline unsigned smp_instruction_cycles(uint8_t op) {
 #define SMP_INLINE
 #endif
 
-static inline void smp_cycle_tick(void);
 /* the instruction `op`, already fetched (`pc` is past it), its cycles
  * returned; the hot state lives in locals and commits at the end, as the
  * 65816 interpreter's does */
-static SMP_INLINE unsigned smp_exec(const uint8_t op, uint16_t pc) {
+static SMP_INLINE unsigned smp_exec(const uint8_t op, uint16_t pc_) {
     smp_pos2 = 2; /* the opcode fetch already took one 24-clock cycle */
     unsigned ticks_done = 0;
     if (!machine.s9x_idle_skip) { smp_cycle_tick(); ticks_done = 1; }
     uint8_t a_ = machine.smp.a, x_ = machine.smp.x, y_ = machine.smp.y;
     uint8_t psw_ = machine.smp.psw, sp_ = machine.smp.sp;
-#define SMP_TICK() do { if (!machine.s9x_idle_skip) { smp_cycle_tick(); ticks_done++; } } while (0)
-#define RD(at) ({ const uint16_t ra_ = (uint16_t)(at); smp_pos2 += 1; \
-                  const uint8_t rv_ = smp_read(ra_); smp_pos2 += 1; SMP_TICK(); rv_; })
-#define WR(at, v) do { const uint16_t wa_ = (uint16_t)(at); \
-                       const uint8_t wv_ = (uint8_t)(v); \
-                       smp_pos2 += 2; smp_write(wa_, wv_); SMP_TICK(); } while (0)
-#define P8() RD(pc++)
-#define P16() ({ const uint8_t plo_ = RD(pc++); (uint16_t)(plo_ | RD(pc++) << 8); })
-/* direct page: the offset wraps inside the page PSW.P selects */
-#define DP(o) ((uint16_t)((psw_ & PSW_P ? 0x100u : 0u) | (uint8_t)(o)))
-#define IO() do { smp_pos2 += 2; SMP_TICK(); } while (0)
-#define PTR(o) ({ const unsigned po_ = (o); const uint8_t ql_ = RD(DP(po_)); \
-                  (uint16_t)(ql_ | RD(DP(po_ + 1)) << 8); })
-#define WORD(at) ({ const uint16_t wa_ = (at); const uint8_t wl_ = RD(wa_); \
-                    (uint16_t)(wl_ | RD(wa_ + 1) << 8); })
-#define PUSH(v) smp_push_(&sp_, (uint8_t)(v))
-#define POP() smp_pop_(&sp_)
-#define CALL(to) do { const uint16_t to_ = (to); PUSH(pc >> 8); PUSH(pc); pc = to_; } while (0)
-#define BRANCH(c) do { const int8_t off_ = (int8_t)P8(); \
-                       if (c) { pc = (uint16_t)(pc + off_); cyc += 2; } } while (0)
-/* the six conditional branches snes9x arms with APUShutdown (BVC/BVS and
- * the BBS/BBC/CBNE/DBNE forms stand bare in 1.43) */
-#define BRANCH_S(c) do { const unsigned base_ = cyc; BRANCH(c); \
-                         if (cyc != base_) smp_shutdown_check(pc); } while (0)
-#define SETF(f, c) (psw_ = (uint8_t)((c) ? psw_ | (f) : psw_ & ~(f)))
-/* the loads set N and Z, as every move into a register but SP does */
-#define LOAD(r, v) do { r = (v); nz(r, &psw_); } while (0)
-/* read-modify-write: the new byte sets N and Z */
-#define MODIFY(at, expr) do { const uint16_t ma_ = (at); uint8_t m = RD(ma_); \
-                              m = (uint8_t)(expr); WR(ma_, m); nz(m, &psw_); } while (0)
     unsigned cyc = smp_instruction_cycles(op);
     const unsigned lo = op & 0x1F;
 
@@ -394,161 +318,161 @@ static SMP_INLINE unsigned smp_exec(const uint8_t op, uint16_t pc) {
         uint8_t src = 0;
         int dst = -1; /* -1: the accumulator */
         switch (lo) {
-        case 0x04: src = RD(DP(P8())); break;
-        case 0x05: src = RD(P16()); break;
-        case 0x06: IO(); src = RD(DP(x_)); break;
-        case 0x07: { const uint8_t d = P8(); IO(); src = RD(PTR(d + x_)); } break;
-        case 0x08: src = P8(); break;
-        case 0x09: src = RD(DP(P8())); dst = DP(P8()); break;
-        case 0x14: { const uint8_t d = P8(); IO(); src = RD(DP(d + x_)); } break;
-        case 0x15: { const uint16_t w = P16(); IO(); src = RD(w + x_); } break;
-        case 0x16: { const uint16_t w = P16(); IO(); src = RD(w + y_); } break;
-        case 0x17: { const uint8_t d = P8(); IO(); src = RD(PTR(d) + y_); } break;
-        case 0x18: src = P8(); dst = DP(P8()); break;
-        case 0x19: IO(); src = RD(DP(y_)); dst = DP(x_); break;
+        case 0x04: src = SMP_RD(SMP_DP(SMP_P8())); break;
+        case 0x05: src = SMP_RD(SMP_P16()); break;
+        case 0x06: SMP_IO(); src = SMP_RD(SMP_DP(x_)); break;
+        case 0x07: { const uint8_t d = SMP_P8(); SMP_IO(); src = SMP_RD(SMP_PTR(d + x_)); } break;
+        case 0x08: src = SMP_P8(); break;
+        case 0x09: src = SMP_RD(SMP_DP(SMP_P8())); dst = SMP_DP(SMP_P8()); break;
+        case 0x14: { const uint8_t d = SMP_P8(); SMP_IO(); src = SMP_RD(SMP_DP(d + x_)); } break;
+        case 0x15: { const uint16_t w = SMP_P16(); SMP_IO(); src = SMP_RD(w + x_); } break;
+        case 0x16: { const uint16_t w = SMP_P16(); SMP_IO(); src = SMP_RD(w + y_); } break;
+        case 0x17: { const uint8_t d = SMP_P8(); SMP_IO(); src = SMP_RD(SMP_PTR(d) + y_); } break;
+        case 0x18: src = SMP_P8(); dst = SMP_DP(SMP_P8()); break;
+        case 0x19: SMP_IO(); src = SMP_RD(SMP_DP(y_)); dst = SMP_DP(x_); break;
         }
-        uint8_t v = dst < 0 ? a_ : RD(dst);
+        uint8_t v = dst < 0 ? a_ : SMP_RD(dst);
         switch (op >> 5) {
         case 0: v |= src; nz(v, &psw_); break;
         case 1: v &= src; nz(v, &psw_); break;
         case 2: v ^= src; nz(v, &psw_); break;
-        case 3: (void)cmpv(v, src, &psw_); if (dst >= 0) IO(); goto commit;
+        case 3: (void)cmpv(v, src, &psw_); if (dst >= 0) SMP_IO(); goto commit;
         case 4: v = adc(v, src, &psw_); break;
         default: v = sbc(v, src, &psw_); break;
         }
         if (dst < 0) a_ = v;
-        else WR(dst, v);
+        else SMP_WR(dst, v);
         goto commit;
     }
 
     switch (op) {
     /* ---- the loads ---- */
-    case 0xE8: LOAD(a_, P8()); break;
-    case 0xE4: LOAD(a_, RD(DP(P8()))); break;
-    case 0xF4: { const uint8_t d = P8(); IO(); LOAD(a_, RD(DP(d + x_))); } break;
-    case 0xE5: LOAD(a_, RD(P16())); break;
-    case 0xF5: { const uint16_t w = P16(); IO(); LOAD(a_, RD(w + x_)); } break;
-    case 0xF6: { const uint16_t w = P16(); IO(); LOAD(a_, RD(w + y_)); } break;
-    case 0xE7: { const uint8_t d = P8(); IO(); LOAD(a_, RD(PTR(d + x_))); } break;
-    case 0xF7: { const uint8_t d = P8(); IO(); LOAD(a_, RD(PTR(d) + y_)); } break;
-    case 0xE6: IO(); LOAD(a_, RD(DP(x_))); break;
-    case 0xBF: IO(); LOAD(a_, RD(DP(x_))); x_++; IO(); break;
-    case 0xCD: LOAD(x_, P8()); break;
-    case 0xF8: LOAD(x_, RD(DP(P8()))); break;
-    case 0xF9: { const uint8_t d = P8(); IO(); LOAD(x_, RD(DP(d + y_))); } break;
-    case 0xE9: LOAD(x_, RD(P16())); break;
-    case 0x8D: LOAD(y_, P8()); break;
-    case 0xEB: LOAD(y_, RD(DP(P8()))); break;
-    case 0xFB: { const uint8_t d = P8(); IO(); LOAD(y_, RD(DP(d + x_))); } break;
-    case 0xEC: LOAD(y_, RD(P16())); break;
-    case 0xBA: { const uint8_t d = P8(); const uint8_t lo = RD(DP(d)); IO();
-                 const uint8_t hi = RD(DP(d + 1));
+    case 0xE8: SMP_LOAD(a_, SMP_P8()); break;
+    case 0xE4: SMP_LOAD(a_, SMP_RD(SMP_DP(SMP_P8()))); break;
+    case 0xF4: { const uint8_t d = SMP_P8(); SMP_IO(); SMP_LOAD(a_, SMP_RD(SMP_DP(d + x_))); } break;
+    case 0xE5: SMP_LOAD(a_, SMP_RD(SMP_P16())); break;
+    case 0xF5: { const uint16_t w = SMP_P16(); SMP_IO(); SMP_LOAD(a_, SMP_RD(w + x_)); } break;
+    case 0xF6: { const uint16_t w = SMP_P16(); SMP_IO(); SMP_LOAD(a_, SMP_RD(w + y_)); } break;
+    case 0xE7: { const uint8_t d = SMP_P8(); SMP_IO(); SMP_LOAD(a_, SMP_RD(SMP_PTR(d + x_))); } break;
+    case 0xF7: { const uint8_t d = SMP_P8(); SMP_IO(); SMP_LOAD(a_, SMP_RD(SMP_PTR(d) + y_)); } break;
+    case 0xE6: SMP_IO(); SMP_LOAD(a_, SMP_RD(SMP_DP(x_))); break;
+    case 0xBF: SMP_IO(); SMP_LOAD(a_, SMP_RD(SMP_DP(x_))); x_++; SMP_IO(); break;
+    case 0xCD: SMP_LOAD(x_, SMP_P8()); break;
+    case 0xF8: SMP_LOAD(x_, SMP_RD(SMP_DP(SMP_P8()))); break;
+    case 0xF9: { const uint8_t d = SMP_P8(); SMP_IO(); SMP_LOAD(x_, SMP_RD(SMP_DP(d + y_))); } break;
+    case 0xE9: SMP_LOAD(x_, SMP_RD(SMP_P16())); break;
+    case 0x8D: SMP_LOAD(y_, SMP_P8()); break;
+    case 0xEB: SMP_LOAD(y_, SMP_RD(SMP_DP(SMP_P8()))); break;
+    case 0xFB: { const uint8_t d = SMP_P8(); SMP_IO(); SMP_LOAD(y_, SMP_RD(SMP_DP(d + x_))); } break;
+    case 0xEC: SMP_LOAD(y_, SMP_RD(SMP_P16())); break;
+    case 0xBA: { const uint8_t d = SMP_P8(); const uint8_t lo = SMP_RD(SMP_DP(d)); SMP_IO();
+                 const uint8_t hi = SMP_RD(SMP_DP(d + 1));
                  const uint16_t w = (uint16_t)(lo | (uint16_t)hi << 8);
                  a_ = (uint8_t)w; y_ = (uint8_t)(w >> 8); nz16(w, &psw_); } break;
-    case 0x5D: IO(); LOAD(x_, a_); break;
-    case 0x7D: IO(); LOAD(a_, x_); break;
-    case 0xDD: IO(); LOAD(a_, y_); break;
-    case 0xFD: IO(); LOAD(y_, a_); break;
-    case 0x9D: IO(); LOAD(x_, sp_); break;
-    case 0xBD: IO(); sp_ = x_; break;
+    case 0x5D: SMP_IO(); SMP_LOAD(x_, a_); break;
+    case 0x7D: SMP_IO(); SMP_LOAD(a_, x_); break;
+    case 0xDD: SMP_IO(); SMP_LOAD(a_, y_); break;
+    case 0xFD: SMP_IO(); SMP_LOAD(y_, a_); break;
+    case 0x9D: SMP_IO(); SMP_LOAD(x_, sp_); break;
+    case 0xBD: SMP_IO(); sp_ = x_; break;
 
     /* ---- the stores ---- */
-    case 0xC4: { const uint8_t d = P8(); (void)RD(DP(d)); WR(DP(d), a_); } break;
-    case 0xD4: { const uint8_t d = P8(); IO(); (void)RD(DP(d + x_)); WR(DP(d + x_), a_); } break;
-    case 0xC5: { const uint16_t w = P16(); (void)RD(w); WR(w, a_); } break;
-    case 0xD5: { const uint16_t w = P16(); IO(); (void)RD(w + x_); WR(w + x_, a_); } break;
-    case 0xD6: { const uint16_t w = P16(); IO(); (void)RD(w + y_); WR(w + y_, a_); } break;
-    case 0xC6: IO(); (void)RD(DP(x_)); WR(DP(x_), a_); break;
-    case 0xAF: IO(); IO(); WR(DP(x_), a_); x_++; break;
-    case 0xC7: { const uint8_t d = P8(); IO(); const uint16_t at = PTR(d + x_);
-                 (void)RD(at); WR(at, a_); } break;
-    case 0xD7: { const uint8_t d = P8(); const uint16_t p = PTR(d); IO();
+    case 0xC4: { const uint8_t d = SMP_P8(); (void)SMP_RD(SMP_DP(d)); SMP_WR(SMP_DP(d), a_); } break;
+    case 0xD4: { const uint8_t d = SMP_P8(); SMP_IO(); (void)SMP_RD(SMP_DP(d + x_)); SMP_WR(SMP_DP(d + x_), a_); } break;
+    case 0xC5: { const uint16_t w = SMP_P16(); (void)SMP_RD(w); SMP_WR(w, a_); } break;
+    case 0xD5: { const uint16_t w = SMP_P16(); SMP_IO(); (void)SMP_RD(w + x_); SMP_WR(w + x_, a_); } break;
+    case 0xD6: { const uint16_t w = SMP_P16(); SMP_IO(); (void)SMP_RD(w + y_); SMP_WR(w + y_, a_); } break;
+    case 0xC6: SMP_IO(); (void)SMP_RD(SMP_DP(x_)); SMP_WR(SMP_DP(x_), a_); break;
+    case 0xAF: SMP_IO(); SMP_IO(); SMP_WR(SMP_DP(x_), a_); x_++; break;
+    case 0xC7: { const uint8_t d = SMP_P8(); SMP_IO(); const uint16_t at = SMP_PTR(d + x_);
+                 (void)SMP_RD(at); SMP_WR(at, a_); } break;
+    case 0xD7: { const uint8_t d = SMP_P8(); const uint16_t p = SMP_PTR(d); SMP_IO();
                  const uint16_t at = (uint16_t)(p + y_);
-                 (void)RD(at); WR(at, a_); } break;
-    case 0x8F: { const uint8_t v = P8(); const uint8_t d = P8();
-                 (void)RD(DP(d)); WR(DP(d), v); } break;   /* #i, d */
-    case 0xFA: { const uint8_t v = RD(DP(P8())); WR(DP(P8()), v); } break; /* src, dst */
-    case 0xCB: { const uint8_t d = P8(); (void)RD(DP(d)); WR(DP(d), y_); } break;
-    case 0xCC: { const uint16_t w = P16(); (void)RD(w); WR(w, y_); } break;
-    case 0xD8: { const uint8_t d = P8(); (void)RD(DP(d)); WR(DP(d), x_); } break;
-    case 0xC9: { const uint16_t w = P16(); (void)RD(w); WR(w, x_); } break;
-    case 0xD9: { const uint8_t d = P8(); IO(); (void)RD(DP(d + y_)); WR(DP(d + y_), x_); } break;
-    case 0xDB: { const uint8_t d = P8(); IO(); (void)RD(DP(d + x_)); WR(DP(d + x_), y_); } break;
+                 (void)SMP_RD(at); SMP_WR(at, a_); } break;
+    case 0x8F: { const uint8_t v = SMP_P8(); const uint8_t d = SMP_P8();
+                 (void)SMP_RD(SMP_DP(d)); SMP_WR(SMP_DP(d), v); } break;   /* #i, d */
+    case 0xFA: { const uint8_t v = SMP_RD(SMP_DP(SMP_P8())); SMP_WR(SMP_DP(SMP_P8()), v); } break; /* src, dst */
+    case 0xCB: { const uint8_t d = SMP_P8(); (void)SMP_RD(SMP_DP(d)); SMP_WR(SMP_DP(d), y_); } break;
+    case 0xCC: { const uint16_t w = SMP_P16(); (void)SMP_RD(w); SMP_WR(w, y_); } break;
+    case 0xD8: { const uint8_t d = SMP_P8(); (void)SMP_RD(SMP_DP(d)); SMP_WR(SMP_DP(d), x_); } break;
+    case 0xC9: { const uint16_t w = SMP_P16(); (void)SMP_RD(w); SMP_WR(w, x_); } break;
+    case 0xD9: { const uint8_t d = SMP_P8(); SMP_IO(); (void)SMP_RD(SMP_DP(d + y_)); SMP_WR(SMP_DP(d + y_), x_); } break;
+    case 0xDB: { const uint8_t d = SMP_P8(); SMP_IO(); (void)SMP_RD(SMP_DP(d + x_)); SMP_WR(SMP_DP(d + x_), y_); } break;
     case 0xDA: {
-        const uint8_t d = P8();
-        if (!machine.s9x_idle_skip) (void)RD(DP(d));
-        WR(DP(d), a_);
-        WR(DP(d + 1), y_);
+        const uint8_t d = SMP_P8();
+        if (!machine.s9x_idle_skip) (void)SMP_RD(SMP_DP(d));
+        SMP_WR(SMP_DP(d), a_);
+        SMP_WR(SMP_DP(d + 1), y_);
         break;
     }
 
     /* ---- the shifts and the inc/dec ---- */
-#define ASL_(v) (SETF(PSW_C, (v) & 0x80), (v) << 1)
-#define LSR_(v) (SETF(PSW_C, (v) & 1), (v) >> 1)
-#define ROL_(v) ({ const unsigned c_ = psw_ & PSW_C; SETF(PSW_C, (v) & 0x80); (v) << 1 | c_; })
-#define ROR_(v) ({ const unsigned c_ = psw_ & PSW_C; SETF(PSW_C, (v) & 1); (v) >> 1 | c_ << 7; })
+#define ASL_(v) (SMP_SETF(PSW_C, (v) & 0x80), (v) << 1)
+#define LSR_(v) (SMP_SETF(PSW_C, (v) & 1), (v) >> 1)
+#define ROL_(v) ({ const unsigned c_ = psw_ & PSW_C; SMP_SETF(PSW_C, (v) & 0x80); (v) << 1 | c_; })
+#define ROR_(v) ({ const unsigned c_ = psw_ & PSW_C; SMP_SETF(PSW_C, (v) & 1); (v) >> 1 | c_ << 7; })
 #define SHIFT(base, f) \
-    case base + 0x0B: MODIFY(DP(P8()), f(m)); break; \
-    case base + 0x1B: { const uint8_t d = P8(); IO(); MODIFY(DP(d + x_), f(m)); } break; \
-    case base + 0x0C: MODIFY(P16(), f(m)); break; \
-    case base + 0x1C: LOAD(a_, (uint8_t)f(a_)); break;
+    case base + 0x0B: SMP_MODIFY(SMP_DP(SMP_P8()), f(m)); break; \
+    case base + 0x1B: { const uint8_t d = SMP_P8(); SMP_IO(); SMP_MODIFY(SMP_DP(d + x_), f(m)); } break; \
+    case base + 0x0C: SMP_MODIFY(SMP_P16(), f(m)); break; \
+    case base + 0x1C: SMP_LOAD(a_, (uint8_t)f(a_)); break;
     SHIFT(0x00, ASL_)
     SHIFT(0x20, ROL_)
     SHIFT(0x40, LSR_)
     SHIFT(0x60, ROR_)
-    case 0xAB: MODIFY(DP(P8()), m + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
-    case 0xBB: { const uint8_t d = P8(); IO(); MODIFY(DP(d + x_), m + 1); } if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
-    case 0xAC: MODIFY(P16(), m + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
-    case 0x8B: MODIFY(DP(P8()), m - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
-    case 0x9B: { const uint8_t d = P8(); IO(); MODIFY(DP(d + x_), m - 1); } if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
-    case 0x8C: MODIFY(P16(), m - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
-    case 0xBC: LOAD(a_, a_ + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
-    case 0x9C: LOAD(a_, a_ - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
-    case 0x3D: LOAD(x_, x_ + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
-    case 0x1D: LOAD(x_, x_ - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
-    case 0xFC: LOAD(y_, y_ + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
-    case 0xDC: LOAD(y_, y_ - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0xAB: SMP_MODIFY(SMP_DP(SMP_P8()), m + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0xBB: { const uint8_t d = SMP_P8(); SMP_IO(); SMP_MODIFY(SMP_DP(d + x_), m + 1); } if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0xAC: SMP_MODIFY(SMP_P16(), m + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x8B: SMP_MODIFY(SMP_DP(SMP_P8()), m - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x9B: { const uint8_t d = SMP_P8(); SMP_IO(); SMP_MODIFY(SMP_DP(d + x_), m - 1); } if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x8C: SMP_MODIFY(SMP_P16(), m - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0xBC: SMP_LOAD(a_, a_ + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x9C: SMP_LOAD(a_, a_ - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x3D: SMP_LOAD(x_, x_ + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x1D: SMP_LOAD(x_, x_ - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0xFC: SMP_LOAD(y_, y_ + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0xDC: SMP_LOAD(y_, y_ - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
     case 0x3A: case 0x1A: { /* INCW/DECW dp */
-        const uint8_t d = P8();
-        const uint16_t w = (uint16_t)(RD(DP(d)) + (op == 0x3A ? 1 : -1));
+        const uint8_t d = SMP_P8();
+        const uint16_t w = (uint16_t)(SMP_RD(SMP_DP(d)) + (op == 0x3A ? 1 : -1));
         const uint8_t lo = (uint8_t)w;
-        WR(DP(d), lo);
-        const uint8_t hi = (uint8_t)((uint8_t)(w >> 8) + RD(DP(d + 1)));
-        WR(DP(d + 1), hi);
+        SMP_WR(SMP_DP(d), lo);
+        const uint8_t hi = (uint8_t)((uint8_t)(w >> 8) + SMP_RD(SMP_DP(d + 1)));
+        SMP_WR(SMP_DP(d + 1), hi);
         nz16((uint16_t)(lo | (uint16_t)hi << 8), &psw_);
         break;
     }
 
     /* ---- the 16-bit ALU and the X/Y compares ---- */
-    case 0x7A: { const uint8_t d = P8(); const unsigned lo = RD(DP(d)); IO();
-                 const unsigned m = lo | (unsigned)RD(DP(d + 1)) << 8;
+    case 0x7A: { const uint8_t d = SMP_P8(); const unsigned lo = SMP_RD(SMP_DP(d)); SMP_IO();
+                 const unsigned m = lo | (unsigned)SMP_RD(SMP_DP(d + 1)) << 8;
                  const unsigned ya = (unsigned)y_ << 8 | a_;
                  const unsigned r = ya + m;
-                 SETF(PSW_V, (ya ^ r) & (m ^ r) & 0x8000);
-                 SETF(PSW_H, (ya ^ m ^ r) & 0x1000);
-                 SETF(PSW_C, r > 0xFFFF);
+                 SMP_SETF(PSW_V, (ya ^ r) & (m ^ r) & 0x8000);
+                 SMP_SETF(PSW_H, (ya ^ m ^ r) & 0x1000);
+                 SMP_SETF(PSW_C, r > 0xFFFF);
                  y_ = (uint8_t)(r >> 8); a_ = (uint8_t)r;
                  nz16((uint16_t)r, &psw_); } break;
-    case 0x9A: { const uint8_t d = P8(); const unsigned lo = RD(DP(d)); IO();
-                 const unsigned m = lo | (unsigned)RD(DP(d + 1)) << 8;
+    case 0x9A: { const uint8_t d = SMP_P8(); const unsigned lo = SMP_RD(SMP_DP(d)); SMP_IO();
+                 const unsigned m = lo | (unsigned)SMP_RD(SMP_DP(d + 1)) << 8;
                  const unsigned ya = (unsigned)y_ << 8 | a_;
                  const unsigned r = ya - m;
-                 SETF(PSW_V, (ya ^ r) & (ya ^ m) & 0x8000);
-                 SETF(PSW_H, !((ya ^ m ^ r) & 0x1000));
-                 SETF(PSW_C, ya >= m);
+                 SMP_SETF(PSW_V, (ya ^ r) & (ya ^ m) & 0x8000);
+                 SMP_SETF(PSW_H, !((ya ^ m ^ r) & 0x1000));
+                 SMP_SETF(PSW_C, ya >= m);
                  y_ = (uint8_t)(r >> 8); a_ = (uint8_t)r;
                  nz16((uint16_t)r, &psw_); } break;
-    case 0x5A: { const uint8_t d = P8(); const unsigned lo = RD(DP(d));
-                 const unsigned m = lo | (unsigned)RD(DP(d + 1)) << 8;
+    case 0x5A: { const uint8_t d = SMP_P8(); const unsigned lo = SMP_RD(SMP_DP(d));
+                 const unsigned m = lo | (unsigned)SMP_RD(SMP_DP(d + 1)) << 8;
                  const unsigned ya = (unsigned)y_ << 8 | a_;
-                 SETF(PSW_C, ya >= m);
+                 SMP_SETF(PSW_C, ya >= m);
                  nz16((uint16_t)(ya - m), &psw_); } break;
-    case 0xC8: (void)cmpv(x_, P8(), &psw_); break;
-    case 0x3E: (void)cmpv(x_, RD(DP(P8())), &psw_); break;
-    case 0x1E: (void)cmpv(x_, RD(P16()), &psw_); break;
-    case 0xAD: (void)cmpv(y_, P8(), &psw_); break;
-    case 0x7E: (void)cmpv(y_, RD(DP(P8())), &psw_); break;
-    case 0x5E: (void)cmpv(y_, RD(P16()), &psw_); break;
+    case 0xC8: (void)cmpv(x_, SMP_P8(), &psw_); break;
+    case 0x3E: (void)cmpv(x_, SMP_RD(SMP_DP(SMP_P8())), &psw_); break;
+    case 0x1E: (void)cmpv(x_, SMP_RD(SMP_P16()), &psw_); break;
+    case 0xAD: (void)cmpv(y_, SMP_P8(), &psw_); break;
+    case 0x7E: (void)cmpv(y_, SMP_RD(SMP_DP(SMP_P8())), &psw_); break;
+    case 0x5E: (void)cmpv(y_, SMP_RD(SMP_P16()), &psw_); break;
 
     /* ---- the special arithmetic ---- */
     case 0xCF: { const unsigned r = y_ * a_;                          /* MUL */
@@ -556,8 +480,8 @@ static SMP_INLINE unsigned smp_exec(const uint8_t op, uint16_t pc) {
                  nz(y_, &psw_); } break;
     case 0x9E: { /* DIV, with the hardware's out-of-range quotient */
         const unsigned ya = (unsigned)y_ << 8 | a_;
-        SETF(PSW_H, (y_ & 15) >= (x_ & 15));
-        SETF(PSW_V, y_ >= x_);
+        SMP_SETF(PSW_H, (y_ & 15) >= (x_ & 15));
+        SMP_SETF(PSW_V, y_ >= x_);
         if (y_ < (unsigned)x_ << 1) {
             a_ = (uint8_t)(ya / x_);
             y_ = (uint8_t)(ya % x_);
@@ -569,7 +493,7 @@ static SMP_INLINE unsigned smp_exec(const uint8_t op, uint16_t pc) {
         nz(a_, &psw_);
         break;
     }
-    case 0x9F: LOAD(a_, a_ >> 4 | a_ << 4); break;                    /* XCN */
+    case 0x9F: SMP_LOAD(a_, a_ >> 4 | a_ << 4); break;                    /* XCN */
     case 0xDF: /* DAA */
         if ((psw_ & PSW_C) || a_ > 0x99) { a_ += 0x60; psw_ |= PSW_C; }
         if ((psw_ & PSW_H) || (a_ & 0x0F) > 9) a_ += 0x06;
@@ -592,99 +516,99 @@ static SMP_INLINE unsigned smp_exec(const uint8_t op, uint16_t pc) {
     case 0xC0: psw_ &= (uint8_t)~PSW_I; break; /* DI */
 
     /* ---- the stack ---- */
-    case 0x2D: PUSH(a_); break;
-    case 0x4D: PUSH(x_); break;
-    case 0x6D: PUSH(y_); break;
-    case 0x0D: PUSH(psw_); break;
-    case 0xAE: a_ = POP(); break;
-    case 0xCE: x_ = POP(); break;
-    case 0xEE: y_ = POP(); break;
-    case 0x8E: psw_ = POP(); break;
+    case 0x2D: SMP_PUSH(a_); break;
+    case 0x4D: SMP_PUSH(x_); break;
+    case 0x6D: SMP_PUSH(y_); break;
+    case 0x0D: SMP_PUSH(psw_); break;
+    case 0xAE: a_ = SMP_POP(); break;
+    case 0xCE: x_ = SMP_POP(); break;
+    case 0xEE: y_ = SMP_POP(); break;
+    case 0x8E: psw_ = SMP_POP(); break;
 
     /* ---- the jumps and the calls ---- */
-    case 0x5F: pc = P16(); break;
-    case 0x1F: { const uint16_t w = P16(); pc = WORD((uint16_t)(w + x_));
-                 SNES_SINK(smp_ind, w, pc); } break;
-    case 0x3F: CALL(P16()); break;
-    case 0x4F: CALL((uint16_t)(0xFF00u | P8())); break;               /* PCALL */
+    case 0x5F: pc_ = SMP_P16(); break;
+    case 0x1F: { const uint16_t w = SMP_P16(); pc_ = SMP_WORD((uint16_t)(w + x_));
+                 SNES_SINK(smp_ind, w, pc_); } break;
+    case 0x3F: SMP_CALL(SMP_P16()); break;
+    case 0x4F: SMP_CALL((uint16_t)(0xFF00u | SMP_P8())); break;               /* PCALL */
     case 0x01: case 0x11: case 0x21: case 0x31: case 0x41: case 0x51:
     case 0x61: case 0x71: case 0x81: case 0x91: case 0xA1: case 0xB1:
     case 0xC1: case 0xD1: case 0xE1: case 0xF1:                       /* TCALL */
-        CALL(WORD((uint16_t)(0xFFDEu - 2u * (op >> 4))));
+        SMP_CALL(SMP_WORD((uint16_t)(0xFFDEu - 2u * (op >> 4))));
         break;
-    case 0x6F: { const uint8_t l = POP(); pc = (uint16_t)(l | POP() << 8); } break; /* RET */
-    case 0x7F: { psw_ = POP();                                        /* RETI */
-                 const uint8_t l = POP(); pc = (uint16_t)(l | POP() << 8); } break;
+    case 0x6F: { const uint8_t l = SMP_POP(); pc_ = (uint16_t)(l | SMP_POP() << 8); } break; /* RET */
+    case 0x7F: { psw_ = SMP_POP();                                        /* RETI */
+                 const uint8_t l = SMP_POP(); pc_ = (uint16_t)(l | SMP_POP() << 8); } break;
     case 0x0F: /* BRK */
-        PUSH(pc >> 8); PUSH(pc); PUSH(psw_);
+        SMP_PUSH(pc_ >> 8); SMP_PUSH(pc_); SMP_PUSH(psw_);
         psw_ = (uint8_t)((psw_ | PSW_B) & ~PSW_I);
-        pc = WORD(0xFFDEu);
+        pc_ = SMP_WORD(0xFFDEu);
         break;
 
     /* ---- the branches ---- */
-    case 0x10: BRANCH_S(!(psw_ & PSW_N)); break;
-    case 0x30: BRANCH_S(psw_ & PSW_N); break;
-    case 0x50: BRANCH(!(psw_ & PSW_V)); break;
-    case 0x70: BRANCH(psw_ & PSW_V); break;
-    case 0x90: BRANCH_S(!(psw_ & PSW_C)); break;
-    case 0xB0: BRANCH_S(psw_ & PSW_C); break;
-    case 0xD0: BRANCH_S(!(psw_ & PSW_Z)); break;
-    case 0xF0: BRANCH_S(psw_ & PSW_Z); break;
-    case 0x2F: { const int8_t off = (int8_t)P8(); pc = (uint16_t)(pc + off); } break; /* BRA, 4 */
-    case 0xFE: y_--; BRANCH(y_); break;                               /* DBNZ Y */
-    case 0x6E: { const uint16_t at = DP(P8());                        /* DBNZ dp */
-                 const uint8_t v = (uint8_t)(RD(at) - 1);
-                 WR(at, v);
-                 BRANCH(v); } break;
-    case 0x2E: { const uint8_t m = RD(DP(P8())); BRANCH_S(a_ != m); } break;    /* CBNE dp */
-    case 0xDE: { const uint8_t d = P8(); IO(); const uint8_t m = RD(DP(d + x_));
-                 BRANCH_S(a_ != m); } break;                                   /* CBNE dp+X */
+    case 0x10: SMP_BRANCH_S(!(psw_ & PSW_N)); break;
+    case 0x30: SMP_BRANCH_S(psw_ & PSW_N); break;
+    case 0x50: SMP_BRANCH(!(psw_ & PSW_V)); break;
+    case 0x70: SMP_BRANCH(psw_ & PSW_V); break;
+    case 0x90: SMP_BRANCH_S(!(psw_ & PSW_C)); break;
+    case 0xB0: SMP_BRANCH_S(psw_ & PSW_C); break;
+    case 0xD0: SMP_BRANCH_S(!(psw_ & PSW_Z)); break;
+    case 0xF0: SMP_BRANCH_S(psw_ & PSW_Z); break;
+    case 0x2F: { const int8_t off = (int8_t)SMP_P8(); pc_ = (uint16_t)(pc_ + off); } break; /* BRA, 4 */
+    case 0xFE: y_--; SMP_BRANCH(y_); break;                               /* DBNZ Y */
+    case 0x6E: { const uint16_t at = SMP_DP(SMP_P8());                        /* DBNZ dp */
+                 const uint8_t v = (uint8_t)(SMP_RD(at) - 1);
+                 SMP_WR(at, v);
+                 SMP_BRANCH(v); } break;
+    case 0x2E: { const uint8_t m = SMP_RD(SMP_DP(SMP_P8())); SMP_BRANCH_S(a_ != m); } break;    /* CBNE dp */
+    case 0xDE: { const uint8_t d = SMP_P8(); SMP_IO(); const uint8_t m = SMP_RD(SMP_DP(d + x_));
+                 SMP_BRANCH_S(a_ != m); } break;                                   /* CBNE dp+X */
     case 0x03: case 0x23: case 0x43: case 0x63:
     case 0x83: case 0xA3: case 0xC3: case 0xE3:
     case 0x13: case 0x33: case 0x53: case 0x73:
     case 0x93: case 0xB3: case 0xD3: case 0xF3: { /* BBS/BBC dp.b */
-        const unsigned set = (RD(DP(P8())) >> (op >> 5)) & 1;
-        BRANCH(op & 0x10 ? !set : set);
+        const unsigned set = (SMP_RD(SMP_DP(SMP_P8())) >> (op >> 5)) & 1;
+        SMP_BRANCH(op & 0x10 ? !set : set);
         break;
     }
 
     /* ---- the bit operations ---- */
     case 0x02: case 0x22: case 0x42: case 0x62:
     case 0x82: case 0xA2: case 0xC2: case 0xE2: {                     /* SET1 */
-        const uint16_t at = DP(P8());
-        WR(at, RD(at) | (1u << (op >> 5)));
+        const uint16_t at = SMP_DP(SMP_P8());
+        SMP_WR(at, SMP_RD(at) | (1u << (op >> 5)));
         break;
     }
     case 0x12: case 0x32: case 0x52: case 0x72:
     case 0x92: case 0xB2: case 0xD2: case 0xF2: {                     /* CLR1 */
-        const uint16_t at = DP(P8());
-        WR(at, RD(at) & ~(1u << (op >> 5)));
+        const uint16_t at = SMP_DP(SMP_P8());
+        SMP_WR(at, SMP_RD(at) & ~(1u << (op >> 5)));
         break;
     }
     case 0x0E: case 0x4E: { /* TSET1/TCLR1 abs: N/Z from A - m */
-        const uint16_t at = P16();
-        const uint8_t m = RD(at);
+        const uint16_t at = SMP_P16();
+        const uint8_t m = SMP_RD(at);
         nz((uint8_t)(a_ - m), &psw_);
-        (void)RD(at);
-        WR(at, op == 0x0E ? m | a_ : m & ~a_);
+        (void)SMP_RD(at);
+        SMP_WR(at, op == 0x0E ? m | a_ : m & ~a_);
         break;
     }
     case 0x0A: case 0x2A: case 0x4A: case 0x6A:
     case 0x8A: case 0xAA: case 0xCA: case 0xEA: { /* 13-bit address, bit */
-        const uint16_t w = P16();
+        const uint16_t w = SMP_P16();
         const uint16_t at = w & 0x1FFF;
         const unsigned bit = w >> 13;
-        const uint8_t m = RD(at);
+        const uint8_t m = SMP_RD(at);
         const unsigned b = (m >> bit) & 1, c = psw_ & PSW_C;
         switch (op) {
-        case 0x0A: SETF(PSW_C, c | b); break;                          /* OR1 */
-        case 0x2A: SETF(PSW_C, c | !b); break;                         /* OR1 / */
-        case 0x4A: SETF(PSW_C, c & b); break;                          /* AND1 */
-        case 0x6A: SETF(PSW_C, c & !b); break;                         /* AND1 / */
-        case 0x8A: SETF(PSW_C, c ^ b); break;                          /* EOR1 */
-        case 0xAA: SETF(PSW_C, b); break;                              /* MOV1 C */
-        case 0xCA: WR(at, (m & ~(1u << bit)) | c << bit); break;       /* MOV1 m.b */
-        default: WR(at, m ^ (1u << bit)); break;                       /* NOT1 */
+        case 0x0A: SMP_SETF(PSW_C, c | b); break;                          /* OR1 */
+        case 0x2A: SMP_SETF(PSW_C, c | !b); break;                         /* OR1 / */
+        case 0x4A: SMP_SETF(PSW_C, c & b); break;                          /* AND1 */
+        case 0x6A: SMP_SETF(PSW_C, c & !b); break;                         /* AND1 / */
+        case 0x8A: SMP_SETF(PSW_C, c ^ b); break;                          /* EOR1 */
+        case 0xAA: SMP_SETF(PSW_C, b); break;                              /* MOV1 C */
+        case 0xCA: SMP_WR(at, (m & ~(1u << bit)) | c << bit); break;       /* MOV1 m.b */
+        default: SMP_WR(at, m ^ (1u << bit)); break;                       /* NOT1 */
         }
         break;
     }
@@ -701,35 +625,15 @@ commit:
     }
     {
         FILE *tf = snes_apu_trace_file();
-        if (tf) fprintf(tf, "O pc=%04x c=%u a=%u\n", smp_op_pc, cyc * 13u, (uint32_t)machine.cpu.cycles * 6u);
+        if (tf) fprintf(tf, "O pc_=%04x c=%u a=%u\n", smp_op_pc, cyc * 13u, (uint32_t)machine.cpu.cycles * 6u);
     }
-    machine.smp.pc = pc;
+    machine.smp.pc = pc_;
     machine.smp.a = a_;
     machine.smp.x = x_;
     machine.smp.y = y_;
     machine.smp.sp = sp_;
     machine.smp.psw = psw_;
     return cyc;
-#undef RD
-#undef WR
-#undef P8
-#undef P16
-#undef DP
-#undef PTR
-#undef WORD
-#undef PUSH
-#undef POP
-#undef CALL
-#undef BRANCH
-#undef SETF
-#undef LOAD
-#undef MODIFY
-#undef SMP_TICK
-#undef ASL_
-#undef LSR_
-#undef ROL_
-#undef ROR_
-#undef SHIFT
 }
 
 /* one instruction, its cycles returned */
@@ -884,7 +788,7 @@ static void smp_tick64k(void) {
     }
 }
 
-static inline void smp_cycle_tick(void) {
+void smp_cycle_tick(void) {
     snes_smp_t *s = &machine.smp;
     s->spc_cycles++;
     if (++s->tick64k == 16) {
@@ -1259,6 +1163,8 @@ static void smp_run_master(uint32_t master_clocks) {
         den = (uint64_t)cpu_hz * 6u;
     }
     const int64_t target_debt = s->debt + (int64_t)master_clocks * (int64_t)spc_hz;
+    smp_den = den;
+    smp_den_half = (int64_t)(den / 2u);
     if (target_debt > 0 && s->pout_pending_mask) {
         for (unsigned p = 0; p < 4; p++)
             if (s->pout_pending_mask & (1u << p))
@@ -1288,41 +1194,75 @@ static void smp_run_master(uint32_t master_clocks) {
             const uint32_t skipped = smp_skip_port_poll(s, &s->debt, (int64_t)den);
             if (skipped) { done += skipped; smp_stat_ticks += skipped; continue; }
         }
-        const unsigned prev_pause2 = machine.smp.pause2;
+        const unsigned prev_pause2 = (smp_yield_base2 = machine.smp.pause2);
+        /* The translated entry at this pc (guard included): it runs under
+         * its own per-instruction yield model below. */
+#ifdef SNES_SMP_NATIVE
+        const int entry = snes_smp_gen_lookup(s->pc);
+#else
+        const int entry = -1;
+#endif
         /* A port read/write only yields when the SPC clock reaches the
          * synchronisation point inside this instruction.  Its last bus
          * position is at most 2*cycles, so a debt larger than that and a
          * non-special opcode page cannot yield: skip the DSP snapshot and
-         * setjmp and run it straight. */
+         * setjmp and run it straight.  A translated region is always
+         * snapshotted and armed: its port checks carry the same debt math,
+         * so arming never changes which accesses yield, and the region
+         * charges the debt itself as it goes. */
         const int plain = (pc & 0xFFF0u) != 0x00F0u || pc >= 0xFFC0;
-        const int snap = !plain || s->debt <= (int64_t)(smp_instruction_cycles(op) + 2u) * (int64_t)den;
+        const int snap = entry >= 0 || !plain ||
+            s->debt <= (int64_t)(smp_instruction_cycles(op) + 2u) * (int64_t)den;
         if (snap) {
-            const uint64_t save_spc = s->spc_cycles;
-            const uint8_t save_t64 = s->tick64k, save_t8 = s->tick8k, save_da = s->dsp_acc;
-            const uint8_t save_ph[3] = { s->timer_phase[0], s->timer_phase[1], s->timer_phase[2] };
-            const uint8_t save_out[3] = { s->timer_out[0], s->timer_out[1], s->timer_out[2] };
-            snes_dsp_snapshot();
+            smp_yield_mark();
             smp_yield_armed = 1;
             if (setjmp(smp_yield_env)) {
                 smp_yield_armed = 0;
-                s->spc_cycles = save_spc;
-                s->tick64k = save_t64; s->tick8k = save_t8; s->dsp_acc = save_da;
-                for (unsigned ti = 0; ti < 3; ti++) { s->timer_phase[ti] = save_ph[ti]; s->timer_out[ti] = save_out[ti]; }
-                snes_dsp_restore();
+                if (smp_yield_marked) {
+                    s->spc_cycles = smp_yield_spc;
+                    s->tick64k = smp_yield_t64; s->tick8k = smp_yield_t8; s->dsp_acc = smp_yield_da;
+                    for (unsigned ti = 0; ti < 3; ti++) { s->timer_phase[ti] = smp_yield_ph[ti]; s->timer_out[ti] = smp_yield_out[ti]; }
+                    snes_dsp_restore();
+                }
                 /* Yielded at a port access: charge the elapsed half-cycles
                  * and retry the instruction on the next resume. */
                 const unsigned now2 = smp_pos2;
-                const unsigned delta2 = now2 - prev_pause2;
+                const unsigned delta2 = now2 - smp_yield_base2;
                 s->debt -= (int64_t)delta2 * den_half;
                 machine.smp.pause2 = now2;
                 break;
             }
         } else smp_yield_armed = 0;
+        /* The translated driver: an entry whose bytes still match runs in
+         * place of the interpreted instruction, inside the armed scope — a
+         * port access that yields longjmps to the handler above exactly as
+         * the interpreted path would.  The region charges the clock debt
+         * per instruction (the interpreter's own charge), so its port
+         * checks see the same shrinking debt; the budget only stops the
+         * run, the leftover fraction loops back through the dispatcher
+         * like the interpreted path's per-instruction debt check. */
+#ifdef SNES_SMP_NATIVE
+        if (entry >= 0) {
+            smp_gen_touched = 0;
+            const uint32_t steps0 = smp_gen_steps;
+            const int32_t given = (int32_t)(s->debt / (int64_t)den);
+            const int32_t left = snes_smp_gen_enter(entry, given);
+            smp_yield_armed = 0;
+            const int64_t used = (int64_t)given - (int64_t)left;
+            done += (uint64_t)used;
+            smp_stat_ticks += (uint32_t)used;
+            smp_stat_ops += smp_gen_steps - steps0;
+            continue;
+        }
+#endif
         smp_stat_ops++;
         SNES_SINK(smp_exec, s->pc, op);
         SNES_SINK(smp_timing, op, (int32_t)(s->debt / (int64_t)den));
         const unsigned cyc = smp_step();
         smp_yield_armed = 0;
+#ifdef SNES_SMP_NATIVE
+        smp_gen_interp_steps++;   /* the per-game interpreted share */
+#endif
         const int64_t rem_half = (int64_t)cyc * 2 - (int64_t)prev_pause2;
         s->debt -= rem_half * den_half;
         machine.smp.pause2 = 0;
