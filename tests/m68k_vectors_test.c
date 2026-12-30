@@ -8,7 +8,7 @@
  *   regs, sr, pc, memory, time   the state after the instruction;
  *   order                        same final state and time, writes on the bus in another order or size.
  * The compiled code is held to the interpreter by m68k_forms_test.c and saturn_sound_test.c.
- * Address errors are counted separately. Instruction fetch faults must match, including write order.
+ * Address errors are counted separately. Instruction fetch and TST faults must match, including write order.
  * A write order mismatch fails even when the final state and time agree.
  * Exit status: 0 no wrong vector, 1 wrong vectors, 77 no vectors. */
 #include "../targets/m68k/runtime/m68k_cpu.h"
@@ -228,7 +228,7 @@ static unsigned order_pattern(const Vector *v) {
     return LOW_FIRST;
 }
 static unsigned patterns[PATTERNS];
-static unsigned show = 3, fetch_errors;
+static unsigned show = 3, checked_fault_errors;
 
 static int run_file(const char *path) {
     FILE *in = fopen(path, "rb");
@@ -265,7 +265,8 @@ static int run_file(const char *path) {
             ++c.faulted;
             ++c.access[v.address_error];
             c.faulted_equal += !kinds;
-            if (kinds && v.address_error == FETCH) ++fetch_errors;
+            const unsigned op = v.before.prefetch[0];
+            if (kinds && (v.address_error == FETCH || (op & 0xffc0u) == 0x4a40u || (op & 0xffc0u) == 0x4a80u)) ++checked_fault_errors;
             continue;
         }
         if (!kinds) { ++c.equal; continue; }
@@ -324,6 +325,6 @@ int main(int argc, char **argv) {
            all.total, all.equal, all.order, all.wrong, all.faulted_equal, all.faulted);
     if (all.faulted) { printf("address errors"); print_access(&all); putchar('\n'); }
     if (all.order) printf("order: low-first %u, frame %u, other %u\n", patterns[LOW_FIRST], patterns[FRAME], patterns[OTHER]);
-    if (fetch_errors) printf("Instruction fetch fault mismatches: %u\n", fetch_errors);
-    return all.wrong || all.order || fetch_errors ? 1 : 0;
+    if (checked_fault_errors) printf("Fetch or TST fault mismatches: %u\n", checked_fault_errors);
+    return all.wrong || all.order || checked_fault_errors ? 1 : 0;
 }

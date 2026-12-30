@@ -549,6 +549,14 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         if (!parse(at, mode, ry, size, d)) return false;
         if (k == 10 ? (d.mode == 1 && size == 1) : !data_alterable(d)) return false;
         std::string pre, a;
+        if (k == 10 && size != 1 && d.mode >= 2 && !(d.mode == 7 && d.reg == 4) &&
+            (!d.constant_addr() || (d.value & 1u))) {
+            a = address(d, size, pre);
+            c = pre + "if (" + a + " & 1u) { fc_ += " + (size == 4 ? "46u" : "50u") +
+                "; M68K_FLUSH(); m68k_tst_error(m, " + hx(op) + ", " + hx(pc) + ", " + a + "); goto dyn; } "
+                "m68k_logic(m, " + rd_c(size) + "(m, " + a + "), " + std::to_string(size) + ");";
+            return finish();
+        }
         const std::string v = load(d, size, pre, &a), S = std::to_string(size);
         std::string result;
         switch (k) {
@@ -721,7 +729,7 @@ void Emitter::plan() {
  * commits its cycles around them.  Memory (VDP status, HV counter, the Z80 sync behind a bus read) does the same, but its
  * region form commits by itself, when an access leaves plain memory (m68k_native.h). */
 bool reaches_clock(const std::string &body) {
-    for (const char *h : {"m68k_branch_error(", "m68k_exception(", "m68k_mulu(", "m68k_muls(", "m68k_divu(", "m68k_divs(", "m68k_set_sr("})
+    for (const char *h : {"m68k_tst_error(", "m68k_branch_error(", "m68k_exception(", "m68k_mulu(", "m68k_muls(", "m68k_divu(", "m68k_divs(", "m68k_set_sr("})
         if (body.find(h) != std::string::npos) return true;
     return false;
 }

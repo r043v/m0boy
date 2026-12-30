@@ -254,13 +254,11 @@ static inline void m68k_exception(M68kMachine *m, unsigned vector, uint32_t pc) 
     if (!m->fault) m->pc = m68k_rd32(m, vector * 4u);
 }
 
-/* Odd branch, JMP or JSR destination. The failed fetch uses the original program space.
- * The caller charges 50 extra clocks, less the 8 unspent push clocks for JSR. */
-static __attribute__((noinline, cold, unused)) void m68k_branch_error(
-        M68kMachine *m, uint16_t op, uint32_t pc, uint32_t target) {
-    const uint16_t status = (uint16_t)((op & 0xffe0u) | 0x12u | ((m->sr & M68K_S) ? 4u : 0u));
-    /* BSR has already pushed its return address and advanced PC to the target. */
-    m68k_exception_frame(m, (op >> 8) == 0x61u ? target : pc);
+/* Vector 3 uses the function code of the failed access, before entering supervisor mode. */
+static __attribute__((noinline, cold, unused)) void m68k_address_error(
+        M68kMachine *m, uint16_t op, uint32_t pc, uint32_t target, unsigned access) {
+    const uint16_t status = (uint16_t)((op & 0xffe0u) | access | ((m->sr & M68K_S) ? 4u : 0u));
+    m68k_exception_frame(m, pc);
     if (m->fault) return;
     m68k_push16(m, op);
     if (m->fault) return;
@@ -271,6 +269,21 @@ static __attribute__((noinline, cold, unused)) void m68k_branch_error(
     if (m->fault) return;
     m68k_wr16(m, m->a[7] + 2u, (uint16_t)(target >> 16));
     if (!m->fault) m->pc = m68k_rd32(m, 12u);
+}
+
+static inline void m68k_branch_error(M68kMachine *m, uint16_t op, uint32_t pc, uint32_t target) {
+    /* BSR has already pushed its return address and advanced PC to the target. */
+    m68k_address_error(m, op, (op >> 8) == 0x61u ? target : pc, target, 0x12u);
+}
+
+static __attribute__((noinline, cold, unused)) void m68k_tst_error(
+        M68kMachine *m, uint16_t op, uint32_t start, uint32_t addr) {
+    const unsigned mode = (op >> 3) & 7u;
+    const int lng = (op & 0xc0u) == 0x80u;
+    /* The failed first word of a long read precedes the postincrement. */
+    if (mode == 3 && lng) m->a[op & 7u] = addr;
+    const unsigned offset = mode == 7 ? 4u + 2u * (op & 1u) : mode == 4 && !lng ? 4u : 2u;
+    m68k_address_error(m, op, start + offset, addr, 0x11u);
 }
 
 /* Out of line, so that the path does not weigh on the compiled region around it. */

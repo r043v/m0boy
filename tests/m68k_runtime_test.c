@@ -7,12 +7,13 @@
 
 typedef M68kCpu M68kMachine;
 static uint8_t ram[0x10000];
-static unsigned device_writes;
+static unsigned device_writes, odd_word_reads;
 static uint32_t write_addr[4];
 static unsigned write_count, reads_before_write;
 
 static uint8_t m68k_rd8(M68kMachine *m, uint32_t a) { (void)m; return ram[a & 0xffffu]; }
 static uint16_t m68k_rd16(M68kMachine *m, uint32_t a) {
+    if (a & 1u) ++odd_word_reads;
     if (!write_count && (a == 0x6000 || a == 0x6002)) ++reads_before_write;
     return (uint16_t)(m68k_rd8(m, a) << 8 | m68k_rd8(m, a + 1u));
 }
@@ -232,6 +233,23 @@ int main(void) {
         CHECK("RTE target", m68k_rd32(&cpu, 0x7ffa), 0x12345679);
         CHECK("RTE stacked SR", m68k_rd16(&cpu, 0x8000), restored);
         CHECK("RTE stacked PC", m68k_rd32(&cpu, 0x8002), 0x1002);
+    }
+    for (unsigned lng = 0; lng < 2; ++lng) {
+        const uint16_t code[] = {lng ? 0x4a98 : 0x4a58};
+        boot(code, 1);
+        cpu.sr = 0x201f;
+        cpu.a[0] = 0x12345679;
+        m68k_wr32(&cpu, 12, 0x2222);
+        odd_word_reads = 0;
+        m68k_step_interp(&cpu);
+        CHECK("TST no operand read", odd_word_reads, 0);
+        CHECK("TST vector", cpu.pc, 0x2222);
+        CHECK("TST time", cpu.cycles, 58);
+        CHECK("TST postincrement", cpu.a[0], lng ? 0x12345679 : 0x1234567b);
+        CHECK("TST status", m68k_rd16(&cpu, 0x7ff2), lng ? 0x4a95 : 0x4a55);
+        CHECK("TST address", m68k_rd32(&cpu, 0x7ff4), 0x12345679);
+        CHECK("TST stacked SR", m68k_rd16(&cpu, 0x7ffa), 0x201f);
+        CHECK("TST stacked PC", m68k_rd32(&cpu, 0x7ffc), 0x1002);
     }
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */
