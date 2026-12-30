@@ -57,6 +57,18 @@ static void block(uint32_t magic) {
     if (u32() != magic) { fprintf(stderr, "bad vector file\n"); exit(2); }
 }
 
+typedef enum { NO_FAULT, DATA_READ, DATA_WRITE, FETCH, UNKNOWN_ACCESS, ACCESSES } Access;
+
+/* With an aligned initial PC, only a control transfer can fetch at an odd PC.
+ * Other program-space faults come from PC-relative source operands. */
+static Access program_access(uint32_t op) {
+    if ((op & 0xf000u) == 0x6000u || (op & 0xf0f8u) == 0x50c8u || /* Bcc, BSR, DBcc */
+        (op & 0xff80u) == 0x4e80u ||                             /* JSR, JMP */
+        op == 0x4e73u || op == 0x4e75u || op == 0x4e77u)         /* RTE, RTS, RTR */
+        return FETCH;
+    return (op & 0x3eu) == 0x3au ? DATA_READ : UNKNOWN_ACCESS;
+}
+
 enum { D0 = 0, A0 = 8, USP = 15, SSP, SR, PC, REGS };
 typedef struct { uint32_t r[REGS], prefetch[2], ram_count, ram_addr[LOG]; uint16_t ram[LOG]; } State;
 typedef struct {
@@ -64,7 +76,7 @@ typedef struct {
     State before, after;
     uint32_t cycles, writes;
     Write write[LOG];
-    int address_error;
+    Access address_error;
 } Vector;
 
 static void read_state(State *s) {
@@ -90,14 +102,20 @@ static void read_vector(Vector *v) {
     v->cycles = u32();
     const uint32_t count = u32();
     v->writes = 0;
-    v->address_error = 0;
+    v->address_error = NO_FAULT;
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t kind = u8();
         (void)u32();
         if (!kind) continue;
-        (void)u32();                                   /* function code */
+        const uint32_t fc = u32();
         const uint32_t addr = u32(), data = u32(), uds = u32(), lds = u32();
-        if (kind == 4u || kind == 5u) v->address_error = 1;
+        /* Count only the first failed bus cycle. Program space includes PC-relative operands. */
+        if (!v->address_error && (kind == 4u || kind == 5u)) {
+            if (kind == 5u) v->address_error = DATA_WRITE;
+            else if (fc == 1u || fc == 5u) v->address_error = DATA_READ;
+            else if (fc == 2u || fc == 6u) v->address_error = program_access(v->before.prefetch[0]);
+            else v->address_error = UNKNOWN_ACCESS;
+        }
         if ((kind != 1u && kind != 3u) || v->writes >= LOG) continue;
         if (uds && lds) v->write[v->writes++] = (Write){addr & (SPACE - 1u), (uint16_t)data, 2};
         else v->write[v->writes++] = (Write){(addr & (SPACE - 2u)) | (lds ? 1u : 0u),
@@ -176,7 +194,12 @@ static unsigned run_vector(const Vector *v, char *text, size_t size) {
 }
 
 /* ---- Files -------------------------------------------------------------- */
-typedef struct { unsigned total, equal, order, wrong, faulted, faulted_equal; } Count;
+typedef struct { unsigned total, equal, order, wrong, faulted, faulted_equal, access[ACCESSES]; } Count;
+
+static void print_access(const Count *c) {
+    printf(" (data read %u, write %u, fetch %u, unknown %u)",
+           c->access[DATA_READ], c->access[DATA_WRITE], c->access[FETCH], c->access[UNKNOWN_ACCESS]);
+}
 static Count all;
 
 /* Classify the entire transaction list, including repeated long stores.
@@ -232,6 +255,7 @@ static int run_file(const char *path) {
         ++c.total;
         if (v.address_error) {                          /* vector 3, counted apart */
             ++c.faulted;
+            ++c.access[v.address_error];
             c.faulted_equal += !(kinds & ~(1u << K_ORDER));
             continue;
         }
@@ -252,7 +276,9 @@ static int run_file(const char *path) {
     for (unsigned i = 0; i < PATTERNS; ++i) patterns[i] += local[i];
     if (c.order) printf(", low-first %u, frame %u, other %u", local[LOW_FIRST], local[FRAME], local[OTHER]);
     if (c.faulted) printf(", address error %u/%u", c.faulted_equal, c.faulted);
+    if (c.faulted) print_access(&c);
     printf("\n");
+    for (unsigned i = 1; i < ACCESSES; ++i) all.access[i] += c.access[i];
     all.total += c.total; all.equal += c.equal; all.order += c.order; all.wrong += c.wrong;
     all.faulted += c.faulted; all.faulted_equal += c.faulted_equal;
     return 1;
@@ -287,6 +313,7 @@ int main(int argc, char **argv) {
     if (!files) { puts("no vectors (see the head of tests/m68k_vectors_test.c)"); return 77; }
     printf("total %u: %u equal, %u in another write order, %u wrong; address error %u/%u equal\n",
            all.total, all.equal, all.order, all.wrong, all.faulted_equal, all.faulted);
+    if (all.faulted) { printf("address errors"); print_access(&all); putchar('\n'); }
     if (all.order) printf("order: low-first %u, frame %u, other %u\n", patterns[LOW_FIRST], patterns[FRAME], patterns[OTHER]);
     return all.wrong || all.order ? 1 : 0;
 }
