@@ -8,8 +8,8 @@
  *   regs, sr, pc, memory, time   the state after the instruction;
  *   order                        same final state and time, writes on the bus in another order or size.
  * The compiled code is held to the interpreter by m68k_forms_test.c and saturn_sound_test.c.
- * Two things the core does not model are counted and not failed: the address error of an odd word access (vector 3)
- * and the order of the two words of a long write ("order").
+ * Only address errors (vector 3) are counted separately without failing the test.
+ * A write order mismatch fails even when the final state and time agree.
  * Exit status: 0 no wrong vector, 1 wrong vectors, 77 no vectors. */
 #include "../targets/m68k/runtime/m68k_cpu.h"
 #include <dirent.h>
@@ -288,5 +288,5 @@ int main(int argc, char **argv) {
     printf("total %u: %u equal, %u in another write order, %u wrong; address error %u/%u equal\n",
            all.total, all.equal, all.order, all.wrong, all.faulted_equal, all.faulted);
     if (all.order) printf("order: low-first %u, frame %u, other %u\n", patterns[LOW_FIRST], patterns[FRAME], patterns[OTHER]);
-    return all.wrong ? 1 : 0;
+    return all.wrong || all.order ? 1 : 0;
 }

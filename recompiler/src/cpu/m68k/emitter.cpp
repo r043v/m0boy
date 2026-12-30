@@ -601,8 +601,10 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             else {
                 const std::string sy = std::to_string(size == 1 && ry == 7 ? 2 : size), sx = std::to_string(size == 1 && reg == 7 ? 2 : size);
                 c = "{ m->a[" + RY + "] -= " + sy + "u; const uint32_t s_ = " + rd_c(size) + "(m, m->a[" + RY + "]); m->a[" + R +
-                    "] -= " + sx + "u; const uint32_t d_ = " + rd_c(size) + "(m, m->a[" + R + "]); " + wr_c(size) + "(m, m->a[" + R +
-                    "], " + wr_cast(size) + "(" + f + "(m, d_, s_, " + S + "))); }";
+                    "] -= " + sx + "u; const uint32_t addr_ = m->a[" + R + "]; const uint32_t d_ = " + rd_c(size) +
+                    "(m, addr_); const uint32_t r_ = " + f + "(m, d_, s_, " + S + "); ";
+                c += size == 4 ? low_first("addr_", "r_") : std::string(wr_c(size)) + "(m, addr_, " + wr_cast(size) + "r_); ";
+                c += "}";
             }
             return finish();
         }

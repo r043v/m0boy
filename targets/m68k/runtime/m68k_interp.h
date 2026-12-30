@@ -424,7 +424,9 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
                 const uint32_t src = m68k_rd(m, m->a[ry], size);
                 m->a[reg] -= size == 1u && reg == 7u ? 2u : size;
                 const uint32_t dst = m68k_rd(m, m->a[reg], size);
-                m68k_wr(m, m->a[reg], size, top == 9u ? m68k_subx(m, dst, src, size) : m68k_addx(m, dst, src, size));
+                const uint32_t result = top == 9u ? m68k_subx(m, dst, src, size) : m68k_addx(m, dst, src, size);
+                if (size == 4u) m68k_wr32_low_first(m, m->a[reg], result);
+                else m68k_wr(m, m->a[reg], size, result);
             }
             return;
         }

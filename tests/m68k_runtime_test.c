@@ -299,6 +299,25 @@ int main(void) {
         CHECK("EOR register writes", write_count, 0);
         CHECK("EOR register flags", cpu.sr, 0x2014);
     }
+    /* Both operands use -(A0): read the source before the second decrement. */
+    static const uint16_t extend[] = {0xd188, 0x9188}; /* ADDX.L, SUBX.L */
+    for (unsigned sub = 0; sub < 2; ++sub) {
+        boot(&extend[sub], 1);
+        cpu.a[0] = 0x6008;
+        cpu.sr = 0x2014;
+        m68k_wr32(&cpu, 0x6004, 1);
+        m68k_wr32(&cpu, 0x6000, sub ? 0 : 0xfffffffeu);
+        write_count = reads_before_write = 0;
+        m68k_step_interp(&cpu);
+        CHECK("extend double decrement", cpu.a[0], 0x6000);
+        CHECK("extend destination reads", reads_before_write, 2);
+        CHECK("extend writes", write_count, 2);
+        CHECK("extend low first", write_addr[0], 0x6002);
+        CHECK("extend high second", write_addr[1], 0x6000);
+        CHECK("extend source", m68k_rd32(&cpu, 0x6004), 1);
+        CHECK("extend result", m68k_rd32(&cpu, 0x6000), sub ? 0xfffffffeu : 0);
+        CHECK("extend flags", cpu.sr, sub ? 0x2019 : 0x2015);
+    }
     check_autovectors();
     CHECK("constant shifts", constant_shifts(), 0);
     if (!failures) puts("m68k runtime: ok");
