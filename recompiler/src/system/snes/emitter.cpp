@@ -1553,6 +1553,11 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             if (in.falls && !in.breaks && after.empty()) o << " if (SNES_LINE_UP())";
             o << " { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
         }
+        /* CLI and REP #$04 unmask a line already up: the interpreter takes
+         * it before the next instruction */
+        if (!io && (in.code == 0x58 || (in.code == 0xC2 && (in.o[0] & 4))))
+            o << " if (machine.cpu.irq_line && !(p_ & SNES_P_I)) { pc_ = " << hex(in.next & 0xFFFF)
+              << "; goto out; }";
     }
     if (!after.empty()) o << " " << after;
     o << "\n";
