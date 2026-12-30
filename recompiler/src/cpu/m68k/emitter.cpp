@@ -407,7 +407,9 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             return finish();
         }
         if (op == 0x4e77u) {
-            c = "{ const uint16_t c_ = m68k_pop16(m); m->sr = (uint16_t)((m->sr & 0xff00u) | (c_ & 0x1fu)); m->pc = m68k_pop32(m); } goto dyn;";
+            c = "{ const uint16_t c_ = m68k_pop16(m); m->sr = (uint16_t)((m->sr & 0xff00u) | (c_ & 0x1fu)); "
+                "m->pc = m68k_pop32(m); if (m->pc & 1u) { fc_ += 50u; M68K_FLUSH(); "
+                "m68k_branch_error(m, " + hx(op) + ", " + hx(pc + 2u) + ", m->pc); } } goto dyn;";
             in.falls = false; return finish();
         }
         if ((op & 0xfff8u) == 0x4e50u) {

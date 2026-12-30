@@ -199,6 +199,22 @@ int main(void) {
         CHECK("RTS target", m68k_rd32(&cpu, 0x5ff4), 0x12345679);
         CHECK("RTS stacked PC", m68k_rd32(&cpu, 0x5ffc), 0x1002);
     }
+    {
+        const uint16_t code[] = {0x4e77};
+        boot(code, 1);
+        cpu.sr = 0x0310;
+        cpu.usp = 0x6000;
+        m68k_wr32(&cpu, 12, 0x2222);
+        m68k_wr16(&cpu, 0x8000, 0xffe5);
+        m68k_wr32(&cpu, 0x8002, 0x12345679);
+        m68k_step_interp(&cpu);
+        CHECK("RTR vector", cpu.pc, 0x2222);
+        CHECK("RTR time", cpu.cycles, 70);
+        CHECK("RTR popped user stack", cpu.usp, 0x8006);
+        CHECK("RTR target", m68k_rd32(&cpu, 0x5ff4), 0x12345679);
+        CHECK("RTR stacked restored CCR", m68k_rd16(&cpu, 0x5ffa), 0x0305);
+        CHECK("RTR stacked PC", m68k_rd32(&cpu, 0x5ffc), 0x1002);
+    }
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */
         0x7200,                 /* moveq #0,d1       4 */

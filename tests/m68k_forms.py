@@ -58,10 +58,11 @@ for words in ((0x4ef8, 0x1001), (0x4ef9, 0x1234, 0x5679), (0x4efa, 1), (0x4ee8, 
         put(at, (opcode, *words[1:]))
         starts.append(at)
         at += 8
-# RTS consumes a return address from the randomized stack.
-put(at, (0x4e75,))
-starts.append(at)
-at += 8
+# RTS and RTR consume return addresses from the randomized stack.
+for opcode in (0x4e75, 0x4e77):
+    put(at, (opcode,))
+    starts.append(at)
+    at += 8
 put(at, (0x4e71, 0x60fc))   # NOP, BRA to it
 assert at < SIZE, hex(at)
 open(sys.argv[1], "wb").write(rom)

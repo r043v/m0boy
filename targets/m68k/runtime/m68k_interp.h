@@ -272,8 +272,12 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         case 0x4e77: {
             const uint16_t ccr = m68k_pop16(m);
             m->sr = (uint16_t)((m->sr & 0xff00u) | (ccr & 0x1fu));
-            m->pc = m68k_pop32(m);
+            const uint32_t target = m68k_pop32(m);
             m68k_spend(m, M68K_READ_WAIT(m));
+            if (target & 1u) {
+                m68k_spend(m, 50);
+                m68k_branch_error(m, op, start + 2u, target);
+            } else m->pc = target;
             return;
         }
         default: break;
