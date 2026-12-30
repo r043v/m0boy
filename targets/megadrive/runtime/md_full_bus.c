@@ -548,6 +548,10 @@ static void fifo_update(MdFull *m, int write) {
  * timing reference). VRAM uses two byte slots per word, CRAM/VSRAM one.
  * Track completion times independently of the immediate memory update. */
 static void fifo_write(MdFull *m) {
+#ifdef MD_VDP_FIFO_BYPASS
+    extern int MD_VDP_FIFO_BYPASS(const MdFull *m);
+    if (MD_VDP_FIFO_BYPASS(m)) return;
+#endif
     if (md_gpgx_clock(m)) { fifo_update(m, 1); return; }
     if (m->fifo_frame != m->frames || !(m->vdp_reg[1] & 0x40)) {
         memset(m->fifo_ready, 0, sizeof m->fifo_ready);
