@@ -554,6 +554,12 @@ gbl_interp_block:
     ldr     r0, .Ltable
     mov     r11, r0
     movs    r5, #0
+    ldr     r0, .Leidefer           /* translated EI: run one instruction first */
+    ldrb    r1, [r0]
+    cmp     r1, #0
+    beq     .Ltop
+    strb    r5, [r0]
+    b       .Lfetch
 .Ltop:
     ldr     r1, [r4, #R_CYC]
     ldr     r0, [r4, #R_NEXT]
@@ -667,6 +673,7 @@ gbl_interp_block:
 .Linstrs:   .word gbl_interp_instrs
 .Lbuf:      .word gbl_interp_fetch_buf
 .Linterp_only: .word gbl_interp_only
+.Leidefer:    .word gbl_ei_defer
 
 /* ---- handlers (offsets from the dispatch table at the end) ---- */
 
