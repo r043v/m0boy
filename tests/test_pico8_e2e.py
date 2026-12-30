@@ -154,7 +154,8 @@ def main():
         # the console project is complete
         meta = root / 'meta'
         run(args.recompiler, cart, '--target', 'meta', '-o', meta)
-        for name in ('platformio.ini', 'gamebuino_meta.ld', 'src/p8_main.cpp', 'src/p8_gen.c', 'src/p8_cart.c', 'src/p8_config.h'):
+        for name in ('platformio.ini', 'gamebuino_meta.ld', 'src/p8_main.cpp', 'src/p8_gen.c', 'src/p8_cart.c', 'src/p8_config.h',
+                     'LICENSE-femto8.txt'):
             assert (meta / name).is_file(), name
         if shutil.which('pio'):
             run('pio', 'run', '-d', meta)

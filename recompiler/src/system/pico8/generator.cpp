@@ -37,6 +37,18 @@ std::string name83(std::string base, std::string ext) {
     return base + ext;
 }
 
+/* femto8's licence, delivered with every generated project: its Lua-written API
+ * is compiled into the program (MIT asks for the notice in all copies). */
+constexpr const char* femto8_notice =
+    "This project contains the Lua functions of the PICO-8 API from femto8, under its licence:\n\n"
+    R"MIT(Copyright 2023 Ben Baker
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.)MIT" "\n";
+
 } // namespace
 
 bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& error) {
@@ -123,6 +135,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
         }
         write(src / "p8_config.h", config.str());
 
+        write(o.output / "LICENSE-femto8.txt", femto8_notice);
         copy_template(tpl / "host" / "p8_host.c", o.output / "host" / "p8_host.c");
         copy_template(common_dir / "host" / "m0_host_util.h", o.output / "host" / "m0_host_util.h");
         write(o.output / "host" / "CMakeLists.txt",
