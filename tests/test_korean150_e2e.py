@@ -112,9 +112,8 @@ with tempfile.TemporaryDirectory(prefix='korean150_') as temporary:
     bad = subprocess.run([a.recompiler, str(rom), '--target', 'desktop', '--coverage', str(old),
                           '-o', str(root / 'old')], capture_output=True, text=True)
     assert bad.returncode and 'deepeel coverage v1' in bad.stderr + bad.stdout
-    # precise: a sync before every instruction; fast (the default): a sync after each store that may reach
-    # a mapper register, nowhere else beyond the loop heads
-    for target, precise in (('desktop', True), ('espboy', True), ('desktop', False)):
+    # precise is the default (a sync before every instruction); the port mode has no cycle count to compare
+    for target, precise in (('desktop', True), ('espboy', True)):
         project = root / (target + ('' if precise else '-fast'))
         run(a.recompiler, rom, '--target', target, '--coverage', cov, *(['--meta-precise'] if precise else []),
             '--output-prefix', 'synthetic', '-o', project)
