@@ -32,8 +32,11 @@ def build(cli, work, tag, rom, cov, options):
     run('cmake', '--build', b)
     # the window is built without SNES_TRACE: the harness alone does not prove it compiles
     if shutil.which('pkg-config') and subprocess.run(['pkg-config', '--exists', 'sdl2']).returncode == 0:
-        w = work / (tag + '_window')
-        run('cmake', '-G', 'Ninja', '-S', p, '-B', w, '-DCMAKE_BUILD_TYPE=Release')
+        # the window is the pc target's project; the desktop one holds the harness only
+        pc, w = work / (tag + '_pc'), work / (tag + '_window')
+        run(cli, '--system', 'snes', rom, '--target', 'pc', '--coverage', cov,
+            '--output-prefix', tag, '-o', pc, *options)
+        run('cmake', '-G', 'Ninja', '-S', pc, '-B', w, '-DCMAKE_BUILD_TYPE=Release')
         run('cmake', '--build', w)
     return p, b / (tag + '_host'), out
 
