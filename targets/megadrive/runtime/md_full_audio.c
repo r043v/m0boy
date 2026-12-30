@@ -67,30 +67,26 @@ static void audio_run(MdFull *m, uint64_t until) {
         else
 #endif
         md_chip_render(&m->chip, n, fm);
-        for (unsigned i = 0; i < n; ++i) {
-            int psg = 0, ticks = 0;
+        /* the whole block at once: the PSG spans, the 3/4 mix, the
+         * resampler and the DC removal — the frame loop without a
+         * division */
+        unsigned psg_ticks = 0;
 #if defined(MD_PERF)
-            if (!m->no_psg)
-#endif
-            for (m->audio.psg_rest += FM_MASTER; m->audio.psg_rest >= PSG_MASTER; m->audio.psg_rest -= PSG_MASTER, ++ticks) {
-                md_psg_tick(&m->psg);
-                MD_PERF_ADD(m, p_psg);
-                psg += md_psg_output(&m->psg);
-            }
-            if (ticks) psg /= ticks;
-            const int now[2] = {fm[2 * i] * 3 / 4 + psg, fm[2 * i + 1] * 3 / 4 + psg};
-#if defined(MD_PERF)
-            if (m->no_mix) {   /* the resampler keeps its schedule, the frames are dropped */
+        if (m->no_mix) {   /* the resampler keeps its schedule, the frames are dropped */
+            for (unsigned i = 0; i < n; ++i) {
+                if (!m->no_psg) MD_PERF_ADD_N(m, p_psg, md_audio_psg_ticks(&m->audio));
                 const uint64_t start = m->audio.time * MD_AUDIO_RATE;
                 for (; m->audio.next <= start + (uint64_t)FM_MASTER * MD_AUDIO_RATE; m->audio.next += master_hz(m))
                     ++m->p_mix;
                 m->audio.time += FM_MASTER;
-            } else
-                m->p_mix += md_audio_pipe_emit(&m->audio, now[0], now[1], master_hz(m));
+            }
+        } else
+            m->p_mix += md_audio_pipe_block(&m->audio, m->no_psg ? NULL : &m->psg, n, fm,
+                                            master_hz(m), &psg_ticks);
 #else
-            md_audio_pipe_emit(&m->audio, now[0], now[1], master_hz(m));
+        md_audio_pipe_block(&m->audio, &m->psg, n, fm, master_hz(m), &psg_ticks);
 #endif
-        }
+        MD_PERF_ADD_N(m, p_psg, psg_ticks);
     }
 }
 
@@ -333,34 +329,63 @@ static void sound_store(MdFull *m, uint16_t addr, uint8_t value, uint64_t at) {
             fprintf(stderr, "W2E f=%u zc=%llu a=%04x v=%02x\n", (unsigned)m->frames, (unsigned long long)m->sound_cpu.cycles, addr, value); }
         m->zram[addr & 0x1fffu] = value; return; }
     if (addr < 0x6000u) {
+        uint64_t date = at / FM_MASTER;
+#if MD_PORT
+        /* the true port: the writes accumulate dated, nothing renders —
+         * the frame-end block applies them at their samples.  A clock
+         * that stepped back (the compatibility profiles' odometers) dates
+         * at the renders, which is where the immediate path applied it. */
+        if (date < m->audio.time / FM_MASTER) date = m->audio.time / FM_MASTER;
+        const unsigned bank = (addr >> 1) & 1u;
+        if (!(addr & 1u)) m->chip.ym.addr[bank] = value;
+        else {
+            if (m->ym_log) m->ym_log(m->ym_log_user, date, bank, m->chip.ym.addr[bank], value);
+            md_chip_post(&m->chip, date, bank, m->chip.ym.addr[bank], value);
+            m->chip.ym.busy_until = at + 32u * 6u * 7u;   /* 32 internal clocks of fM/6 */
+        }
+        return;
+#else
         audio_run(m, at);
         const unsigned bank = (addr >> 1) & 1u;
         if (!(addr & 1u)) m->chip.ym.addr[bank] = value;
         else {
-            if (m->ym_log) m->ym_log(m->ym_log_user, m->audio.time / FM_MASTER, bank, m->chip.ym.addr[bank], value);
-            md_chip_write(&m->chip, m->audio.time / FM_MASTER, bank, m->chip.ym.addr[bank], value);
+            if (m->ym_log) m->ym_log(m->ym_log_user, date, bank, m->chip.ym.addr[bank], value);
+            md_chip_write(&m->chip, date, bank, m->chip.ym.addr[bank], value);
             m->chip.ym.busy_until = at + 32u * 6u * 7u;   /* 32 internal clocks of fM/6 */
         }
         return;
+#endif
     }
     if (addr < 0x6100u) {
         m->z80_bank = ((m->z80_bank >> 1) | ((uint32_t)(value & 1u) << 23)) & 0xff8000u;
         return;
     }
     if ((addr & 0xfff9u) == 0x7f11u) {
+#if MD_PORT
+        uint64_t pdate = at / FM_MASTER;
+        if (pdate < m->audio.time / FM_MASTER) pdate = m->audio.time / FM_MASTER;
+        md_audio_psg_post(&m->audio, &m->psg, pdate, value);
+        if (m->snd_log) m->snd_log(m->snd_log_user, pdate, MD_SND_LOG_PSG, value);
+#else
         audio_run(m, at);
-        if (m->snd_log) m->snd_log(m->snd_log_user, m->audio.time / FM_MASTER, MD_SND_LOG_PSG, value);
+        if (m->snd_log) m->snd_log(m->snd_log_user, at / FM_MASTER, MD_SND_LOG_PSG, value);
         md_psg_write(&m->psg, value);
+#endif
     }
 }
 
 static uint8_t sound_load(MdFull *m, uint16_t addr, uint64_t at) {
     if (addr < 0x4000u) return m->zram[addr & 0x1fffu];
     if (addr < 0x6000u) {
+#if !MD_PORT
         audio_run(m, at);
+#endif
         /* The chip's writes dated this sample apply (the machine's did at
-         * issue); the busy flag stays the machine's clock. */
-        const uint8_t status = md_chip_status(&m->chip, m->audio.time / FM_MASTER);
+         * issue); the busy flag stays the machine's clock.  The date is
+         * the clock's sample either way: the immediate path just rendered
+         * to it, the port's reads compute there without rendering, the
+         * accumulation stands. */
+        const uint8_t status = md_chip_status(&m->chip, at / FM_MASTER);
         return (uint8_t)(status | (!m->gens_dma && !m->gpgx_bus && at < m->chip.ym.busy_until ? 0x80u : 0u));
     }
     return 0xff;

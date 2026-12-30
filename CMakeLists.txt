@@ -1292,6 +1292,17 @@ if(BUILD_TESTS)
         targets/megadrive/runtime/md_ym2612.c)
     target_include_directories(test_md_chip_state PRIVATE targets/megadrive/runtime)
     add_test(NAME megadrive_md_chip_state COMMAND test_md_chip_state)
+    # the shared PSG library: the computed spans against the tick-by-tick
+    # stepping, the three variants (Mega Drive, Game Gear, SG-1000 AN)
+    add_executable(test_psg76489 tests/test_psg76489.c)
+    target_include_directories(test_psg76489 PRIVATE targets/common/runtime)
+    add_test(NAME psg76489_spans COMMAND test_psg76489)
+    # the pipe's block pass (mix, resampler, DC removal) against the
+    # per-sample emitter, NTSC and PAL
+    add_executable(test_md_pipe_block tests/test_md_pipe_block.c)
+    target_include_directories(test_md_pipe_block PRIVATE targets/megadrive/runtime
+        targets/common/runtime)
+    add_test(NAME megadrive_pipe_block COMMAND test_md_pipe_block)
     add_custom_command(OUTPUT ng_wake.c DEPENDS m68k_forms_emit COMMAND m68k_forms_emit --ng-wake ng_wake.c)
     add_executable(test_ng_wake tests/test_ng_wake.c ng_wake.c targets/neogeo/runtime/neogeo_m68k.c)
     target_compile_definitions(test_ng_wake PRIVATE NG_NATIVE=1 ng68k_irq_taken=ng_test_irq)

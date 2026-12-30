@@ -1,5 +1,13 @@
 #ifndef M0BOY_MD_FULL_H
 #define M0BOY_MD_FULL_H
+
+/* The true port flag (md_config.h comes with --md-port projects only). */
+#if __has_include("md_config.h")
+#include "md_config.h"
+#endif
+#ifndef MD_PORT
+#define MD_PORT 0
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include "z80.h"

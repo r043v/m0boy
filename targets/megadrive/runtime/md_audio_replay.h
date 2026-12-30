@@ -124,7 +124,7 @@ static uint32_t md_audio_journal_render(const MdAudioJournal *j, MdAudioSink sin
             const MdAudioJournalEvent *ev = &j->event[e++];
             if (ev->kind == MD_JOURNAL_YM) md_chip_write(&chip, k, ev->bank, ev->reg, ev->value);
             else if (ev->kind == MD_JOURNAL_PSG) md_psg_write(&psg, ev->value);
-            else { md_chip_flush(&chip, k); md_ym_reset(&chip.ym); }
+            else md_chip_ym_reset(&chip, k);   /* the Z80 reset line: the machine's path */
         }
         int fm[2];
         md_chip_render(&chip, 1, fm);

@@ -34,6 +34,11 @@ typedef struct {
 void md_ym_reset(MdYm2612 *y);
 /* A data write to register `reg` of part `bank` (0: ports 0/1, 1: ports 2/3). */
 void md_ym_write(MdYm2612 *y, unsigned bank, uint8_t reg, uint8_t value);
+/* The same write's register effects alone: the 0x27 timer reload edges and
+ * the status flag clears left out (the chip's timer stream applies them at
+ * the write's own sample; its flush of a consumed write must not repeat
+ * them). */
+void md_ym_write_regs(MdYm2612 *y, unsigned bank, uint8_t reg, uint8_t value);
 /* One sample (fM/144): the six channels through the 9-bit DAC, summed, in
  * 14-bit channel units.  The timers step inside — the reference entry; the
  * chip renders through md_ym_block. */
@@ -50,9 +55,11 @@ void md_ym_block(MdYm2612 *y, unsigned n, int *out, unsigned mask, int opnb,
 /* The timers of n samples in one jump, exactly as stepping them per sample:
  * counters, sticky overflow flags, and channel 3's CSM key-on effect the
  * jump produces — the first key-on sample and the period of the following
- * ones, *csm_period 0 when the jump produces none.  The caller splits at
- * the dated writes, so the control and reload registers are the jump's. */
-void md_ym_timers_jump(MdYm2612 *y, uint64_t n, uint64_t at,
+ * ones, *csm_period 0 when the jump produces none.  `tim` is the caller's
+ * shadow of the timer registers 0x24, 0x25, 0x26, 0x27 as of `at`: the
+ * timer stream runs ahead of the synthesis, and its register view moves
+ * with its own dated writes, never with the chip's register file. */
+void md_ym_timers_jump(MdYm2612 *y, uint64_t n, uint64_t at, const uint8_t tim[4],
                        uint64_t *csm_first, uint64_t *csm_period);
 void md_ym_sample_opnb(MdYm2612 *y, int *left, int *right);
 /* The same state change as md_ym_sample_opnb when the output is discarded. */

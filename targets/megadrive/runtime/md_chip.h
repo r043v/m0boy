@@ -29,11 +29,15 @@
  * 32*6*7 master clocks, four thirds of a sample — a sample date cannot
  * carry it. */
 
-enum { MD_CHIP_PEND = 64, MD_CHIP_CSM = 256 };   /* same-date burst cap; the machine never nears it */
+/* MD_CHIP_PEND holds the writes of one render window: a same-date burst
+ * for the machine, a whole frame's worth for the true port (a thousand
+ * writes per frame on the busy games). */
+enum { MD_CHIP_PEND = 1024, MD_CHIP_CSM = 256 };
 
 typedef struct {
     uint64_t date;             /* the FM sample the write precedes */
     uint8_t bank, reg, value;
+    uint8_t seen;              /* the timer stream's boundary consumed it */
 } MdChipWrite;
 
 /* CSM key-on samples: first, first+period, ... before `until` (exclusive;
@@ -49,6 +53,10 @@ typedef struct {
     unsigned pend_n;
     MdChipWrite pend[MD_CHIP_PEND];
     uint64_t timed;            /* FM samples the timers have stepped through */
+    uint8_t tim_reg[4];        /* 0x24, 0x25, 0x26, 0x27 as the timer stream
+                                * sees them: it runs ahead of the synthesis
+                                * and its register view moves with its own
+                                * dated writes, never with the chip's file */
     unsigned csm_n;
     MdChipCsm csm[MD_CHIP_CSM];
 } MdChip;
@@ -56,10 +64,49 @@ typedef struct {
 static inline void md_chip_reset(MdChip *c) {
     memset(c, 0, sizeof *c);
     md_ym_reset(&c->ym);
+    memcpy(c->tim_reg, c->ym.reg[0] + 0x24, 4);
 }
 
+/* A timer-register write on the stream's shadow: the same reload edges
+ * the register write carries, on the shared counters, from the shadow's
+ * own reload values. */
+static inline void md_chip_tim_reg(MdChip *c, uint8_t bank, uint8_t reg, uint8_t value) {
+    if (bank || reg < 0x24u || reg > 0x27u) return;
+    const uint8_t old = c->tim_reg[reg - 0x24u];
+    c->tim_reg[reg - 0x24u] = value;
+    if (reg == 0x27u) {
+        if ((value & 1u) && !(old & 1u))
+            c->ym.timer_a = (uint16_t)(c->tim_reg[0] << 2 | (c->tim_reg[1] & 3u));
+        if ((value & 2u) && !(old & 2u)) { c->ym.timer_b = c->tim_reg[2]; c->ym.timer_b_sub = 0; }
+    }
+}
+
+/* The write's timer-stream effects at its date: the shadow of registers
+ * 0x24-0x27 (with its reload edges) and the status flag clears.  The
+ * caller picks the position — a boundary the stream reaches, or the
+ * synthesis flush when the write's date is the stream's own position. */
+static inline void md_chip_tim_effects(MdChip *c, const MdChipWrite *w) {
+    md_chip_tim_reg(c, w->bank, w->reg, w->value);
+    if (!w->bank && w->reg == 0x27u)
+        c->ym.status &= (uint8_t)~((w->value >> 4) & 3u);
+}
+
+/* The write's register effects on the chip's file.  An entry the timer
+ * stream consumed (`seen`) had its 0x27 side effects — the reload edges and
+ * the status flag clears — applied at its own date already; repeating them
+ * here would rewrite counters the stream stepped on and clear flags that
+ * set again since. */
 static inline void md_chip_apply(MdChip *c, const MdChipWrite *w) {
-    md_ym_write(&c->ym, w->bank, w->reg, w->value);
+    if (w->seen) md_ym_write_regs(&c->ym, w->bank, w->reg, w->value);
+    else md_ym_write(&c->ym, w->bank, w->reg, w->value);
+}
+
+/* An entry leaving the queue with its effects applied: the timer stream's
+ * first (an entry no boundary consumed gets them here, at the flush — its
+ * date is the stream's own position), then the registers. */
+static inline void md_chip_consume(MdChip *c, const MdChipWrite *w) {
+    if (!w->seen) md_chip_tim_effects(c, w);
+    md_chip_apply(c, w);
 }
 
 /* Applies the writes dated at or before `date` (a status read at the write's
@@ -67,9 +114,15 @@ static inline void md_chip_apply(MdChip *c, const MdChipWrite *w) {
 static inline void md_chip_flush(MdChip *c, uint64_t date) {
     unsigned w = 0;
     for (unsigned i = 0; i < c->pend_n; ++i)
-        if (c->pend[i].date <= date) md_chip_apply(c, &c->pend[i]);
+        if (c->pend[i].date <= date) md_chip_consume(c, &c->pend[i]);
         else c->pend[w++] = c->pend[i];
     c->pend_n = w;
+}
+
+/* The queue's writes dated at or before `date`, applied to the chip's
+ * registers — the synthesis position's flush. */
+static inline void md_chip_flush_timed(MdChip *c, uint64_t date) {
+    md_chip_flush(c, date);
 }
 
 /* The timer stream to `k`: jumps between the queued writes (each applies
@@ -82,10 +135,11 @@ static inline void md_chip_timers_to(MdChip *c, uint64_t k) {
     while (c->timed < k) {
         uint64_t d = k;
         for (unsigned i = 0; i < c->pend_n; ++i)
-            if (c->pend[i].date >= c->timed && c->pend[i].date < d) d = c->pend[i].date;
+            if (!c->pend[i].seen && c->pend[i].date >= c->timed && c->pend[i].date < d)
+                d = c->pend[i].date;
         if (d > c->timed) {
             uint64_t first, period;
-            md_ym_timers_jump(&c->ym, d - c->timed, c->timed, &first, &period);
+            md_ym_timers_jump(&c->ym, d - c->timed, c->timed, c->tim_reg, &first, &period);
             if (period) {
                 /* a sequence continues the previous one when the dates line
                  * up: one progression, longer (the per-sample renders would
@@ -109,7 +163,16 @@ static inline void md_chip_timers_to(MdChip *c, uint64_t k) {
             }
             c->timed = d;
         }
-        if (d < k) md_chip_flush(c, d);
+        /* the boundary's new writes — the target `k` itself included: a
+           status read at the write's own sample sees its reload edges and
+           its flag clears, like the machine's writes did (a write dated
+           behind the stream — the port's clamped posts — is consumed at
+           the next boundary, never re-applied after that) */
+        for (unsigned i = 0; i < c->pend_n; ++i) {
+            if (c->pend[i].seen || c->pend[i].date > d) continue;
+            md_chip_tim_effects(c, &c->pend[i]);
+            c->pend[i].seen = 1;
+        }
     }
 }
 
@@ -138,7 +201,7 @@ static inline void md_chip_render(MdChip *c, unsigned n, int *out) {
         uint64_t stop = c->count + (n - done);
         for (unsigned i = 0; i < c->pend_n; ++i)
             if (c->pend[i].date > c->count && c->pend[i].date < stop) stop = c->pend[i].date;
-        md_chip_flush(c, c->count);
+        md_chip_flush_timed(c, c->count);
         while (c->count < stop) {
             unsigned m = (unsigned)(stop - c->count);
             if (m > 256u) m = 256u;
@@ -153,7 +216,7 @@ static inline void md_chip_render(MdChip *c, unsigned n, int *out) {
 }
 
 static inline void md_chip_skip(MdChip *c, unsigned n) {
-    md_chip_flush(c, c->count + n - 1u);
+    md_chip_flush_timed(c, c->count + n - 1u);
     md_chip_timers_to(c, c->count + n);
     c->count += n;
 }
@@ -167,27 +230,45 @@ static inline void md_chip_write(MdChip *c, uint64_t date, unsigned bank, uint8_
         while (date - c->count > 256u) md_chip_render(c, 256u, scratch);
         md_chip_render(c, (unsigned)(date - c->count), scratch);
     }
-    if (c->pend_n == MD_CHIP_PEND) { md_chip_apply(c, &c->pend[0]); c->pend_n = 0; }
-    c->pend[c->pend_n++] = (MdChipWrite){date, (uint8_t)bank, reg, value};
+    if (c->pend_n == MD_CHIP_PEND) { md_chip_consume(c, &c->pend[0]); c->pend_n = 0; }
+    c->pend[c->pend_n++] = (MdChipWrite){date, (uint8_t)bank, reg, value, 0};
 }
 
-/* The status byte at `date`: the timers jumped there, the writes dated it
- * applied — no synthesis.  The busy flag stays the machine's (its clock is
- * the master clock, not the chip's samples). */
+/* Accumulation mode (the true port): the write joins the queue dated at
+ * its sample and nothing renders — the frame-end block applies it there.
+ * The dates never go back, and a status read in between computes its byte
+ * without touching the queue's future.  A full queue first applies its
+ * oldest write. */
+static inline void md_chip_post(MdChip *c, uint64_t date, unsigned bank, uint8_t reg, uint8_t value) {
+    if (c->pend_n == MD_CHIP_PEND) { md_chip_consume(c, &c->pend[0]); c->pend_n = 0; }
+    c->pend[c->pend_n++] = (MdChipWrite){date, (uint8_t)bank, reg, value, 0};
+}
+
+/* The status byte at `date`: the timers jumped there, the flag clears
+ * dated on the way applied — no synthesis, and the chip's register file
+ * untouched (it moves at the synthesis position only; a read ahead of the
+ * renders must not drag the writes' effects with it).  The busy flag stays
+ * the machine's (its clock is the master clock, not the chip's samples). */
 static inline uint8_t md_chip_status(MdChip *c, uint64_t date) {
     md_chip_timers_to(c, date);
-    md_chip_flush(c, date);
     return c->ym.status;
 }
 
-/* The YM reset the Z80 reset line carries: the queued writes apply first,
- * the CSM sequences die with the counters, the timer stream restarts at the
- * renders. */
+/* The YM reset the Z80 reset line carries: the queued writes dated at or
+ * before it apply, the ones dated after it are dropped (the immediate path
+ * applied them at issue, ahead of the reset, and the reset wiped what they
+ * had done), the CSM sequences die with the counters, the timer stream
+ * restarts at the renders. */
 static inline void md_chip_ym_reset(MdChip *c, uint64_t date) {
-    md_chip_flush(c, date);
+    md_chip_flush_timed(c, date);
+    unsigned w = 0;
+    for (unsigned i = 0; i < c->pend_n; ++i)
+        if (c->pend[i].date <= date) c->pend[w++] = c->pend[i];
+    c->pend_n = w;
     c->csm_n = 0;
     if (c->timed > c->count) c->timed = c->count;
     md_ym_reset(&c->ym);
+    memcpy(c->tim_reg, c->ym.reg[0] + 0x24, 4);
 }
 
 #endif

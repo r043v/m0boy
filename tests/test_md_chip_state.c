@@ -154,15 +154,13 @@ static void one_run(uint32_t seed, int ablated) {
             ref_render_to(at, &ref_pcm);
             /* the two queues, the same FIFO at the same sample */
             if (chip.pend_n == MD_CHIP_PEND) { md_chip_apply(&chip, &chip.pend[0]); chip.pend_n = 0; }
-            chip.pend[chip.pend_n++] = (MdChipWrite){at, e->bank, e->reg, e->value};
+            chip.pend[chip.pend_n++] = (MdChipWrite){at, e->bank, e->reg, e->value, 0};
             if (rpend_n == 64u) { memmove(rpend, rpend + 1, --rpend_n * sizeof *rpend); }
             rpend[rpend_n++] = (RefWrite){at, e->bank, e->reg, e->value};
         } else if (e->kind == EV_READ) {
             const uint8_t got = md_chip_status(&chip, e->date);
             const uint8_t want = ref_status(e->date, &ref_pcm);
             check("status byte", (long)got, (long)want, (int)__LINE__);
-            if (got != want)
-                printf("  at sample %llu seed %u\n", (unsigned long long)e->date, seed);
         } else if (ablated) {
             /* the ablation: the chip advances without synthesis, the
              * reference synthesizes into a discarded stream */

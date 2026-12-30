@@ -218,14 +218,13 @@ static inline __attribute__((always_inline)) void ym_keys(MdYm2612 *y, unsigned 
         ym_keys_changed(y, ch, bits);
 }
 
-void md_ym_write(MdYm2612 *y, unsigned bank, uint8_t reg, uint8_t v) {
+/* The register effects of a write alone: the file, the fnum latches and
+ * channel 2's prepare.  No timer-stream side effects — the 0x27 reload
+ * edges and the status flag clears belong to the write's own sample, which
+ * the chip's timer stream applies (md_chip.h); a flush that re-fires them
+ * would rewrite counters the stream already stepped on. */
+void md_ym_write_regs(MdYm2612 *y, unsigned bank, uint8_t reg, uint8_t v) {
     if (bank && reg < 0x30u) return;
-    if (reg == 0x27u) {
-        const uint8_t old = y->reg[0][0x27];
-        if ((v & 1u) && !(old & 1u)) y->timer_a = (uint16_t)(y->reg[0][0x24] << 2 | (y->reg[0][0x25] & 3u));
-        if ((v & 2u) && !(old & 2u)) { y->timer_b = y->reg[0][0x26]; y->timer_b_sub = 0; }
-        y->status &= (uint8_t)~((v >> 4) & 3u);
-    }
     y->reg[bank][reg] = v;
     if (reg == 0x28u) {
         const unsigned ch = (v & 3u) + ((v & 4u) ? 3u : 0u);
@@ -246,6 +245,17 @@ void md_ym_write(MdYm2612 *y, unsigned bank, uint8_t reg, uint8_t v) {
         const int op = op_of_lane[reg & 15u];
         if (op >= 0) ym_prepare_op(y, bank * 3u + (reg & 3u), (unsigned)op);
     }
+}
+
+void md_ym_write(MdYm2612 *y, unsigned bank, uint8_t reg, uint8_t v) {
+    if (bank && reg < 0x30u) return;
+    if (reg == 0x27u) {
+        const uint8_t old = y->reg[0][0x27];
+        if ((v & 1u) && !(old & 1u)) y->timer_a = (uint16_t)(y->reg[0][0x24] << 2 | (y->reg[0][0x25] & 3u));
+        if ((v & 2u) && !(old & 2u)) { y->timer_b = y->reg[0][0x26]; y->timer_b_sub = 0; }
+        y->status &= (uint8_t)~((v >> 4) & 3u);
+    }
+    md_ym_write_regs(y, bank, reg, v);
 }
 
 /* SSG-EG, once the attenuation has crossed 0x200: repeat, alternate, hold. */
@@ -348,14 +358,14 @@ static void ym_timers(MdYm2612 *y) {
  * overflows stepping them per sample would give, without the loop.  Both
  * counters sit below their overflow (the reloads keep them there), so the
  * first overflow, the period and a remainder give the final state. */
-void md_ym_timers_jump(MdYm2612 *y, uint64_t n, uint64_t at,
+void md_ym_timers_jump(MdYm2612 *y, uint64_t n, uint64_t at, const uint8_t tim[4],
                        uint64_t *csm_first, uint64_t *csm_period) {
     *csm_first = 0;
     *csm_period = 0;
     if (!n) return;
-    const uint8_t control = y->reg[0][0x27];
+    const uint8_t control = tim[3];
     if (control & 1u) {
-        const uint64_t reload = (uint64_t)(y->reg[0][0x24] << 2 | (y->reg[0][0x25] & 3u));
+        const uint64_t reload = (uint64_t)(tim[0] << 2 | (tim[1] & 3u));
         const uint64_t first = 1024u - y->timer_a;   /* samples to the first overflow */
         if (n < first) y->timer_a = (uint16_t)(y->timer_a + n);
         else {
@@ -367,7 +377,7 @@ void md_ym_timers_jump(MdYm2612 *y, uint64_t n, uint64_t at,
         }
     }
     if (control & 2u) {
-        const uint64_t reload = y->reg[0][0x26];
+        const uint64_t reload = tim[2];
         const uint64_t first = 4096u - (uint64_t)y->timer_b * 16u - y->timer_b_sub;
         if (n < first) {
             const uint64_t total = y->timer_b_sub + n;
@@ -571,8 +581,6 @@ void ym_channel_run(MdYm2612 *y, unsigned ch, unsigned n, int *out,
     const unsigned shift = opnb ? 1u : 5u;
     /* The DAC's output is one value for the block; the ladder around it too. */
     const int dac_out = ((int)y->reg[0][0x2a] - 128) * 2;
-    const int dac_l = (b4 & 0x80u ? (dac_out < 0 ? dac_out - 3 : dac_out + 4) : 4) * 32;
-    const int dac_r = (b4 & 0x40u ? (dac_out < 0 ? dac_out - 3 : dac_out + 4) : 4) * 32;
     uint32_t ec = ec0;
     for (unsigned i = 0; i < n; ++i) {
         ym_keys(y, ch, csm ? csm[i] : 0u);
