@@ -2718,12 +2718,23 @@ void gbl_power_on(void) {
     gbl_update_evt();
 }
 
+#if GBL_SGB
+/* the SGB's registers at $0100; GBL_SGB=2: SGB2, A=$FF */
+static void sgb_handoff(void) {
+    gbr.a = GBL_SGB == 2 ? 0xFF : 0x01; gbr.zr = 0; gbr.nf = 0; gbr.hf = 0; gbr.cf = 0;
+    gbr.bc = 0x0014; gbr.de = 0x0000; gbr.hl = 0xC060;
+}
+#endif
+
 void gbl_skip_boot(void) {
     gbr.a = 0x01; gbr.zr = 0; gbr.nf = 0; gbr.hf = 1; gbr.cf = 1;
     gbr.bc = 0x0013; gbr.de = 0x00D8; gbr.hl = 0x014D;
     gbr.sp = 0xFFFE; gbr.pc = 0x0100;
     IF = 0x01;
     div_base = (uint32_t)0 - 0xABCCu;
+#if GBL_SGB
+    if (sgb_on) sgb_handoff();
+#endif
 #if GBL_CGB
     if (gbl_cgb) { /* A=$11 (CGB), F=$80 */
         gbr.a = 0x11; gbr.zr = 0; gbr.nf = 0; gbr.hf = 0; gbr.cf = 0;
@@ -2736,6 +2747,9 @@ void gbl_skip_boot(void) {
 void gbl_reset(void) {
     gbl_power_on();
     gbl_boot_reset();
+#if GBL_SGB
+    if (sgb_on && !gbl_boot_locked) sgb_handoff(); /* the boot itself is the DMG's */
+#endif
 }
 
 /* ---- save states ------------------------------------------------------------ */

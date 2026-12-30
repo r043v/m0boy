@@ -47,6 +47,7 @@ static unsigned pad(uint8_t select) {
 
 int main(void) {
     gbl_reset();
+    CHECK(gbr.a == 0x01 && gbr.bc == 0x0014 && gbr.de == 0 && gbr.hl == 0xC060);
     CHECK(pad(0x30) == 0x0F);
     const uint8_t mlt_req[16] = {0x11 << 3 | 1, 1};
     send(mlt_req);
