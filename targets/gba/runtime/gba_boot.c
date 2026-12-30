@@ -212,13 +212,17 @@ int main(int argc, char **argv)
     if (play && !save_path) {
         const char *dot = strrchr(rom_path, '.');
         int stem = dot && !strpbrk(dot, "/\\") ? (int)(dot - rom_path) : (int)strlen(rom_path);
-        snprintf(beside, sizeof beside, "%.*s.sav", stem, rom_path);
+        /* A movie starts from a blank backup and must not overwrite the
+           player's: without --save it gets a file of its own, never read. */
+        snprintf(beside, sizeof beside, input_path ? "%.*s.replay.sav" : "%.*s.sav",
+                 stem, rom_path);
         save_path = beside;
     }
     if (mgba_prefetch) g->prefetch_mgba = *mgba_prefetch == '1';
     if (no_pixels) g->skip_pixels = *no_pixels == '1';
     if (eeprom_cycles) g->eeprom_cycles = (unsigned)strtoul(eeprom_cycles, NULL, 10);
-    uint8_t *save = save_path ? read_file(save_path, &save_size) : NULL;
+    uint8_t *save = save_path && !(input_path && save_path == beside)
+                        ? read_file(save_path, &save_size) : NULL;
     if (save) memcpy(g->save, save, save_size < gba_save_size(g) ? save_size : gba_save_size(g));
     free(save);
     FILE *trace = trace_path ? fopen(trace_path, "w") : NULL;
@@ -233,19 +237,6 @@ int main(int argc, char **argv)
     if (m0_scout_fd() >= 0 || m0_training()) return !gba_scout(g, code, input, input_size);
     uint64_t images = UINT64_C(0xcbf29ce484222325), samples = images, state = images;
     int played = 1;
-#ifdef M0_GBA_SDL
-    if (play) {
-        char title[32];
-        snprintf(title, sizeof title, "m0boy | %.12s", rom_size >= 0xac ? (char *)rom + 0xa0 : "GBA");
-        played = gba_play(g, title, save_path, frames, input, input_size, video_arg, ppm_path);
-        frames = 0;
-    }
-#else
-    if (play) {
-        fprintf(stderr, "This build has no window\n");
-        return 1;
-    }
-#endif
     /* A movie holds one entry per video frame, lag frames included. A run
        without lag (--polls, the record of a faithful run) takes the next
        entry only after the game has read the keys. */
@@ -265,6 +256,20 @@ int main(int argc, char **argv)
         input_size = 2 * kept;
         free(record);
     }
+#ifdef M0_GBA_SDL
+    if (play) {
+        char title[32];
+        snprintf(title, sizeof title, "m0boy | %.12s", rom_size >= 0xac ? (char *)rom + 0xa0 : "GBA");
+        played = gba_play(g, title, save_path, frames, input, input_size, polls_path != NULL,
+                          video_arg, ppm_path);
+        frames = 0;
+    }
+#else
+    if (play) {
+        fprintf(stderr, "This build has no window\n");
+        return 1;
+    }
+#endif
     if (evlog_path) {
         evlog = fopen(evlog_path, "w");
         if (!evlog) {

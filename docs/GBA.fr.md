@@ -16,7 +16,8 @@ m0boy jeu.gba pc --no-deepeel     # carte jeu.code à côté de la ROM si elle e
 
 Aucun BIOS n'est nécessaire : ses services sont réécrits dans `gba_bios.c`.
 `--bios FICHIER` utilise celui de la console. La sauvegarde est le fichier
-`.sav` placé à côté de la ROM.
+`.sav` placé à côté de la ROM. Un rejeu (`--input` avec `--play`) part d'une
+sauvegarde vierge et écrit dans `.replay.sav`, sauf `--save` explicite.
 
 Quand la carte a été relevée avec `--bios`, le BIOS est recompilé lui aussi. Ses
 instructions restent comparées à celles du fichier donné au lancement ; le même
@@ -154,7 +155,7 @@ BizHawk compte autrement deux durées, dont ses films dépendent :
 Un film contient une entrée par trame vidéo, trames de lag comprises. Le portage n'en a presque plus : rejoué trame à
 trame, il se décale au premier chargement. Il se rejoue avec le relevé des lectures de touches d'un passage fidèle,
 sans modifier le film : `--polls-out F` en fidèle (un octet par trame), puis `--polls F` en portage, qui ne passe à
-l'entrée suivante qu'après une lecture de KEYINPUT. Seulement sans fenêtre pour l'instant, et pour la GBA seule.
+l'entrée suivante qu'après une lecture de KEYINPUT. Vaut avec et sans fenêtre (`--play`), pour la GBA seule.
 
 `--evlog F` (`--evlog-polls A:B` pour une fenêtre) écrit chaque écriture en palette, VRAM et OAM, datée par le nombre
 de lectures de touches : `deepeel desync evdiff fidele.ev port.ev --counts --persist 8` donne la première écriture qui

@@ -70,13 +70,15 @@ static int write_ppm(const char *path, const GbaBus *g, const uint32_t *gpu, con
 }
 
 int gba_play(GbaBus *g, const char *title, const char *save, unsigned long frames,
-             const uint8_t *movie, size_t movie_size, const char *video, const char *ppm)
+             const uint8_t *movie, size_t movie_size, int lagless,
+             const char *video, const char *ppm)
 {
     enum { WAITING = GBA_AUDIO_RATE / 15 }; /* sound kept ahead: four frames */
     static uint16_t picture[160][240];
     const double hz = 16777216.0 / GBA_FRAME;
     PcFrontend pc = {0};
     int ok = 1, sounding = 0;
+    size_t entry = 0; /* lag-less movie position */
     unsigned unsaved = 0;
     machine = g;
     SDL_SetMainReady();
@@ -122,13 +124,16 @@ int gba_play(GbaBus *g, const char *title, const char *save, unsigned long frame
         if (pc.quit) break;
         pc_frontend_states(&pc, save, g->bios ? "GBA-BIOS" : "GBA", state_io);
         unsigned keys = pressed(pc_frontend_buttons(&pc));
-        if (frame < movie_size / 2) /* the keyboard takes over at the end */
-            keys = (movie[2 * frame] | movie[2 * frame + 1] << 8) & 1023;
+        const size_t at = lagless ? entry : frame;
+        if (at < movie_size / 2) /* the keyboard takes over at the end */
+            keys = (movie[2 * at] | movie[2 * at + 1] << 8) & 1023;
 #ifdef M0BOY_PC_VULKAN
         if (gpu_on) gba_capture.filter_first_region = filter_mode;
 #endif
         gba_keys(g, keys);
+        gba_keys_read = 0;
         gba_run_frame(g);
+        entry += gba_keys_read;
         Uint32 queued = device ? SDL_GetQueuedAudioSize(device) / sizeof *g->audio.out : 0;
         if (device && queued < 2 * WAITING)
             SDL_QueueAudio(device, g->audio.out, g->audio.count * (Uint32)sizeof *g->audio.out);
