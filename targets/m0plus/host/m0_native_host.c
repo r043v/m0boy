@@ -28,6 +28,7 @@
 extern const uint8_t m0_rom[];
 extern const uint32_t m0_rom_size;
 extern uint32_t m0_native_run(M0Cpu *, uint32_t);
+extern int m0_native_emitted(uint32_t pc);
 
 static Lpc11u68 board, final_state;
 static uint16_t pixels[LPC11U68_LCD_W * LPC11U68_LCD_H];
@@ -114,6 +115,9 @@ int main(int argc, char **argv) {
     int scripted = input && fscanf(input, "%llu %x", &at, &mask) == 2;
     uint8_t held = 0;
     uint64_t done = 0, native = 0;
+    /* why an instruction went to the interpreter: code outside flash, flash the
+     * firmware rewrote, an address never translated, or too little room */
+    uint64_t in_ram = 0, rewritten = 0, unknown = 0, budget = 0;
     uint32_t image = 0x811c9dc5u, sound = 0x811c9dc5u, phase = 0, drawn = 0;
     while (!board.m.cpu.fault && (!steps || done < steps) && (!frames || board.frames < frames)) {
         const uint64_t frame = board.frames;
@@ -136,7 +140,16 @@ int main(int argc, char **argv) {
             if (capture && every - done % every < left) left = every - done % every;
             const uint32_t ran = interpret ? 0 : m0_native_run(&board.m.cpu, left > UINT32_MAX ? UINT32_MAX : (uint32_t)left);
             if (ran) { native += ran; done += ran; }
-            else { m0_cpu_step(&board.m.cpu); ++done; }
+            else {
+                const uint32_t at = board.m.cpu.r[15] - M0_FLASH_BASE;
+                if (interpret) {}
+                else if (at >= m0_rom_size) ++in_ram;
+                else if (m0_flash_dirty(&board.m, at)) ++rewritten;
+                else if (!m0_native_emitted(board.m.cpu.r[15])) ++unknown;
+                else ++budget;
+                m0_cpu_step(&board.m.cpu);
+                ++done;
+            }
             if (capture && done % every == 0) capture_frame(capture, (uint32_t)(done / every));
         }
         if (board.frames == frame) break;       /* the step budget ran out */
@@ -192,9 +205,12 @@ int main(int argc, char **argv) {
     if (capture && fclose(capture)) { perror("capture"); return 1; }
     if (image_file) fclose(image_file);
     printf("run_hash=%08x steps=%llu native=%llu pc=%08x fault=%u bus_fault=%u frames=%llu "
-           "image_hash=%08x audio_hash=%08x\n",
+           "image_hash=%08x audio_hash=%08x "
+           "fallback_ram=%llu fallback_rewritten=%llu fallback_unknown=%llu fallback_budget=%llu\n",
            hash, (unsigned long long)done, (unsigned long long)native, board.m.cpu.r[15], board.m.cpu.fault,
-           board.m.bus_fault, (unsigned long long)board.frames, image, sound);
+           board.m.bus_fault, (unsigned long long)board.frames, image, sound,
+           (unsigned long long)in_ram, (unsigned long long)rewritten, (unsigned long long)unknown,
+           (unsigned long long)budget);
 #ifndef M0_NO_SDL
     if (window) m0_window_close(&shown_in);
 #endif

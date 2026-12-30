@@ -407,6 +407,12 @@ bool write_native_pages(const fs::path& source,
                     "  if (ran && m->event) m->event(m->board, m, 0);\n"
                     "  return ran;\n}\n"
                     "int m0_native_step(M0Cpu *m) { return m0_native_run(m, 1) != 0; }\n";
+        /* what was translated: the host tells an unknown address from a budget refusal */
+        dispatch << "int m0_native_emitted(uint32_t pc) {\n  static const uint32_t entries[] = {" << std::hex;
+        for (const auto& [pc, e] : entries) dispatch << "0x" << pc << "u,";
+        dispatch << "0xffffffffu};\n  unsigned lo = 0, hi = sizeof entries / sizeof *entries - 1;\n"
+                    "  while (lo < hi) { const unsigned mid = (lo + hi) / 2; if (entries[mid] < pc) lo = mid + 1; else hi = mid; }\n"
+                    "  return entries[lo] == pc;\n}\n" << std::dec;
     } else {
         dispatch << "    default: r = 0; break;\n    }\n"
                     "    if (!r) break;\n    ran = 1;\n    if (r == 1) return 1;\n  }\n"
