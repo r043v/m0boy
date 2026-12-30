@@ -426,16 +426,17 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (d.constant_addr()) {
                 in.target = d.value;
                 in.has_target = true;
-                in.falls = call;
+                in.falls = call && !(in.target & 1u);
                 in.next = at;
-                if (code) *code = call ? "m68k_push32(m, " + hx(at) + ");" : "";
-                return !call || !(in.target & 1u);
+                if (code) *code = in.falls ? "m68k_push32(m, " + hx(at) + ");" : "";
+                return true;
             }
             std::string pre;
             const std::string a = address(d, 4, pre);
-            if (call) c = pre + "m68k_push32(m, " + hx(at) + "); m->pc = " + a + "; goto dyn;";
-            else c = pre + "m->pc = " + a + "; if (m->pc & 1u) { fc_ += 50u; M68K_FLUSH(); "
-                     "m68k_branch_error(m, " + hx(op) + ", " + hx(pc + 2u) + ", m->pc); } goto dyn;";
+            c = pre + "m->pc = " + a + "; if (m->pc & 1u) { fc_ += " + (call ? "42u" : "50u") +
+                "; M68K_FLUSH(); m68k_branch_error(m, " + hx(op) + ", " + hx(call ? at : pc + 2u) + ", m->pc); }";
+            if (call) c += " else { m68k_push32(m, " + hx(at) + "); }";
+            c += " goto dyn;";
             in.falls = false;
             return finish();
         }
@@ -846,9 +847,13 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
     /* the interpreter's wait loop detection sees every short backward branch once (m68k_wait.h) */
     const auto branch = [&](const Ins &in) {
         std::string s;
-        if (in.target & 1u)
-            return "fc_ += 50u; M68K_FLUSH(); m->sr = sr_; m68k_branch_error(m, " + hx(in.op) +
-                   ", " + hx((in.op >> 12) == 5 ? in.next : in.addr + 2u) + ", " + hx(in.target) + "); goto dyn;";
+        if (in.target & 1u) {
+            const bool jsr = (in.op & 0xffc0u) == 0x4e80u;
+            const auto pc = jsr || (in.op >> 12) == 5 ? in.next : in.addr + 2u;
+            return std::string("fc_ += ") + (jsr ? "42u" : "50u") +
+                   "; M68K_FLUSH(); m->sr = sr_; m68k_branch_error(m, " + hx(in.op) +
+                   ", " + hx(pc) + ", " + hx(in.target) + "); goto dyn;";
+        }
         if (form.wait_loops && in.target <= in.addr && in.addr - in.target < 48u)
             s = "if (m->wait.rejected[" + std::to_string((in.addr >> 1) & 15u) + "] != " + hx(in.addr) + ") { m->branch_at = " + hx(in.addr) +
                 "; pc_ = " + hx(in.target) + "; goto out; } ";
@@ -973,7 +978,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         o << "    fc_ += " << (form.exact ? "M68K_ADJUST(m, " + hx(in.op) + ", " + time + ")" : time) << ";";
         if (flushes) o << " M68K_FLUSH(); m->sr = sr_;";
         const bool call = (top == 6 && cc == 1) || in.op == 0x4eb8u || in.op == 0x4eb9u || in.op == 0x4ebau;
-        if (form.port && form.direct_calls && call && in.has_target) {
+        if (form.port && form.direct_calls && call && in.has_target && !(in.target & 1u)) {
             const auto ti = ins_.find(in.target);
             if (ti != ins_.end() && same_view(in.addr, in.target)) {
                 o << " { const uint32_t sp_ = m->a[7]; PUSH32(" << hx(in.next) << "); m->sr = sr_; M68K_FLUSH();\n"

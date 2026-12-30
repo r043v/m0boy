@@ -254,8 +254,8 @@ static inline void m68k_exception(M68kMachine *m, unsigned vector, uint32_t pc) 
     if (!m->fault) m->pc = m68k_rd32(m, vector * 4u);
 }
 
-/* Odd branch or JMP destination. The failed fetch uses the original program space.
- * The caller has already charged the taken branch and 50 extra clocks. */
+/* Odd branch, JMP or JSR destination. The failed fetch uses the original program space.
+ * The caller charges 50 extra clocks, less the 8 unspent push clocks for JSR. */
 static __attribute__((noinline, cold, unused)) void m68k_branch_error(
         M68kMachine *m, uint16_t op, uint32_t pc, uint32_t target) {
     const uint16_t status = (uint16_t)((op & 0xffe0u) | 0x12u | ((m->sr & M68K_S) ? 4u : 0u));

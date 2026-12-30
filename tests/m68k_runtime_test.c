@@ -171,6 +171,20 @@ int main(void) {
         CHECK("JMP target", m68k_rd32(&cpu, 0x7ff4), 0x12345679);
         CHECK("JMP stacked PC", m68k_rd32(&cpu, 0x7ffc), 0x1002);
     }
+    for (unsigned indirect = 0; indirect < 2; ++indirect) {
+        const uint16_t code[] = {indirect ? 0x4e90 : 0x4eb9, 0x1234, 0x5679};
+        boot(code, 3);
+        cpu.sr = 0;
+        cpu.usp = 0x6000;
+        cpu.a[0] = 0x12345679;
+        m68k_wr32(&cpu, 12, 0x2222);
+        m68k_step_interp(&cpu);
+        CHECK("JSR vector", cpu.pc, 0x2222);
+        CHECK("JSR time", cpu.cycles, indirect ? 58 : 62);
+        CHECK("JSR no return push", cpu.usp, 0x8000);
+        CHECK("JSR target", m68k_rd32(&cpu, 0x5ff4), 0x12345679);
+        CHECK("JSR stacked PC", m68k_rd32(&cpu, 0x5ffc), indirect ? 0x1002 : 0x1006);
+    }
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */
         0x7200,                 /* moveq #0,d1       4 */
