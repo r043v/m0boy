@@ -235,7 +235,7 @@ int main(void) {
         CHECK("RTE stacked PC", m68k_rd32(&cpu, 0x8002), 0x1002);
     }
     static const uint16_t operand_postinc[] = {0x4a58, 0x4a98, 0x4658, 0x4698, 0x4458, 0x4498, 0x4058, 0x4098, 0x4258, 0x4298,
-                                               0xd058, 0xd098, 0xd158, 0xd198};
+                                               0xd058, 0xd098, 0xd158, 0xd198, 0x9058, 0x9098, 0x9158, 0x9198, 0x5158, 0x5198};
     for (unsigned i = 0; i < sizeof operand_postinc / sizeof *operand_postinc; ++i) {
         const uint16_t *code = &operand_postinc[i];
         const int lng = (*code & 0x80u) != 0;
@@ -271,6 +271,22 @@ int main(void) {
         CHECK("ADD address", m68k_rd32(&cpu, 0x7ff4), 0x1003);
         CHECK("ADD stacked PC", m68k_rd32(&cpu, 0x7ffc), 0x1002);
         CHECK("ADD time", cpu.cycles, 62);
+    }
+    /* Sweep every odd address in the upper half of RAM, away from code and stack. */
+    for (uint32_t addr = 0x8001; addr <= 0xffff; addr += 2) {
+        const uint16_t code[] = {0x0490, 0, 2}; /* SUBI.L #2,(A0) */
+        boot(code, 3);
+        cpu.a[0] = addr;
+        m68k_wr32(&cpu, 12, 0x2222);
+        write_count = odd_word_reads = 0;
+        m68k_step_interp(&cpu);
+        CHECK("SUBI vector", cpu.pc, 0x2222);
+        CHECK("SUBI no operand read", odd_word_reads, 0);
+        CHECK("SUBI frame writes only", write_count, 7);
+        CHECK("SUBI address", m68k_rd32(&cpu, 0x7ff4), addr);
+        CHECK("SUBI stacked PC", m68k_rd32(&cpu, 0x7ffc), 0x1006);
+        CHECK("SUBI time", cpu.cycles, 66);
+        if (failures) break;
     }
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */

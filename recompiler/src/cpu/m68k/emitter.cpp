@@ -325,7 +325,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             }
             if (!parse(at, mode, ry, size, d) || !data_alterable(d)) return false;
             std::string pre, a;
-            const std::string v = sub ? load(d, size, pre, &a) : checked_load(d, size, pre, a);
+            const std::string v = checked_load(d, size, pre, a);
             c = pre + "{ const uint32_t r_ = " + (sub ? "m68k_sub" : "m68k_add") + "(m, " + v + ", " + std::to_string(q) +
                 "u, " + std::to_string(size) + "); " + rmw_store(d, size, a) + "}";
             return finish();
@@ -382,7 +382,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         else { if (!in_rom(at, 2)) return false; imm = w16(at) & (size == 1 ? 0xffu : 0xffffu); at += 2; }
         if (!parse(at, mode, ry, size, d) || !data_alterable(d)) return false;
         std::string pre, a;
-        const std::string v = k == 3 ? checked_load(d, size, pre, a) : load(d, size, pre, &a);
+        const std::string v = (k == 2 || k == 3) ? checked_load(d, size, pre, a) : load(d, size, pre, &a);
         const std::string S = std::to_string(size), I = hx(imm);
         switch (k) {
         case 0: c = pre + "{ const uint32_t r_ = " + v + " | " + I + "; " + rmw_store(d, size, a) + "m68k_logic(m, r_, " + S + "); }"; break;
@@ -664,12 +664,12 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         if (opmode <= 2) {
             if (!parse(at, mode, ry, size, s) || (mode == 1 && (size == 1 || top == 8 || top == 12))) return false;
             std::string pre, a;
-            const std::string v = top == 13 ? checked_load(s, size, pre, a) : load(s, size, pre);
+            const std::string v = (top == 9 || top == 13) ? checked_load(s, size, pre, a) : load(s, size, pre);
             c = pre + op_c("m->d[" + R + "]", v) + "m68k_setd(m, " + R + ", r_, " + S + "); }";
         } else {
             if (!parse(at, mode, ry, size, d) || !memory_alterable(d)) return false;
             std::string pre, a;
-            const std::string v = top == 13 ? checked_load(d, size, pre, a) : load(d, size, pre, &a);
+            const std::string v = (top == 9 || top == 13) ? checked_load(d, size, pre, a) : load(d, size, pre, &a);
             const std::string write = rmw_store(d, size, a);
             c = pre + op_c(v, "m->d[" + R + "]") + write + "}";
         }

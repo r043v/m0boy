@@ -17,7 +17,7 @@
 static inline unsigned m68k_operand_fault_extra(uint16_t op, unsigned size) {
     const unsigned read = size == 4u ? 46u : 50u;
     if ((op >> 8) == 0x4au) return read; /* TST */
-    if ((op >> 12) == 13u && !(op & 0x100u)) return read - (size == 4u ? 2u : 0u);
+    if (((op >> 12) == 9u || (op >> 12) == 13u) && !(op & 0x100u)) return read - (size == 4u ? 2u : 0u);
     return read - size * 2u;
 }
 

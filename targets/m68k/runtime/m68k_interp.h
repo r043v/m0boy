@@ -191,7 +191,7 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
             const uint32_t v = reg ? reg : 8u;
             if (mode == 1u) { m->a[op & 7u] += (op & 0x0100u) ? (uint32_t)-v : v; return; }
             const M68kEa dst = m68k_operand(m, bits, size);
-            if (!(op & 0x100u) && size != 1u && (dst.addr & 1u)) {
+            if (size != 1u && (dst.addr & 1u)) {
                 m68k_spend(m, m68k_operand_fault_extra(op, size));
                 m68k_operand_error(m, op, start, dst.addr);
                 return;
@@ -241,7 +241,7 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         size = 1u << size;
         const uint32_t imm = size == 4u ? m68k_fetch32(m) : (m68k_fetch16(m) & m68k_mask(size));
         const M68kEa dst = m68k_operand(m, bits, size);
-        if (k == 3u && size != 1u && (dst.addr & 1u)) {
+        if ((k == 2u || k == 3u) && size != 1u && (dst.addr & 1u)) {
             m68k_spend(m, m68k_operand_fault_extra(op, size));
             m68k_operand_error(m, op, start, dst.addr);
             return;
@@ -500,7 +500,7 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         }
         size = 1u << (opmode & 3u);
         const M68kEa operand = m68k_operand(m, bits, size);
-        if (top == 13u && size != 1u && (operand.addr & 1u)) {
+        if ((top == 9u || top == 13u) && size != 1u && (operand.addr & 1u)) {
             m68k_spend(m, m68k_operand_fault_extra(op, size));
             m68k_operand_error(m, op, start, operand.addr);
             return;
