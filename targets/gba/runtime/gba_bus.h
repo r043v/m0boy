@@ -125,6 +125,8 @@ int gba_init(GbaBus *, const uint8_t *bios, size_t bios_size,
 int gba_access(void *, uint32_t, unsigned, unsigned, uint32_t *);
 /* Set when the program reads KEYINPUT; whoever watches clears it. */
 extern unsigned gba_keys_read;
+/* Told every write to palette, VRAM and OAM, DMA included; NULL by default. */
+extern void (*gba_video_log)(uint32_t address, unsigned size, uint32_t value);
 void gba_keys(GbaBus *, unsigned pressed);
 void gba_waitcnt(GbaBus *, unsigned value);
 /* Let time pass without an instruction. */

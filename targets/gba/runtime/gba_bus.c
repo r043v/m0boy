@@ -2,6 +2,7 @@
 #include "gba_core.h"
 
 unsigned gba_keys_read;
+void (*gba_video_log)(uint32_t address, unsigned size, uint32_t value);
 
 /* A line in the order of its effects. The flags change first; the channels,
    then the interrupts, hear of it a little later. */
@@ -799,6 +800,7 @@ int gba_video_access(GbaBus *g, uint32_t address, unsigned size, unsigned flags,
     uint32_t a = address & ~(size - 1u);
     unsigned write = flags & A4_WRITE, region = a >> 24;
     if (region < 5 || region > 7) return 0;
+    if (write && GBA_RARE(gba_video_log != NULL)) gba_video_log(a, size, *value);
     g->sequential = 0;
     unsigned offset = region == 6 ? vram_offset(a) : a & 1023;
     uint8_t *base = region == 5 ? g->palette : region == 6 ? g->vram : g->oam;

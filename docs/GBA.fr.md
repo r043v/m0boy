@@ -156,6 +156,10 @@ trame, il se décale au premier chargement. Il se rejoue avec le relevé des lec
 sans modifier le film : `--polls-out F` en fidèle (un octet par trame), puis `--polls F` en portage, qui ne passe à
 l'entrée suivante qu'après une lecture de KEYINPUT. Seulement sans fenêtre pour l'instant, et pour la GBA seule.
 
+`--evlog F` (`--evlog-polls A:B` pour une fenêtre) écrit chaque écriture en palette, VRAM et OAM, datée par le nombre
+de lectures de touches : `deepeel desync evdiff fidele.ev port.ev --counts --persist 8` donne la première écriture qui
+manque durablement.
+
 Ces règles ont été mesurées par un programme de test chronométrant les mêmes
 instructions sur les deux émulateurs. Deux écarts restent : `swp`, et un `ldm` lu
 dans la cartouche avec huit cycles d'attente.

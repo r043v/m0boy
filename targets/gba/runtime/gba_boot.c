@@ -48,6 +48,18 @@ static uint64_t hash(uint64_t h, const void *data, size_t size)
     return h;
 }
 
+/* --evlog: video writes in the format of `deepeel desync evdiff`. Their clock is
+   the number of frames that read the keys, the same with and without lag. */
+static FILE *evlog;
+static size_t evlog_poll, evlog_from, evlog_to = SIZE_MAX;
+
+static void log_video(uint32_t address, unsigned size, uint32_t value)
+{
+    if (evlog_poll >= evlog_from && evlog_poll <= evlog_to)
+        fprintf(evlog, "ev f=%zu t=0 x=0 k=memw pc=00000000 a=%08" PRIx32 " b=%08x v=%08" PRIx32 "\n",
+                evlog_poll, address, size, size == 4 ? value : value & ((1u << 8 * size) - 1));
+}
+
 static int write_picture(const GbaBus *g, const char *path)
 {
     FILE *f = fopen(path, "wb");
@@ -108,7 +120,7 @@ int main(int argc, char **argv)
     const char *trace_path = NULL, *code_path = NULL, *sound_path = NULL, *dump_path = NULL;
     const char *mgba_prefetch = NULL;
     const char *no_pixels = NULL;
-    const char *polls_out = NULL, *polls_path = NULL;
+    const char *polls_out = NULL, *polls_path = NULL, *evlog_path = NULL;
     const char *eeprom_cycles = NULL; /* old emulators stored at once: 0 replays their movies */
     const char *rom_path = NULL, *video_arg = NULL, *ppm_path = NULL;
     unsigned long frames = 600, every = 0;
@@ -136,6 +148,12 @@ int main(int argc, char **argv)
         else if (!strcmp(opt, "--input")) input_path = v;
         else if (!strcmp(opt, "--polls-out")) polls_out = v;
         else if (!strcmp(opt, "--polls")) polls_path = v;
+        else if (!strcmp(opt, "--evlog")) evlog_path = v;
+        else if (!strcmp(opt, "--evlog-polls")) {
+            char *end;
+            evlog_from = strtoull(v, &end, 10);
+            evlog_to = *end == ':' ? strtoull(end + 1, NULL, 10) : evlog_from;
+        }
         else if (!strcmp(opt, "--save")) save_path = v;
         else if (!strcmp(opt, "--picture")) picture = v;
         else if (!strcmp(opt, "--every")) every = strtoul(v, NULL, 10);
@@ -171,6 +189,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Usage: %s [ROM] [--play] [--interp] [--frames N] [--input MASKS] [--save FILE] [--bios FILE]\n"
                 "  [--picture PREFIX [--every N]] [--trace FILE] [--sound FILE] [--dump FILE]\n"
                 "  [--polls-out FILE] [--polls FILE]\n"
+                "  [--evlog FILE] [--evlog-polls FIRST:LAST]\n"
                 "  [--eeprom-cycles N] [--mgba-prefetch 1] [--no-pixels 1] [--video sdl|vulkan] [--ppm FILE]"
 #ifdef M0_GBA_AOT
                 " [--coverage MISSES]\n", argv[0]);
@@ -246,12 +265,22 @@ int main(int argc, char **argv)
         input_size = 2 * kept;
         free(record);
     }
+    if (evlog_path) {
+        evlog = fopen(evlog_path, "w");
+        if (!evlog) {
+            fprintf(stderr, "%s: not written\n", evlog_path);
+            return 1;
+        }
+        fputs("#evlog v1 platform=gba\n#kind memw a=addr b=width v=value class=mem level=info\n", evlog);
+        gba_video_log = log_video;
+    }
     size_t entry = 0;
     clock_t begin = clock();
     for (unsigned long frame = 0; frame < frames; ++frame) {
         const size_t at = polls_path ? entry : frame;
         gba_keys(g, 2 * at + 1 < input_size ? number(input + 2 * at) & 1023 : 0);
         gba_keys_read = 0;
+        evlog_poll = entry;
 #ifndef M0_GBA_AOT
         while (code && !(g->attention & GBA_VBLANK)) {
             gba_code_add(code, g);
@@ -280,6 +309,10 @@ int main(int argc, char **argv)
         played = 0;
     }
     if (polls) fclose(polls);
+    if (evlog) {
+        gba_video_log = NULL;
+        fclose(evlog);
+    }
     double seconds = (double)(clock() - begin) / CLOCKS_PER_SEC;
     const uint32_t scalars[] = {g->now, g->cpu.cpsr, g->ie, g->pending, g->ime, g->vcount,
                                 g->dispcnt, g->dispstat, g->waitcnt};
