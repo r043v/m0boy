@@ -1,4 +1,5 @@
 #include "m0boy/system.h"
+#include "../../../../targets/pce/runtime/huc6280.h"
 #include <cstring>
 #include <fstream>
 #include <vector>
@@ -33,7 +34,7 @@ std::optional<CartridgeInfo> inspect(const std::filesystem::path& path, std::str
     file.seekg(0);
     file.read(reinterpret_cast<char*>(raw.data()), std::streamsize(file_bytes));
     const bool cd = size_t(file.gcount()) == file_bytes && is_cd_image(raw.data(), raw.size());
-    const size_t header = !cd && file_bytes % 0x20000 == 128 ? 128 : 0;
+    const size_t header = cd ? 0 : pce_header_bytes(file_bytes);
     const size_t rom_bytes = file_bytes - header;
     if (rom_bytes < 0x2000) {
         error = "PC Engine image too small: " + path.string();

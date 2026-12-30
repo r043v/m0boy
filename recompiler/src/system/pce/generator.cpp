@@ -8,6 +8,7 @@
 #include "m0boy/pce_emitter.h"
 #include "m0boy/console_project.h"
 #include "m0boy/rom_external.h"
+#include "../../../../targets/pce/runtime/huc6280.h"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -123,12 +124,13 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         if (size_t(file.gcount()) != file_bytes)
             throw std::runtime_error("Truncated image: " + cartridge.string());
         const bool cd = is_cd_image(raw.data(), raw.size());
-        const size_t header = !cd && file_bytes % 0x20000 == 128 ? 128 : 0;
+        const size_t header = cd ? 0 : pce_header_bytes(file_bytes);
         const size_t image_bytes = file_bytes - header;
         if (image_bytes < 0x2000) throw std::runtime_error("PC Engine image too small: " + cartridge.string());
         const size_t rom_bytes = cd ? image_bytes : (image_bytes + 0x1FFFu) & ~size_t(0x1FFFu);
         std::vector<uint8_t> rom(rom_bytes, 0xFF);
         std::copy(raw.begin() + std::streamoff(header), raw.end(), rom.begin());
+        if (!cd) pce_unscramble(rom.data(), uint32_t(rom.size()));
         std::vector<int32_t> cd_source;
         bool cd_boot_ok = false;
         if (cd) {

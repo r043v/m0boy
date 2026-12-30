@@ -216,7 +216,7 @@ def main():
     run("cmake", "--build", seed_build, "-j1")
     cov = root / "audio.cov"
     run(seed_build / "seed_host", "--frames", "30", "--no-render", "--interp", "--coverage", cov)
-    for mode, extra in (("precise", ["--meta-precise"]), ("fast", [])):
+    for mode, extra in (("precise", ["--meta-precise"])):
         proj = root / mode
         run(m0recomp, "--system", "snes", rom, "--target", "desktop",
             "--output-prefix", mode, "-o", proj, "--coverage", cov, *extra)

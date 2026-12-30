@@ -1579,7 +1579,9 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.meta_templates = resolve_meta_dir(argv[0], meta_dir);
         options.compiler = meta_compiler;
         options.coverage = coverage_paths;
-        options.precise = meta_precise;
+        /* Checking after every instruction is both exact and faster on real games: with checks at region heads
+         * only, the end of every window between two events fell back to the interpreter. */
+        options.precise = !snes_port;
         options.interpret = nes_interp;
         options.port = snes_port;
         options.code_budget_bytes = g_meta_code_budget;
@@ -1595,7 +1597,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         else
             std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played"
                       << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
-                      << (meta_precise ? "  mode:               precise (budget checked after every instruction)\n" : "")
+                      << (options.precise ? "  mode:               precise (budget checked after every instruction)\n" : "")
                       << (options.port ? "  mode:               true port (direct calls, constant registers, waits to events)\n"
                                          "  waits skipped:      " + std::to_string(stats.waits) + "\n" : "");
         return 0;

@@ -16,6 +16,27 @@ extern "C" {
 
 #include <stdint.h>
 
+/* bytes to skip before a HuCard image: the 512-byte copier header, or the 128-byte one some collections carry */
+static inline uint32_t pce_header_bytes(uint64_t file_bytes) {
+    return file_bytes % 0x2000 == 512 ? 512u : file_bytes % 0x20000 == 128 ? 128u : 0u;
+}
+
+/* TurboGrafx-16 HuCards wire their data lines in reverse order, and dumps keep
+ * them that way. Such an image shows a reset vector outside the boot bank
+ * ($E000-$FFFF) that lands inside it once the bits are reversed. */
+static inline void pce_unscramble(uint8_t *rom, uint32_t bytes) {
+    if (bytes < 0x2000 || rom[0x1FFF] >= 0xE0) return;
+    /* the high byte of the reset vector, reversed: bits 0-2 must all be set */
+    if ((rom[0x1FFF] & 0x07) != 0x07) return;
+    for (uint32_t i = 0; i < bytes; i++) {
+        uint8_t v = rom[i];
+        v = (uint8_t)((v & 0xF0) >> 4 | (v & 0x0F) << 4);
+        v = (uint8_t)((v & 0xCC) >> 2 | (v & 0x33) << 2);
+        v = (uint8_t)((v & 0xAA) >> 1 | (v & 0x55) << 1);
+        rom[i] = v;
+    }
+}
+
 #define PCE_P_C 0x01
 #define PCE_P_Z 0x02
 #define PCE_P_I 0x04

@@ -261,14 +261,16 @@ int main(int argc, char **argv) {
         if (!file) { fprintf(stderr, "cannot read %s\n", rom_path); return 2; }
         fseek(file, 0, SEEK_END);
         const long size = ftell(file);
-        fseek(file, size % 131072 == 128 ? 128 : 0, SEEK_SET); /* a 128-byte header, some collections carry one */
-        rom_bytes = (uint32_t)((size - (size % 131072 == 128 ? 128 : 0) + 0x1FFFu) & ~0x1FFFu);
+        const long header = (long)pce_header_bytes((uint64_t)size);
+        fseek(file, header, SEEK_SET);
+        rom_bytes = (uint32_t)((size - header + 0x1FFFu) & ~0x1FFFu);
         uint8_t *bytes = calloc(1, rom_bytes);
-        if (fread(bytes, 1, (size_t)(size - (size % 131072 == 128 ? 128 : 0)), file) == 0) {
+        if (fread(bytes, 1, (size_t)(size - header), file) == 0) {
             fprintf(stderr, "truncated image: %s\n", rom_path);
             return 2;
         }
         fclose(file);
+        pce_unscramble(bytes, rom_bytes);
         rom = bytes;
     }
 
