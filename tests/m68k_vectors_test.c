@@ -8,7 +8,7 @@
  *   regs, sr, pc, memory, time   the state after the instruction;
  *   order                        same final state and time, writes on the bus in another order or size.
  * The compiled code is held to the interpreter by m68k_forms_test.c and saturn_sound_test.c.
- * Address errors are counted separately. Instruction fetch and unary or ALU faults must match, including write order.
+ * Address errors are counted separately. All faults must match, including write order.
  * A write order mismatch fails even when the final state and time agree.
  * Exit status: 0 no wrong vector, 1 wrong vectors, 77 no vectors. */
 #include "../targets/m68k/runtime/m68k_cpu.h"
@@ -228,7 +228,7 @@ static unsigned order_pattern(const Vector *v) {
     return LOW_FIRST;
 }
 static unsigned patterns[PATTERNS];
-static unsigned show = 3, checked_fault_errors;
+static unsigned show = 3;
 
 static int run_file(const char *path) {
     FILE *in = fopen(path, "rb");
@@ -265,17 +265,6 @@ static int run_file(const char *path) {
             ++c.faulted;
             ++c.access[v.address_error];
             c.faulted_equal += !kinds;
-            const unsigned op = v.before.prefetch[0];
-            const unsigned unary = op & 0xffc0u;
-            const unsigned top = op >> 12;
-            const int alu = (op & 0x38u) >= 0x10u &&
-                            (top == 0u || top == 5u || top == 8u || top == 9u || top == 11u ||
-                             top == 12u || top == 13u || top == 14u);
-            if (kinds && (v.address_error == FETCH || alu || unary == 0x4a40u || unary == 0x4a80u ||
-                          unary == 0x4640u || unary == 0x4680u ||
-                          unary == 0x4440u || unary == 0x4480u ||
-                          unary == 0x4040u || unary == 0x4080u ||
-                          unary == 0x4240u || unary == 0x4280u)) ++checked_fault_errors;
             continue;
         }
         if (!kinds) { ++c.equal; continue; }
@@ -334,6 +323,5 @@ int main(int argc, char **argv) {
            all.total, all.equal, all.order, all.wrong, all.faulted_equal, all.faulted);
     if (all.faulted) { printf("address errors"); print_access(&all); putchar('\n'); }
     if (all.order) printf("order: low-first %u, frame %u, other %u\n", patterns[LOW_FIRST], patterns[FRAME], patterns[OTHER]);
-    if (checked_fault_errors) printf("Fetch or unary or ALU fault mismatches: %u\n", checked_fault_errors);
-    return all.wrong || all.order || checked_fault_errors ? 1 : 0;
+    return all.wrong || all.order || all.faulted != all.faulted_equal ? 1 : 0;
 }

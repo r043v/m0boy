@@ -140,10 +140,16 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
     switch (top) {
     case 1: case 2: case 3: {
         size = top == 1u ? 1u : top == 2u ? 4u : 2u;
-        const uint32_t v = m68k_operand_read(m, m68k_operand(m, bits, size), size);
+        const M68kEa src = m68k_operand(m, bits, size);
+        if (m68k_read_fault(m, op, start, src, size)) return;
+        const uint32_t v = m68k_operand_read(m, src, size);
         const unsigned dmode = (op >> 6) & 7u;
         if (dmode == 1u) { m->a[reg] = m68k_sext(v, size); return; }
         const M68kEa dst = m68k_operand(m, dmode << 3 | reg, size);
+        if (size != 1 && (dst.addr & 1u)) {
+            m68k_transfer_error(m, op, start, dst.addr, size, m->pc - start, v);
+            return;
+        }
         if (size == 4u && dmode == 4u) m68k_wr32_low_first(m, dst.addr, v);
         else m68k_operand_write(m, dst, v, size);
         m68k_logic(m, v, size);
@@ -302,7 +308,12 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
             m->a[7] += (uint32_t)(int32_t)disp;
             return;
         }
-        if ((op & 0xfff8u) == 0x4e58u) { m->a[7] = m->a[op & 7u]; m->a[op & 7u] = m68k_pop32(m); return; }
+        if ((op & 0xfff8u) == 0x4e58u) {
+            const uint32_t frame = m->a[op & 7u];
+            if (frame & 1u) m68k_transfer_error(m, op, start, frame, 4, 0, 0);
+            else { m->a[7] = frame; m->a[op & 7u] = m68k_pop32(m); }
+            return;
+        }
         if ((op & 0xfff0u) == 0x4e60u) {
             if (op & 8u) m->a[op & 7u] = m->usp; else m->usp = m->a[op & 7u];
             return;
@@ -321,7 +332,9 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         }
         if ((op & 0xf1c0u) == 0x41c0u) { m->a[reg] = m68k_operand_address(m, bits); return; }
         if ((op & 0xf1c0u) == 0x4180u) {                     /* CHK.W */
-            const int16_t bound = (int16_t)m68k_operand_read(m, m68k_operand(m, bits, 2), 2), v = (int16_t)m->d[reg];
+            const M68kEa src = m68k_operand(m, bits, 2);
+            if (m68k_read_fault(m, op, start, src, 2)) return;
+            const int16_t bound = (int16_t)m68k_operand_read(m, src, 2), v = (int16_t)m->d[reg];
             const unsigned trap = m68k_chk(&m->sr, v, bound);
             if (trap) {
                 m68k_spend(m, trap);
@@ -346,11 +359,15 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
             size = (op & 0x0040u) ? 4u : 2u;
             const uint16_t list = m68k_fetch16(m);
             const unsigned ar = op & 7u;
+            uint32_t addr = mode == 3u || mode == 4u ? m->a[ar] : m68k_operand_address(m, bits);
+            if ((list || (op & 0x400u)) && (addr & 1u)) {
+                m68k_transfer_error(m, op, start, addr, size, m->pc - start, 0);
+                return;
+            }
             unsigned count = 0;
             for (uint16_t l = list; l; l &= (uint16_t)(l - 1u)) ++count;
             m68k_spend(m, count * (size == 4u ? 8u : 4u));
             if (mode == 4u) {                                /* registers to -(An), A7 first */
-                uint32_t addr = m->a[ar];
                 for (unsigned r = 0; r < 16u; ++r) if (list & (1u << r)) {
                     addr -= size;
                     const uint32_t v = r < 8u ? m->a[7u - r] : m->d[15u - r];
@@ -361,7 +378,6 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
                 m->a[ar] = addr;
                 return;
             }
-            uint32_t addr = mode == 3u ? m->a[ar] : m68k_operand_address(m, bits);
             if (op & 0x0400u) {
                 for (unsigned r = 0; r < 16u; ++r) if (list & (1u << r)) {
                     const uint32_t v = m68k_sext(m68k_rd(m, addr, size), size);
@@ -376,13 +392,17 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
                 }
             return;
         }
-        if ((op & 0xffc0u) == 0x40c0u) { m68k_operand_write(m, m68k_operand(m, bits, 2), m->sr, 2); return; }
-        if ((op & 0xffc0u) == 0x44c0u) {
-            const uint32_t v = m68k_operand_read(m, m68k_operand(m, bits, 2), 2);
-            m->sr = (uint16_t)((m->sr & 0xff00u) | (v & 0x1fu));
+        if ((op & 0xffc0u) == 0x40c0u || (op & 0xffc0u) == 0x44c0u || (op & 0xffc0u) == 0x46c0u) {
+            const M68kEa ea = m68k_operand(m, bits, 2);
+            if (m68k_read_fault(m, op, start, ea, 2)) return;
+            if (!(op & 0x0400u)) m68k_operand_write(m, ea, m->sr, 2);
+            else {
+                const uint16_t v = (uint16_t)m68k_operand_read(m, ea, 2);
+                if (op & 0x0200u) m68k_set_sr(m, v);
+                else m->sr = (uint16_t)((m->sr & 0xff00u) | (v & 0x1fu));
+            }
             return;
         }
-        if ((op & 0xffc0u) == 0x46c0u) { m68k_set_sr(m, (uint16_t)m68k_operand_read(m, m68k_operand(m, bits, 2), 2)); return; }
         if ((op & 0xffc0u) == 0x4800u) {                     /* NBCD */
             const M68kEa dst = m68k_operand(m, bits, 1);
             m68k_operand_write(m, dst, m68k_sbcd(m, 0, (uint8_t)m68k_operand_read(m, dst, 1)), 1);
@@ -464,8 +484,16 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
                 m68k_setd(m, reg, r, size);
             } else {
                 m->a[ry] -= size == 1u && ry == 7u ? 2u : size;
+                if (size != 1 && (m->a[ry] & 1u)) {
+                    m68k_transfer_error(m, op, start, m->a[ry], size, 0, 0);
+                    return;
+                }
                 const uint32_t src = m68k_rd(m, m->a[ry], size);
                 m->a[reg] -= size == 1u && reg == 7u ? 2u : size;
+                if (size != 1 && (m->a[reg] & 1u)) {
+                    m68k_transfer_error(m, op, start, m->a[reg], size, 1, 0);
+                    return;
+                }
                 const uint32_t dst = m68k_rd(m, m->a[reg], size);
                 const uint32_t result = top == 9u ? m68k_subx(m, dst, src, size) : m68k_addx(m, dst, src, size);
                 if (size == 4u) m68k_wr32_low_first(m, m->a[reg], result);
@@ -476,8 +504,16 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         if (top == 11u && opmode >= 4u && mode == 1u) {    /* CMPM */
             size = 1u << (opmode - 4u);
             const unsigned ry = op & 7u;
+            if (size != 1 && (m->a[ry] & 1u)) {
+                m68k_transfer_error(m, op, start, m->a[ry], size, 0, 0);
+                return;
+            }
             const uint32_t src = m68k_rd(m, m->a[ry], size);
             m->a[ry] += size == 1u && ry == 7u ? 2u : size;
+            if (size != 1 && (m->a[reg] & 1u)) {
+                m68k_transfer_error(m, op, start, m->a[reg], size, 1, 0);
+                return;
+            }
             const uint32_t dst = m68k_rd(m, m->a[reg], size);
             m->a[reg] += size == 1u && reg == 7u ? 2u : size;
             m68k_cmp(m, dst, src, size);

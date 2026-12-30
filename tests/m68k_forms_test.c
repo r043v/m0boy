@@ -126,13 +126,16 @@ int main(int argc, char **argv) {
 #endif
     for (unsigned i = 0; i < RAM; i++) start[i] = (uint8_t)rnd();
     for (unsigned r = 0; r < rows; r++)
-        for (unsigned round = 0; round < 12; round++) {
+        for (unsigned round = 0; round < 14; round++) {
             static const uint32_t limits[] = {1, 1, 1, 40, 200, 1000};
             uint32_t regs[16];
             for (unsigned i = 0; i < 8; i++) {
                 regs[i] = round == 0 ? i : round % 3 == 1 ? rnd() & 0xff : rnd();
                 regs[8 + i] = RAM_AT + 0x1000u * (i + 2u) + (rnd() & 0xffeu);
             }
+            /* Alternate odd operands without making the exception stack odd. */
+            if (round >= 12)
+                for (unsigned i = round & 1u; i < 7; i += 2) regs[8 + i] |= 1u;
             const uint16_t sr = (uint16_t)((round & 2u ? 0x0700u : 0x2700u) | (rnd() & 31u));
             for (unsigned k = 0; k < 2; k++) set(k, at[r], limits[round % 6], regs, sr);
             const uint64_t seen[2] = {run(0, 0), run(1, 1)};

@@ -288,6 +288,54 @@ static __attribute__((noinline, cold, unused)) void m68k_operand_error(
     m68k_address_error(m, op, start + offset, addr, relative ? 0x12u : 0x11u);
 }
 
+/* Faults with more than one bus phase. The regular instruction cost has
+ * already been charged, but MOVEM has not charged any list entries yet.
+ * For MOVE/MOVEM phase is the decoded length in bytes. For paired
+ * operands it is the read index (0 for source, 1 for destination). */
+static __attribute__((noinline, cold, unused)) void m68k_transfer_error(
+        M68kMachine *m, uint16_t op, uint32_t start, uint32_t addr, unsigned size, unsigned phase, uint32_t value) {
+    const unsigned top = op >> 12, mode = (op >> 3) & 7u, reg = op & 7u;
+    const unsigned base = m68k_cycles(op);
+    unsigned clocks, offset = 4, access = 0x11;
+    if (top == 2 || top == 3) { /* MOVE destination */
+        const unsigned dst = (op >> 6) & 7u, dr = (op >> 9) & 7u;
+        if (dst == 3) m->a[dr] = addr;
+        const int memory = mode >= 2 && !m68k_is_imm(mode, reg);
+        const int absolute_long = memory && dst == 7 && dr == 1;
+        /* A long store can fault before all flags have been updated.
+         * A memory source may have set NZ from just the low word. */
+        if (size == 2 || dst == 4 || (!absolute_long && (dst == 7 || (memory && dst >= 5)))) m68k_logic(m, value, size);
+        else if (memory) m68k_logic(m, value, 2);
+        else if (dst >= 5) m->sr = (uint16_t)((m->sr & ~12u) | (value >> 28 & 8u) | (!value ? 4u : 0u));
+        clocks = base + (size == 4 ? 46 : 50) + (dst == 4 ? 4 : 0);
+        offset = phase + (dst <= 4 ? 2 : 0);
+        if (absolute_long) { offset -= 2; clocks -= 4; }
+        if (dst == 4) {
+            if (size == 4) { m->a[dr] += 4; addr += 2; }
+            /* MOVE.W prefetches the next opcode before the store. */
+            else op = m68k_rd16(m, start + phase);
+        }
+        access = 1;
+    } else if ((op & 0xfff8u) == 0x4e58u) { /* UNLK */
+        clocks = 58;
+    } else if (top == 4) { /* MOVEM */
+        const unsigned read = !!(op & 0x400u);
+        clocks = base + (read ? 50 : 54);
+        offset = phase + 2;
+        if (mode == 4) addr -= 2;
+        access = !read ? 1 : mode == 7 && reg >= 2 ? 0x12 : 0x11;
+    } else { /* CMPM, ADDX and SUBX */
+        clocks = (top == 11 ? 58 : 60) + (phase ? size * 2 : 0);
+        if (top == 11 && !phase) m->a[reg] += 2;
+        if (top != 11 && size == 4) {
+            m->a[phase ? (op >> 9) & 7u : reg] += 4;
+            addr += 2;
+        }
+    }
+    m68k_spend(m, clocks - base);
+    m68k_address_error(m, op, start + offset, addr, access);
+}
+
 /* Out of line, so that the path does not weigh on the compiled region around it. */
 static __attribute__((noinline, cold, unused)) void m68k_privilege(M68kMachine *m, uint32_t pc) { m68k_exception(m, 8u, pc); }
 

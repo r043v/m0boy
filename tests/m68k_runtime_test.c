@@ -290,6 +290,35 @@ int main(void) {
         CHECK("SUBI time", cpu.cycles, 66);
         if (failures) break;
     }
+    {
+        const uint16_t code[] = {0x3100, 0x4e71}; /* MOVE.W D0,-(A0) */
+        boot(code, 2);
+        cpu.a[0] = 0x4003;
+        cpu.d[0] = 0x8000;
+        m68k_wr32(&cpu, 12, 0x2222);
+        write_count = 0;
+        m68k_step_interp(&cpu);
+        CHECK("MOVE fault frame only", write_count, 7);
+        CHECK("MOVE predecrement", cpu.a[0], 0x4001);
+        CHECK("MOVE write status", m68k_rd16(&cpu, 0x7ff2), 0x4e65);
+        CHECK("MOVE prefetched IR", m68k_rd16(&cpu, 0x7ff8), 0x4e71);
+        CHECK("MOVE flags", m68k_rd16(&cpu, 0x7ffa), 0x2008);
+        CHECK("MOVE time", cpu.cycles, 62);
+    }
+    {
+        const uint16_t code[] = {0xd388}; /* ADDX.L -(A0),-(A1) */
+        boot(code, 1);
+        cpu.a[0] = 0x4004;
+        cpu.a[1] = 0x5005;
+        m68k_wr32(&cpu, 12, 0x2222);
+        odd_word_reads = 0;
+        m68k_step_interp(&cpu);
+        CHECK("ADDX no odd read", odd_word_reads, 0);
+        CHECK("ADDX source completed", cpu.a[0], 0x4000);
+        CHECK("ADDX destination pending", cpu.a[1], 0x5005);
+        CHECK("ADDX first failed word", m68k_rd32(&cpu, 0x7ff4), 0x5003);
+        CHECK("ADDX time", cpu.cycles, 68);
+    }
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */
         0x7200,                 /* moveq #0,d1       4 */
