@@ -109,6 +109,11 @@ static unsigned vdp_line(const MdFull *m) {
 
 static void fifo_update(MdFull *m, int write);
 
+/* Optional host override for the value seen on the bus only. */
+#ifdef MD_VDP_STATUS_FILTER
+extern uint16_t MD_VDP_STATUS_FILTER(const MdFull *m, uint16_t status);
+#endif
+
 static uint16_t vdp_status(MdFull *m) {
     const unsigned line = vdp_line(m), active = md_active_lines(m);
     const unsigned odd = (m->vdp_reg[12] & 2u) && (m->frames & 1u); /* interlaced: the odd field */
@@ -117,8 +122,12 @@ static uint16_t vdp_status(MdFull *m) {
         fifo_update(m, 0);
         fifo = !m->fifo_count ? 0x0200u : m->fifo_count == 4 ? 0x0100u : 0;
     }
-    return (uint16_t)(0x3400u | fifo | (m->gens_dma && m->gdma_rem ? 0x0002u : 0u) | (line >= active ? 0x0008u : 0u) |
+    uint16_t status = (uint16_t)(0x3400u | fifo | (m->gens_dma && m->gdma_rem ? 0x0002u : 0u) | (line >= active ? 0x0008u : 0u) |
                       (line >= active && m->irq_pending ? 0x0080u : 0u) | (odd ? 0x0010u : 0u) | (m->mul_fixed & MD_PAL));
+#ifdef MD_VDP_STATUS_FILTER
+    status = MD_VDP_STATUS_FILTER(m, status);
+#endif
+    return status;
 }
 
 /* The HV counter (genvdp 5, Genesis Technical Overview "HV counter").  V: the line, jumping back so that 262 (313)
