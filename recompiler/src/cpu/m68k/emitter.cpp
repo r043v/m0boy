@@ -389,7 +389,9 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             c = "m68k_set_sr(m, " + hx(w16(at)) + "); m->stopped = 1;"; at += 2;
             return finish();
         case 0x4e73:
-            c = "{ const uint16_t s_ = m68k_pop16(m); m->pc = m68k_pop32(m); m68k_set_sr(m, s_); } goto dyn;";
+            c = "{ const uint16_t s_ = m68k_pop16(m); m->pc = m68k_pop32(m); m68k_set_sr(m, s_); "
+                "if (m->pc & 1u) { fc_ += 50u; M68K_FLUSH(); "
+                "m68k_branch_error(m, " + hx(op) + ", " + hx(pc + 2u) + ", m->pc); } } goto dyn;";
             in.falls = false; return finish();
         case 0x4e75:
             c = "m->pc = m68k_pop32(m); if (m->pc & 1u) { fc_ += 50u; M68K_FLUSH(); "

@@ -257,6 +257,10 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
             m->pc = m68k_pop32(m);
             m68k_spend(m, M68K_READ_WAIT(m));
             m68k_set_sr(m, sr);
+            if (m->pc & 1u) {
+                m68k_spend(m, 50);
+                m68k_branch_error(m, op, start + 2u, m->pc);
+            }
             return;
         }
         case 0x4e75: {

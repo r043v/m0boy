@@ -215,6 +215,24 @@ int main(void) {
         CHECK("RTR stacked restored CCR", m68k_rd16(&cpu, 0x5ffa), 0x0305);
         CHECK("RTR stacked PC", m68k_rd32(&cpu, 0x5ffc), 0x1002);
     }
+    for (unsigned supervisor = 0; supervisor < 2; ++supervisor) {
+        const uint16_t code[] = {0x4e73};
+        const uint16_t restored = (uint16_t)(0x8315 | (supervisor ? M68K_S : 0));
+        boot(code, 1);
+        cpu.usp = 0x6000;
+        m68k_wr32(&cpu, 12, 0x2222);
+        m68k_wr16(&cpu, 0x8000, restored);
+        m68k_wr32(&cpu, 0x8002, 0x12345679);
+        m68k_step_interp(&cpu);
+        CHECK("RTE vector", cpu.pc, 0x2222);
+        CHECK("RTE time", cpu.cycles, 70);
+        CHECK("RTE user stack", cpu.usp, 0x6000);
+        CHECK("RTE supervisor stack", cpu.a[7], 0x7ff8);
+        CHECK("RTE fetch status", m68k_rd16(&cpu, 0x7ff8), supervisor ? 0x4e76 : 0x4e72);
+        CHECK("RTE target", m68k_rd32(&cpu, 0x7ffa), 0x12345679);
+        CHECK("RTE stacked SR", m68k_rd16(&cpu, 0x8000), restored);
+        CHECK("RTE stacked PC", m68k_rd32(&cpu, 0x8002), 0x1002);
+    }
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */
         0x7200,                 /* moveq #0,d1       4 */
