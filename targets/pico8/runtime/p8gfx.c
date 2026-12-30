@@ -294,14 +294,18 @@ void p8_gfx_sprite(int n, int left, int top, int flip_x, int flip_y) {
     if (dx + 8 > p8g.clip_x1) columns &= 0xffffffffu >> 4 * (dx + 8 - p8g.clip_x1);
     const unsigned shift = (unsigned)(dx & 7) * 4;
     const int word = dx >> 3; /* -1 or 16 only where the mask is empty */
-    for (int y = 0; y < 8; y++) {
-        const int py = dy + y;
-        if (py < p8g.clip_y0 || py >= p8g.clip_y1) continue;
-        uint32_t w = p8_rom_u32(sheet + (flip_y ? 7 - y : y) * 64);
+    /* the rows inside the clip, once; then one pointer on each side */
+    const int from = p8g.clip_y0 > dy ? p8g.clip_y0 - dy : 0, to = p8g.clip_y1 - dy < 8 ? p8g.clip_y1 - dy : 8;
+    const uint8_t *source = sheet + (flip_y ? 7 - from : from) * 64;
+    const int step = flip_y ? -64 : 64;
+    uint32_t *row = (uint32_t *)(void *)&p8_screen[(dy + from) * 64];
+    const int simple = p8g.pal_simple;
+    for (int y = from; y < to; y++, source += step, row += 16) {
+        uint32_t w = p8_rom_u32(source);
         /* flip_x reverses the four bytes and swaps the two pixels in each */
         if (flip_x) w = __builtin_bswap32(((w & 0x0f0f0f0fu) << 4) | ((w >> 4) & 0x0f0f0f0fu));
         uint32_t mask;
-        if (p8g.pal_simple) { /* colour 0 alone is transparent: no table */
+        if (simple) { /* colour 0 alone is transparent: no table */
             mask = w | (w >> 1);
             mask |= mask >> 2;
             mask = (mask & 0x11111111u) * 15u;
@@ -319,7 +323,6 @@ void p8_gfx_sprite(int n, int left, int top, int flip_x, int flip_y) {
         mask &= columns;
         if (!mask) continue;
         w &= mask;
-        uint32_t *row = (uint32_t *)(void *)&p8_screen[py * 64];
         const uint32_t low = mask << shift;
         if (low) row[word] = (row[word] & ~low) | (w << shift);
         if (shift) {
