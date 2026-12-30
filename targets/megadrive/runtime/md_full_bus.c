@@ -553,7 +553,21 @@ static void fifo_write(MdFull *m) {
     extern int MD_VDP_FIFO_BYPASS(const MdFull *m);
     if (MD_VDP_FIFO_BYPASS(m)) return;
 #endif
-    if (md_gpgx_clock(m)) { fifo_update(m, 1); return; }
+    if (md_gpgx_clock(m)) {
+#ifdef MD_VDP_FIFO_LEAD
+        /* A host can place a bus access before already charged CPU cycles.
+         * Only shift the sampling point. Keep any wait added by the FIFO. */
+        extern unsigned MD_VDP_FIFO_LEAD(const MdFull *m);
+        unsigned lead = MD_VDP_FIFO_LEAD(m);
+        if (lead > m->frame_cycles) lead = 0;
+        m->frame_cycles -= lead;
+#endif
+        fifo_update(m, 1);
+#ifdef MD_VDP_FIFO_LEAD
+        m->frame_cycles += lead;
+#endif
+        return;
+    }
     if (m->fifo_frame != m->frames || !(m->vdp_reg[1] & 0x40)) {
         memset(m->fifo_ready, 0, sizeof m->fifo_ready);
         m->fifo_frame = m->frames;
