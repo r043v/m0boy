@@ -99,6 +99,30 @@ static void copy_gp32_runtime(const fs::path& gp32, const fs::path& output) {
                   output / "common/platform/m0_font.h", overwrite);
 }
 
+/* The common Vulkan window for a GP32 player: the compositor draws the panel when
+ * the build finds the Vulkan headers and glslang, else the player stays in software. */
+static void append_gp32_vulkan(const fs::path& targets, const fs::path& output) {
+    const auto overwrite = fs::copy_options::overwrite_existing;
+    for (const char* dir : {"video", "gp32/video", "consoles/pc"}) fs::create_directories(output / dir);
+    fs::copy_file(targets / "consoles/pc/pc_vulkan.c", output / "consoles/pc/pc_vulkan.c", overwrite);
+    for (const char* name : {"m0_vk.c", "m0_vk.h", "m0_vk_swapchain.c", "m0_vk_swapchain.h", "m0_vcapture.c",
+                             "m0_vcapture.h", "shaders/m0_present.vert", "shaders/m0_present.frag"})
+        fs::copy_file(targets / "common/video" / name, output / "video" / fs::path(name).filename(), overwrite);
+    for (const char* name : {"gp32_capture.c", "gp32_capture.h", "gp32_lcd.comp"})
+        fs::copy_file(targets / "gp32/video" / name, output / "gp32/video" / name, overwrite);
+    std::ofstream manifest(output / "m0boy.build", std::ios::app);
+    manifest << "needs vulkan glslang\n";
+    for (const auto& [file, var] : {std::pair{"video/m0_present.vert", "m0_present_vert_spirv"},
+                                    std::pair{"video/m0_present.frag", "m0_present_frag_spirv"},
+                                    std::pair{"gp32/video/gp32_lcd.comp", "gp32_lcd_spirv"}})
+        manifest << "spirv " << file << " " << var << " " << var << ".h\n";
+    manifest << "inc video gp32/video\ndef M0BOY_PC_VULKAN=1\nlib vulkan\n"
+                "src consoles/pc/pc_vulkan.c video/m0_vk.c video/m0_vk_swapchain.c video/m0_vcapture.c "
+                "gp32/video/gp32_capture.c\nend\n";
+    if (!manifest) throw fs::filesystem_error("cannot write the manifest", output,
+                                              std::make_error_code(std::errc::io_error));
+}
+
 /* A GP32 project recompiling the code deepeel found (`--coverage app.code`,
  * with the image it wrote next to it). Self contained: it carries the runtime,
  * the application and the map. */
@@ -155,7 +179,8 @@ static bool write_gp32_native_project(const fs::path& gp32, const fs::path& appl
                   << aot.parts << " parts\n";
         const std::string rt = "gp32/runtime/";
         std::vector<m0boy::project::PcProgram> programs;
-        for (const char* name : {window ? "m0_gp32_sdl" : "m0_gp32_boot", "m0_gp32_bench"}) {
+        // the player last: the optional Vulkan block appended below belongs to the last program
+        for (const char* name : {"m0_gp32_bench", window ? "m0_gp32_sdl" : "m0_gp32_boot"}) {
             m0boy::project::PcProgram p;
             p.exe = name;
             p.cstd = "c11";
@@ -188,6 +213,7 @@ static bool write_gp32_native_project(const fs::path& gp32, const fs::path& appl
             programs.push_back(p);
         }
         m0boy::project::write_manifest(output, programs);
+        if (window) append_gp32_vulkan(gp32.parent_path(), output);
     } catch (const fs::filesystem_error& e) {
         error = e.what();
         return false;
