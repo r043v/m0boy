@@ -1414,7 +1414,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             auto ti = ins_.find(Key{in.target, in.ctx});
             auto bi = ins_.find(Key{in.next, in.ctx});
             if (ti != ins_.end() && ti->second.label && ti->second.region != in.region &&
-                region_margin_[ti->second.region] <= region_margin_[in.region]) {
+                (opt_.port || region_margin_[ti->second.region] <= region_margin_[in.region])) {
                 const bool local = bi != ins_.end() && bi->second.label && bi->second.region == in.region;
                 o << "\n    /* direct call to translated function */\n"
                   << "    if (snes_gen_depth < M0_CALL_DEPTH) { SNES_SAVE(); machine.cpu.pc = " << hex(in.target & 0xFFFF)
@@ -1442,7 +1442,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             auto ti = ins_.find(Key{in.target, tctx});
             auto bi = ins_.find(Key{in.next, in.ctx});
             if (ti != ins_.end() && ti->second.label && ti->second.region != in.region &&
-                region_margin_[ti->second.region] <= region_margin_[in.region]) {
+                (opt_.port || region_margin_[ti->second.region] <= region_margin_[in.region])) {
                 const bool local = bi != ins_.end() && bi->second.label && bi->second.region == in.region;
                 o << "\n    /* direct long call to translated function */\n"
                   << "    if (snes_gen_depth < M0_CALL_DEPTH) { SNES_SAVE(); machine.cpu.k = "
