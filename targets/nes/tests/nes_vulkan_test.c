@@ -50,6 +50,15 @@ static void frame(M0Vk *vk, unsigned n, int mid_frame)
     nes_ppu_t *ppu = &machine.ppu;
     for (unsigned y = 0; y < 240; y++) {
         if (mid_frame) {
+            if (!rnd(31)) { /* a mapper switching the pattern bank mid frame */
+                static uint8_t bank[8192];
+                static const uint8_t *first;
+                if (!first) {
+                    first = ppu->chr;
+                    for (unsigned i = 0; i < sizeof bank; i++) bank[i] = (uint8_t)rnd(256);
+                }
+                nes_ppu_set_chr(ppu, ppu->chr == bank ? first : bank);
+            }
             if (!rnd(19)) {
                 nes_ppu_write(ppu, 0, (uint8_t)rnd(256));
                 nes_ppu_write(ppu, 1, (uint8_t)rnd(256));
