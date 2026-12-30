@@ -307,7 +307,8 @@ static void map_rom_bank(void) {
     bank = mbc.lo & 0x0F;
     if (bank == 0) bank = 1;
 #elif GBL_MBC == 3
-    bank = mbc.lo & 0x7F;
+    /* MBC30 (more than 2 MiB) takes all eight bits */
+    bank = mbc.lo & (ROM_BANKS > 128 ? 0xFF : 0x7F);
     if (bank == 0) bank = 1;
 #elif GBL_MBC == 5
     bank = (uint32_t)mbc.lo | ((uint32_t)(mbc.mode & 1) << 8); /* MBC5: mode holds bit 8 */
