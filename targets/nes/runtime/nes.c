@@ -50,7 +50,7 @@ uint8_t nes_bus_read(uint16_t at) {
         /* the cartridge's two windows: the bank at $8000-$BFFF, the fixed
          * one at $C000-$FFFF (NROM: the PRG fills $8000-$FFFF, a 16 KiB
          * one mirrors) */
-        return nes->prg[(at & 0x3FFF) + (at >= 0xC000 ? nes->cpu.fixed_base : nes->cpu.bank_base)];
+        return nes->prg[NES_PRG_AT(&nes->cpu, at)];
     }
     return 0; /* the APU's registers and the expander read open bus */
 }
@@ -127,6 +127,66 @@ void nes_mmc1_write(uint16_t at, uint8_t value) {
     mmc1_apply();
 }
 
+#if NES_MMC3_ABLE
+/* MMC3 (mapper 4): 8 KiB PRG windows, 2 KiB and 1 KiB CHR pages.  The PPU
+ * reads 8 contiguous KiB, so the pages are copied where they show. */
+static M0_TL uint8_t mmc3_chr[8192];
+static M0_TL uint32_t mmc3_chr_at[8]; /* the 1 KiB page each slot holds, +1 */
+
+static void mmc3_apply(void) {
+    nes_t *nes = &machine;
+    const unsigned banks = (unsigned)(nes->prg_size / 8192u);
+    const unsigned swapped = (nes->mmc3_select >> 6) & 1u;
+    const uint32_t r6 = (nes->mmc3_reg[6] & (banks - 1u)) * 8192u;
+    const uint32_t second_last = (banks - 2u) * 8192u;
+    nes->cpu.win[0] = swapped ? second_last : r6;
+    nes->cpu.win[1] = (nes->mmc3_reg[7] & (banks - 1u)) * 8192u;
+    nes->cpu.win[2] = swapped ? r6 : second_last;
+    nes->cpu.win[3] = (banks - 1u) * 8192u;
+    if (nes->ppu.chr_writable) return;
+    const unsigned mask = nes->chr_banks * 8u - 1u;
+    const unsigned flip = (nes->mmc3_select >> 5) & 4u;
+    int changed = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        const unsigned page = (i < 4 ? (nes->mmc3_reg[i >> 1] & 0xFEu) | (i & 1u)
+                                     : nes->mmc3_reg[i - 2u]) & mask;
+        const unsigned slot = i ^ flip;
+        if (mmc3_chr_at[slot] == page + 1u) continue;
+        mmc3_chr_at[slot] = page + 1u;
+        for (unsigned k = 0; k < 1024u; k++) mmc3_chr[slot * 1024u + k] = nes->chr_base[page * 1024u + k];
+        changed = 1;
+    }
+    nes->chr = mmc3_chr;
+    if (changed || nes->ppu.chr != mmc3_chr) {
+        nes_ppu_set_chr(&nes->ppu, 0); /* same pointer, new bytes */
+        nes_ppu_set_chr(&nes->ppu, mmc3_chr);
+    }
+}
+
+static void mmc3_write(uint16_t at, uint8_t value) {
+    nes_t *nes = &machine;
+    switch (at & 0xE001u) {
+    case 0x8000: nes->mmc3_select = value; mmc3_apply(); break;
+    case 0x8001: nes->mmc3_reg[nes->mmc3_select & 7u] = value; mmc3_apply(); break;
+    case 0xA000: nes_ppu_set_mirroring(&nes->ppu, value & 1u ? 0u : 1u); break;
+    case 0xC000: nes->mmc3_latch = value; break;
+    case 0xC001: nes->mmc3_count = 0; break;
+    case 0xE000: nes->mmc3_irq_on = 0; nes->cpu.irq_line = 0; break;
+    case 0xE001: nes->mmc3_irq_on = 1; break;
+    default: break; /* $A001, the PRG-RAM protect: left open */
+    }
+}
+
+/* the counter's clock: PPU A12 rises once a rendered line */
+static void mmc3_line(unsigned line) {
+    nes_t *nes = &machine;
+    if ((line >= 240u && line != 261u) || !(nes->ppu.mask & 0x18u)) return;
+    if (!nes->mmc3_count) nes->mmc3_count = nes->mmc3_latch;
+    else nes->mmc3_count--;
+    if (!nes->mmc3_count && nes->mmc3_irq_on) nes->cpu.irq_line = 1;
+}
+#endif
+
 void nes_bus_write(uint16_t at, uint8_t value) {
     nes_t *nes = &machine;
     if (at < 0x2000) { nes->ram[at & 0x7FF] = value; return; }
@@ -137,6 +197,11 @@ void nes_bus_write(uint16_t at, uint8_t value) {
         /* UxROM: the write's value is the bank the $8000 window maps (the
          * bus conflict is ignored: the games' write tables agree with the
          * ROM byte); NROM has no register */
+#if NES_MMC3_ABLE
+        if (nes->cpu.fine) {
+            mmc3_write(at, value);
+        } else
+#endif
         if (nes_mapper == 1) {
             nes_mmc1_write(at, value);
         } else if (nes->cpu.wide) {
@@ -237,6 +302,16 @@ void nes_init(const uint8_t *prg, uint32_t prg_bytes,
     nes->host = 0;
     nes->mmc_shift = nes->mmc_count = nes->mmc_chr0 = nes->mmc_chr1 = nes->mmc_prg = 0;
     nes->mmc_ctrl = 0x0C;
+#if NES_MMC3_ABLE
+    nes->cpu.fine = (uint8_t)(nes_mapper == 4);
+    if (nes->cpu.fine) {
+        static const uint8_t pages[8] = {0, 2, 4, 5, 6, 7, 0, 1};
+        for (unsigned i = 0; i < 8; i++) { nes->mmc3_reg[i] = pages[i]; mmc3_chr_at[i] = 0; }
+        nes->mmc3_select = nes->mmc3_latch = nes->mmc3_count = nes->mmc3_irq_on = 0;
+        nes->cpu.banked = 1;
+        mmc3_apply();
+    }
+#endif
     if (nes_mapper == 1) {
         nes->cpu.banked = 1;
         mmc1_apply();
@@ -298,6 +373,13 @@ void nes_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, 
         nes->row = row;
 #endif
         if (nes_mapper == 1) mmc1_apply();
+#if NES_MMC3_ABLE
+        if (nes->cpu.fine) {
+            for (unsigned i = 0; i < 8; i++) mmc3_chr_at[i] = 0;
+            nes->ppu.chr = 0;
+            mmc3_apply();
+        }
+#endif
         nes->host = host;
     }
     io(nametable, 2048u, ctx);
@@ -357,6 +439,9 @@ void nes_frame_rest(void) {
         nes->line_left = 0;
         const int vblank = nes_ppu_line(&nes->ppu, line);
         if (vblank) nes->cpu.nmi_edge = 1;
+#if NES_MMC3_ABLE
+        if (nes->cpu.fine) mmc3_line(line);
+#endif
         nes->line++;
 #ifdef NES_TRACE
         /* also hands back on a raised NMI, still pending: the next slice would

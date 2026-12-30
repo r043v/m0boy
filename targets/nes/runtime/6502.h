@@ -11,6 +11,22 @@ extern "C" {
 
 #include <stdint.h>
 
+/* a generated project for another mapper carries none of the MMC3's cost */
+#ifndef NES_MMC3_ABLE
+#if !defined(NES_MAPPER) || NES_MAPPER == 4
+#define NES_MMC3_ABLE 1
+#else
+#define NES_MMC3_ABLE 0
+#endif
+#endif
+/* the PRG offset behind a CPU address of $8000 and up */
+#define NES_PRG_2W(cpu, a) (((a) & 0x3FFFu) + ((a) >= 0xC000u ? (cpu)->fixed_base : (cpu)->bank_base))
+#if NES_MMC3_ABLE
+#define NES_PRG_AT(cpu, a) ((cpu)->fine ? (cpu)->win[((a) >> 13) & 3u] + ((a) & 0x1FFFu) : NES_PRG_2W(cpu, a))
+#else
+#define NES_PRG_AT(cpu, a) NES_PRG_2W(cpu, a)
+#endif
+
 typedef struct {
     uint8_t a, x, y, s, p;
     uint16_t pc;
@@ -34,6 +50,10 @@ typedef struct {
     uint8_t banked;
     uint8_t bank_count; /* the PRG's banks (1 when unbanked): 16 KiB, or 32 KiB when wide */
     uint8_t wide;       /* AxROM: the whole $8000-$FFFF window switches */
+#if NES_MMC3_ABLE
+    uint8_t fine;       /* MMC3: four 8 KiB windows, win[] */
+    uint32_t win[4];    /* their PRG offsets */
+#endif
 } nes6502_t;
 
 /* p: N V - B D I Z C */

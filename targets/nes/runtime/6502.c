@@ -24,7 +24,7 @@ M0_TL NesTrace nes_trace;
  * `d`: not reached by falling from the previous one, so it needs an entry */
 static void nes_cov_report(const nes6502_t *cpu, uint16_t pc, int entry) {
     const int fixed = !cpu->banked || pc >= 0xC000u;
-    const unsigned long rom = (pc >= 0xC000u ? cpu->fixed_base : cpu->bank_base) + (pc & 0x3FFFu);
+    const unsigned long rom = NES_PRG_AT(cpu, pc);
     if (!m0_cov_fresh((uint64_t)rom << 17 | (uint64_t)pc << 1 | (unsigned)entry)) return;
     (void)fixed;
     m0_cov_add_v1_fields(rom, (unsigned)(rom >> 14), (unsigned)(rom & 0x3fffu),
@@ -54,7 +54,7 @@ static void nes_cov_trace(const nes6502_t *cpu, uint16_t pc) {
 #ifndef NES_TRACE
 #define rd(cpu, at) (__extension__({ (void)(cpu); uint16_t a_ = (at); \
     a_ < 0x2000u ? ram_[a_ & 0x7FFu] \
-    : a_ >= 0x8000u ? prg_[(a_ & 0x3FFFu) + (a_ >= 0xC000u ? cpu->fixed_base : cpu->bank_base)] \
+    : a_ >= 0x8000u ? prg_[NES_PRG_AT(cpu, a_)] \
     : nes_bus_read(a_); }))
 #define wr(cpu, at, v) do { (void)(cpu); uint16_t a_ = (at); \
     if (a_ < 0x2000u) ram_[a_ & 0x7FFu] = (v); else nes_bus_write(a_, (v)); } while (0)
@@ -66,7 +66,7 @@ static void nes_cov_trace(const nes6502_t *cpu, uint16_t pc) {
 #define NES_T_WR(cpu, a_, v) do { if (nes_trace.wr) nes_trace.wr(nes_trace.user, (a_), (v)); } while (0)
 #define rd(cpu, at) (__extension__({ (void)(cpu); uint16_t a_ = (at); \
     uint8_t v_ = a_ < 0x2000u ? ram_[a_ & 0x7FFu] \
-    : a_ >= 0x8000u ? prg_[(a_ & 0x3FFFu) + (a_ >= 0xC000u ? cpu->fixed_base : cpu->bank_base)] \
+    : a_ >= 0x8000u ? prg_[NES_PRG_AT(cpu, a_)] \
     : nes_bus_read(a_); \
     NES_T_RD(cpu, a_, v_); v_; }))
 /* the value is evaluated once: ROR/ROL carry side effects must not run twice */
@@ -250,8 +250,13 @@ void nes_coverage_init(unsigned banks) {
     if (!nes_coverage_hits || !nes_coverage_dynamic) { fprintf(stderr, "no memory for coverage\n"); exit(2); }
 }
 /* MMC1 away from its usual mode: $C000 is not the last bank, nothing to record */
-#define NES_C000_MOVED(pc) ((pc) >= 0xC000u && !cpu->wide && cpu->banked && \
-    cpu->fixed_base != (cpu->bank_count - 1u) * 0x4000u)
+#if NES_MMC3_ABLE /* 8 KiB banks: the slots below do not describe them */
+#define NES_FINE cpu->fine
+#else
+#define NES_FINE 0
+#endif
+#define NES_C000_MOVED(pc) (NES_FINE || ((pc) >= 0xC000u && !cpu->wide && cpu->banked && \
+    cpu->fixed_base != (cpu->bank_count - 1u) * 0x4000u))
 #define COVER(pc) do { if ((pc) >= 0x8000u && !NES_C000_MOVED(pc)) { \
     const unsigned slot_ = !cpu->banked ? 0u : cpu->wide ? cpu->bank : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
     uint32_t *hit_ = &nes_coverage_hits[slot_ * 0x8000u + ((pc) - 0x8000u)]; \
@@ -319,7 +324,7 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
 #endif
             const uint8_t op = (__extension__({ uint16_t a_ = (uint16_t)pc_; \
                 a_ < 0x2000u ? ram_[a_ & 0x7FFu] \
-                : prg_[(a_ & 0x3FFFu) + (a_ >= 0xC000u ? cpu->fixed_base : cpu->bank_base)]; }));
+                : prg_[NES_PRG_AT(cpu, a_)]; }));
             if (nes_trace.step) {
                 /* the loop keeps pc, s and cycles in locals: sync them so a
                  * hook (and any snapshot it takes) sees the exact state */

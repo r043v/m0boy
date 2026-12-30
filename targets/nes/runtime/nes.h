@@ -62,6 +62,9 @@ typedef struct {
     const uint8_t *chr_base; /* CHR-ROM; over 8 KiB, CNROM switches it */
     uint8_t chr_banks, chr_bank;
     uint8_t mmc_shift, mmc_count, mmc_ctrl, mmc_chr0, mmc_chr1, mmc_prg; /* MMC1 */
+#if NES_MMC3_ABLE
+    uint8_t mmc3_select, mmc3_reg[8], mmc3_latch, mmc3_count, mmc3_irq_on;
+#endif
     uint8_t input;         /* the host writes it before each frame */
     uint8_t input2;        /* the second controller, same bit order (0: nothing pressed) */
     uint8_t shift[2];      /* the controllers' serial shifters */

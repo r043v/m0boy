@@ -905,6 +905,113 @@ def mmc1(work):
     return reference
 
 
+def mmc3_write(select, value):
+    return f"    lda #{select}\n    sta $8000\n    lda #{value}\n    sta $8001\n"
+
+
+MMC3 = """
+reset:
+        sei
+        cld
+        ldx #$ff
+        txs
+        lda #0
+        sta $2000
+        sta $2001
+        sta $10
+        sta $11
+        lda #1          ; horizontal
+        sta $a000
+""" + mmc3_write(6, 2) + mmc3_write(7, 3) + """
+        lda $8000       ; 8 KiB banks 2 and 3
+        clc
+        adc $a000
+        sta $11
+""" + mmc3_write(0x46, 1) + """
+        lda $c000       ; swapped: bank 1 at $C000, the second last at $8000
+        clc
+        adc $11
+        sta $11
+        lda $8000
+        clc
+        adc $11
+        sta $11
+""" + mmc3_write(0, 4) + mmc3_write(2, 9) + """
+        lda #0
+        sta $2006
+        sta $2006
+        lda $2007
+        lda $2007
+        cmp #$34
+        bne bad
+        lda #$10
+        sta $2006
+        lda #0
+        sta $2006
+        lda $2007
+        lda $2007
+        cmp #$39
+        bne bad
+        lda $11         ; 3 + 4 + 2 + 7
+        cmp #16
+        bne bad
+        lda #20         ; an IRQ every 21 rendered lines
+        sta $c000
+        sta $c001
+        sta $e001
+        lda #$08
+        sta $2001
+        cli
+wait:
+        lda $10
+        cmp #30
+        bcc wait
+        sei
+        sta $e000
+        ldx #$16        ; red
+        jmp show
+bad:
+        ldx #$12        ; blue
+show:
+        lda #0
+        sta $2001
+        lda #$3f
+        sta $2006
+        lda #0
+        sta $2006
+        stx $2007
+        lda #$08
+        sta $2001
+idle:
+        jmp idle
+irq:
+        sta $e000
+        sta $e001
+        inc $10
+        rti
+"""
+
+
+def mmc3(work):
+    """eight 8 KiB PRG banks and sixteen 1 KiB CHR pages: both PRG modes, the
+    CHR pages and the line counter's IRQ; interpreter only"""
+    code, labels = assemble(MMC3, origin=0xE000)
+    prg = b""
+    for bank in range(8):
+        page = bytearray([1 + bank]) + bytearray([0xEA]) * 8191
+        if bank == 7:
+            page = bytearray(code.ljust(8192, b"\xEA"))
+            page[-6:] = b"".join(bytes([labels[n] & 0xFF, labels[n] >> 8]) for n in ("idle", "reset", "irq"))
+        prg += bytes(page)
+    chr_rom = b"".join(bytes([0x30 + n]) * 1024 for n in range(16))
+    rom = work / "mmc3.nes"
+    rom.write_bytes(bytes([0x4E, 0x45, 0x53, 0x1A, 4, 2, 0x40, 0x00] + [0] * 8) + prg + chr_rom)
+    host = project(rom, work / "mmc3-interp", "--nes-interp")
+    run(host, "--frames", "30", "--ppm", work / "mmc3.ppm")
+    px = (work / "mmc3.ppm").read_bytes().split(b"\n255\n", 1)[1][:3]
+    assert px[0] > 150 and px[2] < 100, f"MMC3 checks failed: {tuple(px)}"
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix="nes_e2e_"))
     h = picture(work)
@@ -913,6 +1020,7 @@ def main():
     cnrom(work)
     axrom(work)
     mmc1(work)
+    mmc3(work)
     p = pokitto(work)
     print("ok: NES e2e (picture stable", h + "; recompiled precise = interpreter", r + ", static and profiled; UNROM",
           u + "; Pokitto", p + ")")
