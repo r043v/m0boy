@@ -12,6 +12,8 @@ typedef struct {
     uint16_t palette[4][4]; /* BGR555 */
     uint8_t mask;           /* MASK_EN: 0 off, 1 freeze, 2 black, 3 colour 0 */
     uint8_t players;        /* MLT_REQ: 1, 2 or 4 */
+    uint8_t attr[18][20];   /* palette of each screen tile (ATTR_BLK/LIN/DIV/CHR) */
+    uint8_t player, p15;    /* MLT_REQ rotation: current pad, last P15 level */
     uint32_t ignored;       /* complete commands this module does not run */
 } GblSgb;
 
@@ -19,4 +21,6 @@ void gbl_sgb_reset(GblSgb *s);
 /* One write to $FF00.  Returns the command number when a command just
  * completed, else -1. */
 int gbl_sgb_write(GblSgb *s, uint8_t value);
+/* P1's low nibble with both select lines high: $F pad 1, $E pad 2... */
+static inline uint8_t gbl_sgb_pad_id(const GblSgb *s) { return (uint8_t)(0x0f - s->player); }
 #endif

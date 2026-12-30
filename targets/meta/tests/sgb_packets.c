@@ -27,9 +27,28 @@ int main(void) {
     CHECK(send(&s, p) == 0x17 && s.mask == 2);
     p[0] = 0x11 << 3 | 1; p[1] = 3;
     CHECK(send(&s, p) == 0x11 && s.players == 4);
-    p[0] = 0x04 << 3 | 2;
+    /* the pads rotate on each rising edge of P15 */
+    const int first = gbl_sgb_pad_id(&s);
+    gbl_sgb_write(&s, 0x10);
+    gbl_sgb_write(&s, 0x30);
+    CHECK(gbl_sgb_pad_id(&s) == (first == 0x0c ? 0x0f : first - 1));
+    /* block 2..5 x 3..6: inside 1, border 2, outside 3 */
+    memset(p, 0, sizeof p);
+    p[0] = 0x04 << 3 | 1; p[1] = 1; p[2] = 7; p[3] = 1 | 2 << 2 | 3 << 4; p[4] = 2; p[5] = 3; p[6] = 5; p[7] = 6;
+    CHECK(send(&s, p) == 0x04 && s.attr[4][3] == 1 && s.attr[3][2] == 2 && s.attr[0][0] == 3);
+    memset(p, 0, sizeof p);             /* row 9 takes palette 2 */
+    p[0] = 0x05 << 3 | 1; p[1] = 1; p[2] = 0x80 | 2 << 5 | 9;
+    CHECK(send(&s, p) == 0x05 && s.attr[9][0] == 2 && s.attr[9][19] == 2 && s.attr[8][0] != 2);
+    memset(p, 0, sizeof p);             /* split at column 10 */
+    p[0] = 0x06 << 3 | 1; p[1] = 1 | 2 << 2 | 3 << 4; p[2] = 10;
+    CHECK(send(&s, p) == 0x06 && s.attr[5][0] == 2 && s.attr[5][10] == 3 && s.attr[5][19] == 1);
+    memset(p, 0, sizeof p);             /* 3 tiles from (18,0), over the row's end */
+    p[0] = 0x07 << 3 | 1; p[1] = 18; p[3] = 3; p[6] = 0x1b;
+    CHECK(send(&s, p) == 0x07 && s.attr[0][18] == 0 && s.attr[0][19] == 1 && s.attr[1][0] == 2);
+    memset(p, 0, sizeof p);
+    p[0] = 0x08 << 3 | 2;
     CHECK(send(&s, p) == -1);
-    CHECK(send(&s, p) == 0x04 && s.ignored == 1);
+    CHECK(send(&s, p) == 0x08 && s.ignored == 1);
     printf("sgb packets ok\n");
     return 0;
 }
