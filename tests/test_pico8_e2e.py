@@ -119,6 +119,12 @@ def main():
         cart.write_text(cartridge())
         info = run(args.recompiler, cart, '--info')
         assert 'system=pico8' in info and 'cpu=lua' in info, info
+
+        # A raw NUL byte in a string literal must not cut the source there.
+        nul = Path(temporary) / 'nul.p8'
+        nul.write_bytes(b'pico-8 cartridge\nversion 8\n__lua__\ns="a\x00b"\n'
+                        b'function _draw() cls() pset(#s,0,7) end\n')
+        run(args.recompiler, nul, '--target', 'desktop', '-o', Path(temporary) / 'nul')
         # host harness: the picture must be femto8's
         output = root / 'desktop'
         run(args.recompiler, cart, '--target', 'desktop', '-o', output)

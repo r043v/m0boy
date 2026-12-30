@@ -648,6 +648,32 @@ static void note_name(const char *name) {
     }
 }
 
+/* A .p8 source may hold raw NUL bytes inside string literals, but the cart
+ * reader returns a C string.  Returns the path of a temporary copy with each NUL
+ * written as the Lua escape \000, or NULL if the file needs none. */
+static const char *escape_nuls(const char *path) {
+    static char out[512];
+    size_t len = strlen(path);
+    if (len < 3 || strcmp(path + len - 3, ".p8")) return NULL;
+    FILE *in = fopen(path, "rb");
+    if (!in) return NULL;
+    int c, found = 0;
+    while (!found && (c = fgetc(in)) != EOF) found = c == 0;
+    if (!found) { fclose(in); return NULL; }
+    const char *tmp = getenv("TMPDIR");
+    snprintf(out, sizeof out, "%s/p8c-XXXXXX.p8", tmp && *tmp ? tmp : ".");
+    int fd = mkstemps(out, 3);
+    FILE *copy = fd < 0 ? NULL : fdopen(fd, "wb");
+    if (!copy) { fclose(in); return NULL; }
+    rewind(in);
+    while ((c = fgetc(in)) != EOF)
+        if (c) fputc(c, copy);
+        else fputs("\\000", copy);
+    fclose(in);
+    fclose(copy);
+    return out;
+}
+
 int p8c_main(int argc, char **argv) {
     const char *path = 0, *outdir = 0;
     int info = 0, dump_lua = 0;
@@ -661,7 +687,10 @@ int p8c_main(int argc, char **argv) {
     m_file_buffer = malloc(128 * 1024);
     static uint8_t scratch[128 * 1024];
     static char cart_lua[128 * 1024];
-    if (parse_cart_file(path, cart, scratch, scratch, cart_lua, NULL) != 0) return 1;
+    const char *escaped = escape_nuls(path);
+    int parsed = parse_cart_file(escaped ? escaped : path, cart, scratch, scratch, cart_lua, NULL);
+    if (escaped) remove(escaped);
+    if (parsed != 0) return 1;
     build_source(cart_lua, lua_source, sizeof lua_source);
     if (dump_lua) { fputs(lua_source, stdout); return 0; }
     lua_State *L = luaL_newstate();
