@@ -137,9 +137,9 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             throw std::runtime_error("MMC1 needs a power-of-two PRG and CHR, at most 256 and 128 KiB,"
                                      " and no --port: " + cartridge.string());
         if (mapper == 4 && ((prg_size & (prg_size - 1u)) || chr_size > 0x40000u ||
-                            (chr_size & (chr_size - 1u)) || !o.interpret || o.port))
+                            (chr_size & (chr_size - 1u)) || o.port))
             throw std::runtime_error("MMC3 needs a power-of-two PRG and CHR, at most 512 and 256 KiB,"
-                                     " and --nes-interp without --port: " + cartridge.string());
+                                     " and no --port: " + cartridge.string());
         if (mapper > 4 && mapper != 7)
             throw std::runtime_error("Unsupported NES mapper " + std::to_string(mapper) +
                                      " (NROM 0, UxROM 2, CNROM 3 or AxROM 7 only): " + cartridge.string());
@@ -249,6 +249,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             emit.prg_size = prg_size;
             emit.wide = mapper == 7;
             emit.mmc1 = mapper == 1;
+            emit.mmc3 = mapper == 4;
             emit.precise = o.precise;
             emit.port = o.port;
             const unsigned bpi = o.bytes_per_instruction ? o.bytes_per_instruction : 24u;

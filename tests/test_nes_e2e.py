@@ -994,7 +994,7 @@ irq:
 
 def mmc3(work):
     """eight 8 KiB PRG banks and sixteen 1 KiB CHR pages: both PRG modes, the
-    CHR pages and the line counter's IRQ; interpreter only"""
+    CHR pages and the line counter's IRQ; the fixed $E000 window is translated"""
     code, labels = assemble(MMC3, origin=0xE000)
     prg = b""
     for bank in range(8):
@@ -1007,9 +1007,16 @@ def mmc3(work):
     rom = work / "mmc3.nes"
     rom.write_bytes(bytes([0x4E, 0x45, 0x53, 0x1A, 4, 2, 0x40, 0x00] + [0] * 8) + prg + chr_rom)
     host = project(rom, work / "mmc3-interp", "--nes-interp")
-    run(host, "--frames", "30", "--ppm", work / "mmc3.ppm")
-    px = (work / "mmc3.ppm").read_bytes().split(b"\n255\n", 1)[1][:3]
-    assert px[0] > 150 and px[2] < 100, f"MMC3 checks failed: {tuple(px)}"
+    hashes = []
+    for name, player, options in (("interp", host, ()), ("fast", project(rom, work / "mmc3-fast"), ()),
+                                  ("precise", project(rom, work / "mmc3-precise", "--meta-precise"), ())):
+        picture = work / f"mmc3-{name}.ppm"
+        out = run(player, "--frames", "30", "--ppm", picture, *options)
+        px = picture.read_bytes().split(b"\n255\n", 1)[1][:3]
+        assert px[0] > 150 and px[2] < 100, f"MMC3 {name} checks failed: {tuple(px)}"
+        hashes.append((out.split("run_hash=")[1].split()[0], picture.read_bytes()))
+    assert hashes[2] == hashes[0], "MMC3: precise translation differs from the interpreter"
+    assert hashes[1][1] == hashes[0][1], "MMC3: fast translation shows another picture"
 
 
 def main():

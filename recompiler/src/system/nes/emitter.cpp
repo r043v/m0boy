@@ -43,7 +43,7 @@ public:
 
     bool huc6280() const override { return false; }
     std::optional<uint8_t> byte_at(uint16_t at, uint64_t ctx) const override {
-        if (at < 0x8000u) return std::nullopt;
+        if (at < 0x8000u || (opt_.mmc3 && at < 0xE000u)) return std::nullopt;
         return rom(at, byte_ctx(at, uint8_t(ctx)));
     }
     std::optional<uint16_t> indirect_jmp_target(uint16_t ptr, uint64_t ctx) const override {
@@ -59,7 +59,8 @@ public:
         for (uint16_t v : { uint16_t(0xFFFC), uint16_t(0xFFFA), uint16_t(0xFFFE) }) {
             const uint8_t at_power = opt_.wide ? 0 : BANK_FIXED;
             const uint16_t target = uint16_t(rom(v, at_power) | (rom(uint16_t(v + 1), at_power) << 8));
-            out.push_back(Key{target, uint8_t(opt_.wide ? 0 : BANK_FIXED)});
+            if (!opt_.mmc3 || target >= 0xE000u)
+                out.push_back(Key{target, uint8_t(opt_.wide ? 0 : BANK_FIXED)});
         }
         return out;
     }
@@ -68,7 +69,7 @@ public:
         if (e.pc < 0x8000u) return false;
         uint8_t bank = uint8_t(e.ctx);
         if (opt_.wide) bank >>= 1;  /* the profile names 16 KiB banks */
-        else if (banked() && e.pc >= 0xC000u) bank = BANK_FIXED;
+        else if (banked() && e.pc >= fixed_from()) bank = BANK_FIXED;
         if (!followable(e.pc, bank)) return false;
         e.ctx = bank;
         return true;
@@ -152,6 +153,8 @@ public:
     std::string lookup_params() const override { return "uint16_t pc"; }
     std::string lookup_ctx_setup() const override {
         if (opt_.wide) return "    const uint64_t ctx = NES_C.bank;\n";
+        if (opt_.mmc3) /* 0xFE: no code below the fixed 8 KiB */
+            return "    const uint64_t ctx = pc < 0xE000u ? 0xFEu : 0xFFu;\n";
         if (opt_.mmc1) /* 0xFE: no code, $C000 is not the last bank */
             return "    uint64_t ctx = 0xFFu;\n    if (pc < 0xC000u) ctx = NES_C.bank;\n"
                    "    if (" + moved(BANK_FIXED) + ") ctx = 0xFEu;\n";
@@ -175,7 +178,9 @@ private:
 
     void detect_waits();
 
-    bool banked() const { return opt_.wide || opt_.mmc1 || opt_.prg_size > 0x8000u; }
+    bool banked() const { return opt_.wide || opt_.mmc1 || opt_.mmc3 || opt_.prg_size > 0x8000u; }
+    /* the lowest address whose bytes no mapper write can change */
+    uint16_t fixed_from() const { return opt_.mmc3 ? 0xE000u : 0xC000u; }
     /* a mapper write can move the code under the program counter */
     bool moves_code() const { return opt_.wide || opt_.mmc1; }
     /* MMC1: compiled code holds the last bank at $C000 (the usual mode) */
@@ -185,16 +190,18 @@ private:
         return bank == BANK_FIXED ? fixed : "NES_C.bank != " + hex(bank, 2) + " || " + fixed;
     }
     /* the context control carries from `bank` into `to` */
-    uint8_t ctx_to(uint16_t to, uint8_t bank) const { return !opt_.wide && banked() && to >= 0xC000u ? BANK_FIXED : bank; }
+    uint8_t ctx_to(uint16_t to, uint8_t bank) const { return !opt_.wide && banked() && to >= fixed_from() ? BANK_FIXED : bank; }
     /* whether the walk can follow at all: on a banked cartridge, a
      * transfer from the fixed window into the $8000-$BFFF window lands on
      * whatever bank is mapped — the coverage's, not a static one */
     bool followable(uint16_t to, uint8_t bank) const {
+        if (opt_.mmc3) return to >= 0xE000u;
         return !banked() || opt_.wide || to >= 0xC000u || bank != BANK_FIXED;
     }
-    uint8_t byte_ctx(uint16_t at, uint8_t bank) const { return !opt_.wide && banked() && at >= 0xC000u ? BANK_FIXED : bank; }
+    uint8_t byte_ctx(uint16_t at, uint8_t bank) const { return !opt_.wide && banked() && at >= fixed_from() ? BANK_FIXED : bank; }
     uint8_t rom(uint16_t at, uint8_t bank) const {
         if (!banked()) return prg_[(at - 0x8000u) & (opt_.prg_size - 1)];
+        if (opt_.mmc3) return prg_[opt_.prg_size - 0x2000u + (at & 0x1FFFu)]; /* at >= $E000 */
         if (opt_.wide) return prg_[bank * 0x8000u + (at - 0x8000u)];
         if (at >= 0xC000u) return prg_[opt_.prg_size - 0x4000u + (at - 0xC000u)];
         return prg_[bank * 0x4000u + (at - 0x8000u)];
@@ -326,7 +333,8 @@ std::string NesPlatform::read(const Ins& in, std::string& pre, std::string& cros
         if (w < 0x2000u) return "ram_[" + hex(w & 0x7FFu, 3) + "]";
         if (w >= 0x8000u) {
             if (!banked()) return hex(rom(uint16_t(w), BANK_FIXED), 2);
-            if (w >= 0xC000u && !opt_.wide) return hex(rom(uint16_t(w), BANK_FIXED), 2);
+            if (w >= fixed_from() && !opt_.wide) return hex(rom(uint16_t(w), BANK_FIXED), 2);
+            if (opt_.mmc3) return "nes_gen_rd(" + hex(w) + ")";
             /* the switchable window: the bank is the machine's at run time */
             return "nes_prg[NES_C.bank_base + " + hex(w - 0x8000u) + "u]";
         }
@@ -343,7 +351,7 @@ std::string NesPlatform::read(const Ins& in, std::string& pre, std::string& cros
         if (w + 0xFFu < 0x2000u) return "ram_[(" + hex(w) + "u + " + r + ") & 0x7FFu]";
         if (w >= 0x8000u && w + 0xFFu <= 0xFFFFu) {
             if (!banked()) return "nes_prg[(" + hex(w - 0x8000u) + "u + " + r + ") & " + mask + "u]";
-            if (w >= 0xC000u) /* the whole operand stays in the fixed window */
+            if (w >= 0xC000u && !opt_.mmc3) /* the whole operand stays in the fixed window */
                 return "nes_prg[NES_C.fixed_base + " + hex(w & 0x3FFFu) + "u + " + r + "]";
         }
         if (in.info.cross && (w & 0xFFu))

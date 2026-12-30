@@ -255,7 +255,8 @@ void nes_coverage_init(unsigned banks) {
 #else
 #define NES_FINE 0
 #endif
-#define NES_C000_MOVED(pc) (NES_FINE || ((pc) >= 0xC000u && !cpu->wide && cpu->banked && \
+/* MMC3 records only $E000-$FFFF, always the last 8 KiB */
+#define NES_C000_MOVED(pc) (NES_FINE ? (pc) < 0xE000u : ((pc) >= 0xC000u && !cpu->wide && cpu->banked && \
     cpu->fixed_base != (cpu->bank_count - 1u) * 0x4000u))
 #define COVER(pc) do { if ((pc) >= 0x8000u && !NES_C000_MOVED(pc)) { \
     const unsigned slot_ = !cpu->banked ? 0u : cpu->wide ? cpu->bank : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
