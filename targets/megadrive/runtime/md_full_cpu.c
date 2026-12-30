@@ -142,6 +142,36 @@ static void step_checked(MdFull *m) {
     memcpy(m, after, sizeof *m);
 }
 
+/* M0_SYNCPOINTS=FILE writes what `deepeel desync syncpoints` reads: one line
+ * per step of this run (a region entry when native, an instruction when
+ * interpreted), then the registers it can be checked against.  The CCR is left
+ * out: native code skips flags nothing reads.  M0_SYNCPOINTS_FRAMES=A:B
+ * limits the frames written. */
+static void sync_point(const MdFull *m) {
+    static FILE *out;
+    static unsigned first = 0, last = ~0u;
+    static int opened;
+    if (!opened) {
+        const char *path = getenv("M0_SYNCPOINTS"), *window = getenv("M0_SYNCPOINTS_FRAMES");
+        opened = 1;
+        if (window) sscanf(window, "%u:%u", &first, &last);
+        if (path && !(out = fopen(path, "w"))) perror(path);
+    }
+    if (!out || m->frames < first || m->frames > last) return;
+    fprintf(out, "sp %llu %06x\nsr %02x d", (unsigned long long)m->cycles, (unsigned)m->pc, (unsigned)(m->sr >> 8));
+    for (unsigned i = 0; i < 8; i++) fprintf(out, " %08x", (unsigned)m->d[i]);
+    fputs(" a", out);
+    for (unsigned i = 0; i < 8; i++) fprintf(out, " %08x", (unsigned)m->a[i]);
+    fputc('\n', out);
+}
+
+static void step(MdFull *m, int native) {
+    sync_point(m);
+    if (!native) md_full_step_interp(m);
+    else if (md_lockstep) step_checked(m);
+    else md_full_step_native(m);
+}
+
 static void run_until(MdFull *m, uint32_t end, int native, uint32_t master_end) {
     static int latency = -1;
     if (latency < 0) latency = getenv("MD_IRQ_IMMEDIATE") == NULL;   /* default: the reference latency */
@@ -155,7 +185,7 @@ static void run_until(MdFull *m, uint32_t end, int native, uint32_t master_end) 
                  * entry (a region leaves after it, no idle loop spins).  Masked: run on, the code leaves
                  * right after any instruction that lowers the mask. */
                 m->slice_limit = latched > ((m->sr >> 8) & 7u) ? m->frame_cycles : end;
-                if (native) { if (md_lockstep) step_checked(m); else md_full_step_native(m); } else md_full_step_interp(m);
+                step(m, native);
                 if (m->fault) break;
                 if (latched > ((m->sr >> 8) & 7u)) interrupt(m);
                 continue;
@@ -163,7 +193,7 @@ static void run_until(MdFull *m, uint32_t end, int native, uint32_t master_end) 
         } else interrupt(m);
         if (m->stopped) { m68k_spend(m, end - m->frame_cycles); break; }
         m->slice_limit = end;
-        if (native) { if (md_lockstep) step_checked(m); else md_full_step_native(m); } else md_full_step_interp(m);
+        step(m, native);
         if (m->instructions > 2000000000u) { m->fault = 6; break; }
     }
 }

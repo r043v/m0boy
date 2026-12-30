@@ -378,6 +378,16 @@ def main():
                     assert re.search(name + r"=(\w+)", output).group(1) == re.search(name + r"=(\w+)", reference).group(1), \
                         (seed, name, reference, output)
             assert re.search(r"fallback_hits=0\b", profiled), profiled
+            if seed == "rts_flags":
+                # every native point is on the interpreter's path, same
+                # registers: the logs `deepeel desync syncpoints` compares
+                logs = []
+                for name, mode in (("ref.sp", ["--interp"]), ("nat.sp", [])):
+                    run(rand_exe, *mode, "--frames", "3",
+                        env=dict(pc_env or os.environ, M0_SYNCPOINTS=str(rand_pc / name)))
+                    lines = (rand_pc / name).read_text().splitlines()
+                    logs.append(set(zip(lines[::2], lines[1::2])))
+                assert logs[1] and logs[1] <= logs[0], sorted(logs[1] - logs[0])[:4]
         # a run's coverage: the handler behind JMP (A0) compiles too (a
         # bigger generated file) and no hash moves; --explore plays seeded
         # segments, the interpreter's coverage being the novelty
