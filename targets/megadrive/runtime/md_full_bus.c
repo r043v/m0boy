@@ -111,7 +111,16 @@ static unsigned vdp_line(const MdFull *m) {
 static uint16_t vdp_status(const MdFull *m) {
     const unsigned line = vdp_line(m), active = md_active_lines(m);
     const unsigned odd = (m->vdp_reg[12] & 2u) && (m->frames & 1u); /* interlaced: the odd field */
-    return (uint16_t)(0x3400u | (m->gens_dma && m->gdma_rem ? 0x0002u : 0u) | (line >= active ? 0x0008u : 0u) |
+    unsigned fifo = 0;
+    if (md_gpgx_clock(m)) {
+        /* The head is the oldest entry, its predecessor the newest. */
+        const uint32_t now = vdp_master_time(m);
+        if (m->fifo_frame != m->frames || m->fifo_ready[(m->fifo_head + 3u) & 3u] <= now)
+            fifo = 0x0200u;
+        else if (m->fifo_ready[m->fifo_head] > now)
+            fifo = 0x0100u;
+    }
+    return (uint16_t)(0x3400u | fifo | (m->gens_dma && m->gdma_rem ? 0x0002u : 0u) | (line >= active ? 0x0008u : 0u) |
                       (line >= active && m->irq_pending ? 0x0080u : 0u) | (odd ? 0x0010u : 0u) | (m->mul_fixed & MD_PAL));
 }
 

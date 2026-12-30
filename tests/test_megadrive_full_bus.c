@@ -484,14 +484,27 @@ static void test_gpgx_vdp_phase(void) {
         /* The first H32 slot is at 3420 + 230 = 521 * 7 + 3. */
         md.line = 1;
         md.frame_cycles = 521;
+        CHECK("GPGX FIFO empty", md_full_read16(&md, 0xc00004) & 0x300, 0x200);
         command(5, 0);
         data(0);
+        CHECK("GPGX FIFO partial", md_full_read16(&md, 0xc00004) & 0x300, 0);
         CHECK("GPGX FIFO next slot", md.fifo_ready[0], phase < 3 ? 3650 : 3930);
         data(0); data(0); data(0);
+        CHECK("GPGX FIFO full", md_full_read16(&md, 0xc00004) & 0x300, 0x100);
         data(0);
         CHECK("GPGX FIFO fifth write", md.frame_cycles * 7u + md.clock_off, phase < 3 ? 3650 : 3930);
         data(0);
         CHECK("GPGX FIFO sixth write", md.frame_cycles * 7u + md.clock_off, phase < 3 ? 3930 : 4230);
+        CHECK("GPGX FIFO refilled", md_full_read16(&md, 0xc00004) & 0x300, 0x100);
+        unsigned first = phase < 3 ? 4230 : 4390;
+        unsigned last = phase < 3 ? 4870 : 5030;
+        const unsigned times[] = {first - 1, first, last - 1, last};
+        const unsigned flags[] = {0x100, 0, 0, 0x200};
+        for (unsigned i = 0; i < 4; ++i) {
+            md.frame_cycles = times[i] / 7;
+            md.clock_off = times[i] % 7;
+            CHECK("GPGX FIFO drain", md_full_read16(&md, 0xc00004) & 0x300, flags[i]);
+        }
     }
 }
 
