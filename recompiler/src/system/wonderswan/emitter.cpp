@@ -364,7 +364,8 @@ Ins Emitter::make_ins(uint32_t off, const x86::Insn& x) const {
     default: break;
     }
     /* privileged/control-side effects that end the region */
-    if (is_port_io(op) && !(port_ && quiet_io(x)))
+    /* port: a DX read changes nothing the dispatcher has to see at once */
+    if (is_port_io(op) && !(port_ && (quiet_io(x) || op == 0xec || op == 0xed)))
         in.exits_region = true;
     if (op == 0x9d || op == 0xfb || op == 0xcf || op == 0x17) in.exits_region = true;
     if (op == 0x8e && x.reg == 2) in.exits_region = true;
@@ -659,6 +660,8 @@ void Emitter::detect_wait_loops() {
                  * between two hardware events */
                 if (bop == 0xe4 || bop == 0xe5)
                     allowed = stable_in(bx); /* IN AL/AX (only the port keeps it in the region) */
+                else if (port_ && (bop == 0xec || bop == 0xed))
+                    allowed = true; /* IN AL/AX, DX: the port only gives a line of time */
                 else if ((bop == 0xa0 || bop == 0xa1))
                     allowed = true; /* MOV AL/AX, moffs */
                 else if ((bop == 0x8a || bop == 0x8b) && !bx.mod_is_reg && bx.direct)
