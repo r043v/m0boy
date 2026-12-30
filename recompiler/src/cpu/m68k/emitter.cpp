@@ -392,7 +392,8 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             c = "{ const uint16_t s_ = m68k_pop16(m); m->pc = m68k_pop32(m); m68k_set_sr(m, s_); } goto dyn;";
             in.falls = false; return finish();
         case 0x4e75:
-            c = "m->pc = m68k_pop32(m); goto dyn;";
+            c = "m->pc = m68k_pop32(m); if (m->pc & 1u) { fc_ += 50u; M68K_FLUSH(); "
+                "m68k_branch_error(m, " + hx(op) + ", " + hx(pc + 2u) + ", m->pc); goto dyn; }";
             in.falls = false; return finish();
         default: break;
         }
@@ -1011,8 +1012,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
             else o << " " << body << (flushes ? " M68K_FLUSH(); sr_ = m->sr;" : "") << " " << jump(in.target) << "\n";
             continue;
         } else {
-            if (calls && in.op == 0x4e75u) {
-                o << "    /* direct return */ m->pc = POP32(); goto returned;\n";
+            if (in.op == 0x4e75u) {
+                o << " " << body << (calls ? " goto returned;\n" : " goto dyn;\n");
                 continue;
             }
             o << " " << body << "\n";

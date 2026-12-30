@@ -259,7 +259,15 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
             m68k_set_sr(m, sr);
             return;
         }
-        case 0x4e75: m->pc = m68k_pop32(m); m68k_spend(m, M68K_READ_WAIT(m) ? (unsigned)-4 : 0u); return;
+        case 0x4e75: {
+            const uint32_t target = m68k_pop32(m);
+            m68k_spend(m, M68K_READ_WAIT(m) ? (unsigned)-4 : 0u);
+            if (target & 1u) {
+                m68k_spend(m, 50);
+                m68k_branch_error(m, op, start + 2u, target);
+            } else m->pc = target;
+            return;
+        }
         case 0x4e76: if (m->sr & M68K_V) { m68k_spend(m, 30); m68k_exception(m, 7, m->pc); } return;
         case 0x4e77: {
             const uint16_t ccr = m68k_pop16(m);

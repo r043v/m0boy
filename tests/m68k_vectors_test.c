@@ -8,7 +8,7 @@
  *   regs, sr, pc, memory, time   the state after the instruction;
  *   order                        same final state and time, writes on the bus in another order or size.
  * The compiled code is held to the interpreter by m68k_forms_test.c and saturn_sound_test.c.
- * Address errors are counted separately. BRA/Bcc/BSR/DBcc/JMP/JSR faults must match, including write order.
+ * Address errors are counted separately. BRA/Bcc/BSR/DBcc/JMP/JSR/RTS faults must match, including write order.
  * A write order mismatch fails even when the final state and time agree.
  * Exit status: 0 no wrong vector, 1 wrong vectors, 77 no vectors. */
 #include "../targets/m68k/runtime/m68k_cpu.h"
@@ -266,7 +266,8 @@ static int run_file(const char *path) {
             ++c.access[v.address_error];
             c.faulted_equal += !kinds;
             const unsigned op = v.before.prefetch[0];
-            if (kinds && ((op >> 12) == 6u || (op & 0xf0f8u) == 0x50c8u || (op & 0xff80u) == 0x4e80u)) ++branch_errors;
+            if (kinds && ((op >> 12) == 6u || (op & 0xf0f8u) == 0x50c8u || (op & 0xff80u) == 0x4e80u ||
+                          op == 0x4e75u)) ++branch_errors;
             continue;
         }
         if (!kinds) { ++c.equal; continue; }
@@ -325,6 +326,6 @@ int main(int argc, char **argv) {
            all.total, all.equal, all.order, all.wrong, all.faulted_equal, all.faulted);
     if (all.faulted) { printf("address errors"); print_access(&all); putchar('\n'); }
     if (all.order) printf("order: low-first %u, frame %u, other %u\n", patterns[LOW_FIRST], patterns[FRAME], patterns[OTHER]);
-    if (branch_errors) printf("BRA/Bcc/BSR/DBcc/JMP/JSR fault mismatches: %u\n", branch_errors);
+    if (branch_errors) printf("BRA/Bcc/BSR/DBcc/JMP/JSR/RTS fault mismatches: %u\n", branch_errors);
     return all.wrong || all.order || branch_errors ? 1 : 0;
 }
