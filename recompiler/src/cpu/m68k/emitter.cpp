@@ -294,7 +294,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
                 in.has_target = true;
                 if (code) *code = "";
                 in.next = at;
-                return !(in.target & 1u);
+                return true;
             }
             if (!parse(at, mode, ry, 1, d) || !data_alterable(d)) return false;
             std::string pre, a;
@@ -846,7 +846,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         std::string s;
         if (in.target & 1u)
             return "fc_ += 50u; M68K_FLUSH(); m->sr = sr_; m68k_branch_error(m, " + hx(in.op) +
-                   ", " + hx(in.addr + 2u) + ", " + hx(in.target) + "); goto dyn;";
+                   ", " + hx((in.op >> 12) == 5 ? in.next : in.addr + 2u) + ", " + hx(in.target) + "); goto dyn;";
         if (form.wait_loops && in.target <= in.addr && in.addr - in.target < 48u)
             s = "if (m->wait.rejected[" + std::to_string((in.addr >> 1) & 15u) + "] != " + hx(in.addr) + ") { m->branch_at = " + hx(in.addr) +
                 "; pc_ = " + hx(in.target) + "; goto out; } ";
@@ -995,7 +995,9 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
               << "; " << branch(in) << " }\n";
         } else if (top == 5 && (in.op & 0x00f8u) == 0x00c8u) {
             const unsigned dn = in.op & 7u;
-            o << " if (!m68k_cc_sr(sr_, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); m68k_setd(m, " << dn
+            if (in.target & 1u)
+                o << " if (!m68k_cc_sr(sr_, " << cc << ")) { fc_ += M68K_DBCC_LOOP; " << branch(in) << " }\n";
+            else o << " if (!m68k_cc_sr(sr_, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); m68k_setd(m, " << dn
               << ", v_, 2); if (v_ != 0xffffu) { fc_ += M68K_DBCC_LOOP; " << jump(in.target) << " } fc_ += M68K_DBCC_EXPIRED; }\n";
         } else if (in.has_target) {                  /* JMP/JSR to a constant */
             o << " " << body << (flushes ? " M68K_FLUSH(); sr_ = m->sr;" : "") << " " << jump(in.target) << "\n";

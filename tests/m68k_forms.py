@@ -47,6 +47,11 @@ for gap, first in ((16, 0x0004), (16, 0x9814), (8, 0x9814)):
         put(at, (op, first, 0x1030 + (i & 0xe), 0x0004, 0x2340, 0x60fe, 0x60fe, 0x60fe)[:gap // 2])
         starts.append(at)
         at += gap
+# Exercise odd DBcc targets in generated code for every condition.
+for cc in range(16):
+    put(at, (0x50c8 | (cc << 8), 0xfffd, 0x60fe, 0x60fe))
+    starts.append(at)
+    at += 8
 put(at, (0x4e71, 0x60fc))   # NOP, BRA to it
 assert at < SIZE, hex(at)
 open(sys.argv[1], "wb").write(rom)

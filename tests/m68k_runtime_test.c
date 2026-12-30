@@ -144,6 +144,22 @@ int main(void) {
         CHECK("BSR target", m68k_rd32(&cpu, 0x5ff4), 0xfff);
         CHECK("BSR PC", m68k_rd32(&cpu, 0x5ffc), 0xfff);
     }
+    for (unsigned taken = 0; taken < 2; ++taken) {
+        const uint16_t code[] = {0x56ca, 0xfffd}; /* DBNE D2 */
+        boot(code, 2);
+        cpu.d[2] = 0x12340002;
+        if (taken) cpu.sr |= M68K_Z;
+        m68k_wr32(&cpu, 12, 0x2222);
+        m68k_step_interp(&cpu);
+        CHECK("DBcc counter", cpu.d[2], 0x12340002);
+        CHECK("DBcc PC", cpu.pc, taken ? 0x2222 : 0x1004);
+        CHECK("DBcc time", cpu.cycles, taken ? 60 : 12);
+        CHECK("DBcc SSP", cpu.a[7], taken ? 0x7ff2 : 0x8000);
+        if (taken) {
+            CHECK("DBcc target", m68k_rd32(&cpu, 0x7ff4), 0xfff);
+            CHECK("DBcc stacked PC", m68k_rd32(&cpu, 0x7ffc), 0x1004);
+        }
+    }
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */
         0x7200,                 /* moveq #0,d1       4 */

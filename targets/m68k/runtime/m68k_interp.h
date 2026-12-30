@@ -170,6 +170,12 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
             if (mode == 1u) {
                 const int16_t disp = (int16_t)m68k_fetch16(m);
                 if (m68k_cc(m, cc)) return;
+                /* The target fetch precedes the counter update. */
+                if (disp & 1) {
+                    m68k_spend(m, 50 + M68K_DBCC_LOOP);
+                    m68k_branch_error(m, op, m->pc, start + 2u + (uint32_t)(int32_t)disp);
+                    return;
+                }
                 const uint16_t v = (uint16_t)(m->d[op & 7u] - 1u);
                 m68k_setd(m, op & 7u, v, 2);
                 if (v != 0xffffu) { m68k_spend(m, (unsigned)M68K_DBCC_LOOP); m->pc = start + 2u + (uint32_t)(int32_t)disp; }
