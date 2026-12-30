@@ -193,11 +193,16 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
 } // namespace
 
 bool generate(const fs::path &targets, const fs::path &cart, const std::vector<fs::path> &coverage,
-              const fs::path &output, std::string &error, bool port)
+              const fs::path &output, std::string &error, bool port, const fs::path &bios)
 {
     NgRoms rom;
     char reason[256];
-    if (!ng_cart_load(&rom, cart.string().c_str(), nullptr, nullptr, nullptr, reason, sizeof reason)) {
+    // The coverage banks run P, BIOS, M1, SM1: the BIOS of the recorded run has
+    // to be loaded, or its 68000 lines are read as M1 ones and the sound lines
+    // are dropped.
+    const std::string bios_path = bios.string();
+    if (!ng_cart_load(&rom, cart.string().c_str(), bios.empty() ? nullptr : bios_path.c_str(), nullptr, nullptr,
+                      reason, sizeof reason)) {
         error = reason;
         return false;
     }

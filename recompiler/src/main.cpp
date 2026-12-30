@@ -718,9 +718,15 @@ static int m0recomp_run(int argc, char* argv[]) {
         }
         const fs::path output = output_dir.empty()
             ? fs::path("output") / (fs::path(rom_path).stem().string() + "_neogeo") : fs::path(output_dir);
+        // --bios, else a neogeo.zip next to the cartridge, else none (BIOS HLE)
+        fs::path neogeo_bios = g_vectrex_bios;
+        if (neogeo_bios.empty()) {
+            const fs::path beside = fs::path(rom_path).parent_path() / "neogeo.zip";
+            if (fs::exists(beside)) neogeo_bios = beside;
+        }
         std::string error;
         if (!m0boy::neogeo::generate(resolve_meta_dir(argv[0], meta_dir).parent_path(), rom_path,
-                                     coverage_paths, output, error, neogeo_port)) {
+                                     coverage_paths, output, error, neogeo_port, neogeo_bios)) {
             return fail(error);
         }
         std::cout << "Neo Geo project: " << output << "\n";

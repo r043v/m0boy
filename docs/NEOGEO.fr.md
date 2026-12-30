@@ -118,3 +118,7 @@ cmake --build build-neogeo --target neogeo_host
 Le dossier de C généré correspond à la cartouche et au BIOS passés au
 générateur. Pour la livraison PC avec ROM intégrée, le projet autonome
 lie les régions ROM en lecture seule et lance SDL2 directement.
+
+Avec `m0recomp --system neogeo`, le BIOS vient de `--bios neogeo.zip`, sinon d'un `neogeo.zip` posé à côté de la
+cartouche. Il doit être celui de l'exécution qui a relevé la couverture : les banques y sont numérotées P, BIOS,
+M1 puis SM1, et sans lui les lignes son sont mal attribuées. Sans BIOS, le projet vise une couverture relevée en HLE.

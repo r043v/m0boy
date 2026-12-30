@@ -4,7 +4,7 @@
  * recovers the exact banked bytes the instruction was fetched from while the
  * low 11 bits of the address are the low bits of that offset.  The runtime
  * computes the same location from the live bank registers before each
- * dispatch.  Port instructions, EI, HALT and RETN/RETI stay with the
+ * dispatch.  Port instructions, HALT and RETN/RETI stay with the
  * interpreter, which also services interrupts and updates the banks. */
 #include "z80_emitter.h"
 #include "m0boy/cpu/z80/translate.h"
@@ -115,7 +115,7 @@ public:
         const uint32_t lo = window_low(pc);
         return static_cast<uint32_t>(pc) + length <= lo + win;
     }
-    /* the run loop watches port writes (which move the banks), EI, HALT and
+    /* the run loop watches port writes (which move the banks), HALT and
      * RETI/RETN; everything else is the translator's */
     bool may_read_wz() const override {
         auto has_bit_hl = [](const uint8_t* p, size_t n) {
@@ -141,7 +141,7 @@ public:
         return has_li(m_.bytes, m_.size) || has_li(sm1_.bytes, sm1_.size);
     }
     bool translatable(unsigned group, unsigned op) const override {
-        if (group == 0) return op != 0x76 && op != 0xfb && op != 0xd3 && op != 0xdb;
+        if (group == 0) return op != 0x76 && op != 0xd3 && op != 0xdb;
         if (group != 2) return true;
         const unsigned x = op >> 6, y = (op >> 3) & 7, z = op & 7;
         if (x == 1) return z != 0 && z != 1 && z != 5;
@@ -189,7 +189,7 @@ public:
              "    ng_z80_next_ = stop;\n"
              "    sg_stack_limit = SG_SP() - 32768u;\n"
              "    ng_z80_prepare_bus(cpu);\n"
-             "    while (cpu->cycles < stop) {\n"
+             "    while (cpu->cycles < ng_z80_next_) { /* EI with an IRQ pending pulls it in */\n"
              "        const sg_fn f = ng_z80_lookup(ng_z80_loc(cpu, cpu->pc));\n"
              "        if (!f) break;\n"
              "        f();\n"
