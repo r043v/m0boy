@@ -117,6 +117,8 @@ const std::vector<OpInfo>& huc6280_table() {
     static const std::vector<OpInfo> t = [] {
         std::vector<OpInfo> v(256);
         auto set = [&](unsigned code, Op op, Shape shape, Mode mode, unsigned cycles, unsigned len) {
+            /* 0 marks a mode the group lacks (STA #imm): BRK stays the interpreter's */
+            if (code == 0) return;
             v[code] = { op, shape, mode, uint8_t(cycles), uint8_t(len), false };
         };
         /* the eight-mode ALU groups of the 6280: imm zp zpx abs absx absy (zp) (zp,X) (zp),Y */
@@ -508,7 +510,11 @@ std::string translate(Platform& platform, std::vector<ProfileEntry> profile,
                 const bool all_out = in.has_target || !in.falls || i + 1 == r.size() ||
                                      ins.at(r[i + 1]).label;
                 in.live_out = all_out ? FNZ_ALL : live;
-                live = uint8_t((in.live_out & ~flag_writes(in.info.op)) | flag_reads(in.info.op));
+                uint8_t writes = flag_writes(in.info.op);
+                /* the HuC6280's decimal ADC and SBC leave V alone */
+                if (platform.huc6280() && (in.info.op == Op::adc || in.info.op == Op::sbc))
+                    writes &= uint8_t(~FNZ_V);
+                live = uint8_t((in.live_out & ~writes) | flag_reads(in.info.op));
                 if (in.label) live = FNZ_ALL;
             }
         }

@@ -552,7 +552,7 @@ bool PcePlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool t_z
      * PLP; when T is already known zero on every path to here, the clear
      * is dead (an entry — a label — knows nothing: t_zero starts false) */
     const bool clears_t = op != Op::set && op != Op::plp;
-    const std::string t_clear = t_zero && clears_t ? "" : " p_ &= (uint8_t)~PCE_P_T;";
+    const std::string t_clear = t_zero || !clears_t ? "" : " p_ &= (uint8_t)~PCE_P_T;";
     /* the two exits at a transfer and at a spent budget do the same thing
      * since the epilogue took the hint: one statement each is dead */
     auto budget_exit = [&](void) {

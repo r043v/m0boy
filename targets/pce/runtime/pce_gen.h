@@ -191,10 +191,11 @@ static inline uint8_t pce_bus_read_charged(int32_t *budget, uint16_t at) {
     p_ = (uint8_t)((p_ & ~(PCE_P_NZV & (lv_))) \
         | ((lv_) & PCE_P_Z ? (a_ & (m__) ? 0 : PCE_P_Z) : 0) \
         | ((m__) & (lv_) & PCE_P_NV)); } while (0)
+/* m_ the immediate mask, t_ the byte: N and V are the byte's */
 #define PCE_TST(m_, t_, lv_) do { const uint8_t m__ = (m_), t__ = (t_); \
     p_ = (uint8_t)((p_ & ~(PCE_P_NZV & (lv_))) \
         | ((lv_) & PCE_P_Z ? ((t__ & (m__)) ? 0 : PCE_P_Z) : 0) \
-        | ((m__) & (lv_) & PCE_P_NV)); } while (0)
+        | ((t__) & (lv_) & PCE_P_NV)); } while (0)
 
 #define PCE_ASL(m_, lv_) (__extension__({ unsigned r_ = (m_); \
     p_ = (uint8_t)((p_ & ~(PCE_P_NZC & (lv_))) \

@@ -1144,6 +1144,10 @@ if(BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_random.py"
                 --m0recomp "$<TARGET_FILE:m0recomp>")
     set_tests_properties(snes_random PROPERTIES TIMEOUT 900)
+    add_test(NAME pce_random
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_pce_random.py"
+                --m0recomp "$<TARGET_FILE:m0recomp>" --seeds 1,3,8)
+    set_tests_properties(pce_random PROPERTIES TIMEOUT 900)
     add_test(NAME pce_fidelity
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/pce_fidelity.py"
                 "$<TARGET_FILE:m0recomp>" "${CMAKE_CURRENT_BINARY_DIR}/pce_fidelity")

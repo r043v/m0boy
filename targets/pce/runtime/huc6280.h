@@ -64,6 +64,9 @@ void huc6280_reset(huc6280_t *cpu);
 /* run until the cycle count reaches `until` (past the last instruction
  * that spends it, as the budget goes negative) */
 void huc6280_run(huc6280_t *cpu, uint32_t until);
+/* PCE_TRACE builds: NULL, or called at each point both builds can be
+ * compared at */
+extern void (*pce_sync_trace)(uint16_t pc, uint32_t cycles, const uint8_t regs[5]);
 /* rebuild rbase/wbase from mpr[] (after TAM, or the reset) */
 /* the ROM page (8 KiB) MPR value `v` shows: a 384 KiB HuCard has 256 KiB at
  * $00-$3F (twice) and its 128 KiB tail at $40-$7F, any other card is linear.

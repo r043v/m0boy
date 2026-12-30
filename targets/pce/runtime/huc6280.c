@@ -72,11 +72,17 @@ extern void pce_trace_regs(uint8_t a, uint8_t x, uint8_t y, uint8_t s, uint8_t p
 extern void pce_trace_wram_write(uint16_t at, uint8_t v);
 #define PCE_TRACE_REGS(a,x,y,s,p,c) pce_trace_regs(a,x,y,s,p,c)
 #define PCE_TRACE_HOOK(pc) pce_trace_step(pc)
+/* `--sync-log` hook (desync syncpoints): every interpreted instruction and
+ * every entry into recompiled code, with the CPU cycle it happens at */
+void (*pce_sync_trace)(uint16_t pc, uint32_t cycles, const uint8_t regs[5]);
+#define PCE_SYNC(pc, c, a, x, y, s, p) do { if (pce_sync_trace) { \
+    const uint8_t regs_[5] = { (a), (x), (y), (s), (p) }; pce_sync_trace((pc), (c), regs_); } } while (0)
 #define PCE_TRACE_CLK(c) pce_trace_clk(c)
 #define PCE_DYN_HOOK(pc) pce_trace_dyn(pc)
 #define PCE_TRACE_WW(at, v) pce_trace_wram_write((at), (v))
 #else
 #define PCE_TRACE_HOOK(pc) ((void)0)
+#define PCE_SYNC(pc, c, a, x, y, s, p) ((void)0)
 #define PCE_TRACE_CLK(c) ((void)0)
 #define PCE_TRACE_REGS(a,x,y,s,p,c) ((void)0)
 #define PCE_DYN_HOOK(pc) ((void)0)
@@ -313,7 +319,7 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
             PCE_TRACE_HOOK(pc_);
             continue;
         }
-        PCE_TRACE_CLK(until - (uint32_t)budget); PCE_TRACE_HOOK(pc_); PCE_TRACE_REGS(a_, x_, y_, s_, p_, until - (uint32_t)budget);
+        PCE_TRACE_CLK(until - (uint32_t)budget); PCE_SYNC(pc_, until - (uint32_t)budget, a_, x_, y_, s_, p_); PCE_TRACE_HOOK(pc_); PCE_TRACE_REGS(a_, x_, y_, s_, p_, until - (uint32_t)budget);
 #if defined(PCE_TRACE) && defined(M0_COV_AVAILABLE)
         pce_cov_trace(cpu, pc_);
 #endif
@@ -521,8 +527,8 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
         case 0xE7: RMB_SMB(1); break;
         case 0xF7: RMB_SMB(1); break;
         #undef RMB_SMB
-        /* TSB/TRB: the Z from the pre-op test, the N and V from the
-         * operand itself (the mednafen core's reading) */
+        /* TSB/TRB: the Z from the byte written back, the N and V from the
+         * operand itself (the mednafen cores' reading) */
         case 0x04: { const uint16_t at_ = A_ZP(); const uint8_t m_ = rd(cpu, at_);
             p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) | ((m_ | a_) ? 0 : PCE_P_Z) | (m_ & 0xC0u));
             wr(cpu, at_, (uint8_t)(m_ | a_)); pc_ += 2; left = 6; break; }
@@ -530,10 +536,10 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
             p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) | ((m_ | a_) ? 0 : PCE_P_Z) | (m_ & 0xC0u));
             wr(cpu, at_, (uint8_t)(m_ | a_)); pc_ += 3; left = 7; break; }
         case 0x14: { const uint16_t at_ = A_ZP(); const uint8_t m_ = rd(cpu, at_);
-            p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) | ((m_ & a_) ? 0 : PCE_P_Z) | (m_ & 0xC0u));
+            p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) | ((m_ & (uint8_t)~a_) ? 0 : PCE_P_Z) | (m_ & 0xC0u));
             wr(cpu, at_, (uint8_t)(m_ & (uint8_t)~a_)); pc_ += 2; left = 6; break; }
         case 0x1C: { const uint16_t at_ = A_ABS(); const uint8_t m_ = rd(cpu, at_);
-            p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) | ((m_ & a_) ? 0 : PCE_P_Z) | (m_ & 0xC0u));
+            p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) | ((m_ & (uint8_t)~a_) ? 0 : PCE_P_Z) | (m_ & 0xC0u));
             wr(cpu, at_, (uint8_t)(m_ & (uint8_t)~a_)); pc_ += 3; left = 7; break; }
         /* TST #m,ea: BIT's flags with an immediate mask.  The zp/abs
          * operand follows the immediate byte (83 imm zp), so A_ZP()'s
@@ -819,6 +825,7 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
             pce_gen_calls++;
 #endif
             cpu->gen_until = until;
+            PCE_SYNC(cpu->pc, until - (uint32_t)budget, cpu->a, cpu->x, cpu->y, cpu->s, cpu->p);
             budget = pce_gen_enter(entry, budget);
             continue;
         }

@@ -35,6 +35,16 @@ static int state_hash; /* --state-hash: the fingerprint after every frame */
 static const char *wram_dump; /* --dump-wram FRAME FILE: WRAM's bytes then */
 static unsigned wram_dump_frame;
 static uint16_t frame[262][512];
+/* --sync-log: `sp <clock> <pc>` lines for `desync syncpoints` (the pc carries
+ * its MPR bank above bit 16), each followed by its registers */
+static FILE *sync_log;
+#ifdef PCE_TRACE
+static void sync_point(uint16_t pc, uint32_t cycles, const uint8_t r[5]) {
+    fprintf(sync_log, "sp %lu %06x\n", (unsigned long)cycles,
+            (unsigned)machine.cpu.mpr[pc >> 13] << 16 | pc);
+    fprintf(sync_log, "a=%02x x=%02x y=%02x s=%02x p=%02x\n", r[0], r[1], r[2], r[3], r[4]);
+}
+#endif
 static void on_row(void *host, unsigned line, const uint16_t *pixels, unsigned width) {
     (void)host;
     if (line < 262 && width <= 512)
@@ -207,6 +217,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input_path = argv[++i];
         else if (!strcmp(argv[i], "--coverage") && i + 1 < argc) coverage = argv[++i];
         else if (!strcmp(argv[i], "--interp")) interp = 1;
+#ifdef PCE_TRACE
+        else if (!strcmp(argv[i], "--sync-log") && i + 1 < argc) {
+            sync_log = fopen(argv[++i], "w");
+            if (!sync_log) { fprintf(stderr, "cannot write %s\n", argv[i]); return 2; }
+            pce_sync_trace = sync_point;
+        }
+#endif
         else if (!strcmp(argv[i], "--no-render")) pce_skip_render = 1;
         else if (!strcmp(argv[i], "--state-hash")) state_hash = 1;
         else if (!strcmp(argv[i], "--dump-wram") && i + 2 < argc) {
