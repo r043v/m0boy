@@ -160,11 +160,14 @@ SG_GEN_PORT_INLINE void sg_gen_port_out_const(unsigned port, uint8_t value)
  * loop compares against is seen; nonzero when control left pc. */
 static inline int sg_gen_line_wait(uint16_t pc)
 {
+    const int32_t left = (int32_t)(Z80_NEXT - Z80_CYC);
+    if (left > SG_LINE_CYCLES) { /* no event within this line: nothing to schedule */
+        Z80_CYC += SG_LINE_CYCLES;
+        return 0;
+    }
+    if (left > 0) Z80_CYC = Z80_NEXT;
     sg_sync();
     if (machine.stop) return 1;
-    int32_t left = (int32_t)(Z80_NEXT - Z80_CYC);
-    if (left > SG_LINE_CYCLES) left = SG_LINE_CYCLES;
-    if (left > 0) Z80_CYC += (uint32_t)left;
     return sg_event(pc);
 }
 
