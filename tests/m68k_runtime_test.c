@@ -129,6 +129,21 @@ int main(void) {
         CHECK("BRA IR", m68k_rd16(&cpu, 0x7ff8), code[0]);
         CHECK("BRA PC", m68k_rd32(&cpu, 0x7ffc), 0x1002);
     }
+    for (unsigned word = 0; word < 2; ++word) {
+        const uint16_t code[] = {word ? 0x6100 : 0x61fd, 0xfffd};
+        boot(code, 2);
+        cpu.sr = 0;
+        cpu.usp = 0x6000;
+        m68k_wr32(&cpu, 12, 0x2222);
+        m68k_step_interp(&cpu);
+        CHECK("BSR vector", cpu.pc, 0x2222);
+        CHECK("BSR time", cpu.cycles, 68);
+        CHECK("BSR USP", cpu.usp, 0x7ffc);
+        CHECK("BSR return", m68k_rd32(&cpu, 0x7ffc), word ? 0x1004 : 0x1002);
+        CHECK("BSR SSP", cpu.a[7], 0x5ff2);
+        CHECK("BSR target", m68k_rd32(&cpu, 0x5ff4), 0xfff);
+        CHECK("BSR PC", m68k_rd32(&cpu, 0x5ffc), 0xfff);
+    }
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */
         0x7200,                 /* moveq #0,d1       4 */

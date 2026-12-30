@@ -155,9 +155,9 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         // a flow change with no extension word consumed (Bcc.b, BRA.b, BSR.b) discards the already prefetched next word:
         // one more bus read than the instruction's own words (its wait states; the 68000 manual's read counts)
         const unsigned flush = (op & 255u) ? M68K_READ_WAIT(m) : 0u;
-        if (cc == 1u) { m68k_push32(m, m->pc); m68k_spend(m, flush); m->pc = target; return; }
-        if (cc && !m68k_cc(m, cc)) return;
-        m68k_spend(m, (cc ? (unsigned)(int)m68k_branch_taken(op) : 0u) + flush);
+        if (cc == 1u) { m68k_push32(m, m->pc); if (m->fault) return; }
+        if (cc > 1u && !m68k_cc(m, cc)) return;
+        m68k_spend(m, (cc > 1u ? (unsigned)(int)m68k_branch_taken(op) : 0u) + flush);
         if (target & 1u) {
             m68k_spend(m, 50u);
             m68k_branch_error(m, op, start + 2u, target);

@@ -254,12 +254,13 @@ static inline void m68k_exception(M68kMachine *m, unsigned vector, uint32_t pc) 
     if (!m->fault) m->pc = m68k_rd32(m, vector * 4u);
 }
 
-/* Odd BRA/Bcc destination. The failed fetch uses the original program space.
+/* Odd BRA/Bcc/BSR destination. The failed fetch uses the original program space.
  * The caller has already charged the taken branch and 50 extra clocks. */
 static __attribute__((noinline, cold, unused)) void m68k_branch_error(
         M68kMachine *m, uint16_t op, uint32_t pc, uint32_t target) {
     const uint16_t status = (uint16_t)((op & 0xffe0u) | 0x12u | ((m->sr & M68K_S) ? 4u : 0u));
-    m68k_exception_frame(m, pc);
+    /* BSR has already pushed its return address and advanced PC to the target. */
+    m68k_exception_frame(m, (op >> 8) == 0x61u ? target : pc);
     if (m->fault) return;
     m68k_push16(m, op);
     if (m->fault) return;

@@ -282,7 +282,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         if (cc == 0) in.falls = false;
         if (code) *code = "";
         in.next = at;
-        return cc != 1u || !(in.target & 1u);
+        return true;
     }
     case 5:
         if ((op & 0x00c0u) == 0x00c0u) {
@@ -844,7 +844,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
     /* the interpreter's wait loop detection sees every short backward branch once (m68k_wait.h) */
     const auto branch = [&](const Ins &in) {
         std::string s;
-        if ((in.target & 1u) && ((in.op >> 8) & 15u) != 1u)
+        if (in.target & 1u)
             return "fc_ += 50u; M68K_FLUSH(); m->sr = sr_; m68k_branch_error(m, " + hx(in.op) +
                    ", " + hx(in.addr + 2u) + ", " + hx(in.target) + "); goto dyn;";
         if (form.wait_loops && in.target <= in.addr && in.addr - in.target < 48u)
