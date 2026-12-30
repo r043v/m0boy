@@ -130,16 +130,17 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         if (!prg_size || prg_size > 0x20000u)
             throw std::runtime_error("Unsupported NES cartridge (" + std::to_string(prg_size) +
                                      " bytes of PRG; 16-128 KiB NROM or UxROM only): " + cartridge.string());
-        if (mapper != 0 && mapper != 2)
+        if (mapper != 0 && mapper != 2 && mapper != 3)
             throw std::runtime_error("Unsupported NES mapper " + std::to_string(mapper) +
-                                     " (NROM 0 or UxROM 2 only): " + cartridge.string());
+                                     " (NROM 0, UxROM 2 or CNROM 3 only): " + cartridge.string());
         if (prg_size > 32768u && mapper != 2)
             throw std::runtime_error("PRG over 32 KiB needs UxROM (mapper 2): " + cartridge.string());
-        if (chr_size != 0 && chr_size != 8192u)
+        const bool chr_banked = mapper == 3 && chr_size <= 0x200000u && !(chr_size & (chr_size - 1u));
+        if (chr_size != 0 && chr_size != 8192u && !chr_banked)
             throw std::runtime_error("Unsupported NES cartridge (" + std::to_string(chr_size) +
-                                     " bytes of CHR; 8 KiB ROM or none (CHR-RAM) only): " + cartridge.string());
+                                     " bytes of CHR; 8 KiB ROM, none (CHR-RAM) or a CNROM power of two only): " + cartridge.string());
         const bool chr_ram = chr_size == 0;
-        std::vector<uint8_t> prg(prg_size), chr(chr_ram ? 0u : 8192u);
+        std::vector<uint8_t> prg(prg_size), chr(chr_ram ? 0u : chr_size);
         file.read(reinterpret_cast<char*>(prg.data()), prg_size);
         if (file.gcount() != (std::streamsize)prg_size)
             throw std::runtime_error("Truncated cartridge: " + cartridge.string());
@@ -184,7 +185,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         config << "#pragma once\n"
                << (ext_rom ? "#define M0_ROM_EXTERNAL 1\n" : "")
                << "#define NES_PRG_SIZE " << prg_size << "u\n"
-               << "#define NES_CHR_SIZE 8192u\n"
+               << "#define NES_CHR_SIZE " << (chr_ram ? 8192u : chr_size) << "u\n"
                << "#define NES_CHR_RAM " << (chr_ram ? 1 : 0) << "\n"
                << "#define NES_VERTICAL_MIRROR " << (header[6] & 1) << "\n"
                << "#define NES_NO_PRG_RAM " << ((header[6] & 0x02) ? 0 : 1) << "\n"

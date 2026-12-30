@@ -605,11 +605,41 @@ def unrom(work):
     return reference
 
 
+def cnrom(work):
+    """the picture ROM as a CNROM cartridge, its tile in CHR bank 1: the
+    bank write brings it back, without it the tile is blank"""
+    frames = ("--frames", "120")
+    pictures = {}
+    for bank in (0, 1):
+        prg = bytearray(PRG)
+        prg[0x1000:0x1008] = bytes([0xA9, bank, 0x8D, 0x00, 0x80, 0x4C, 0x00, 0x80])  # LDA/STA $8000, JMP
+        prg[-4:-2] = bytes([0x00, 0x90])                                             # reset: $9000
+        rom = work / f"cnrom{bank}.nes"
+        rom.write_bytes(bytes([0x4E, 0x45, 0x53, 0x1A, 2, 2, 0x31, 0x00] + [0] * 8) +
+                        bytes(prg) + bytes(8192) + bytes(CHR))
+        host = project(rom, work / f"cnrom{bank}-interp", "--nes-interp")
+        reference = run_hash(run(host, *frames, "--ppm", work / f"cnrom{bank}.ppm"))
+        pictures[bank] = (work / f"cnrom{bank}.ppm").read_bytes()
+    nrom = work / "cnrom-nrom.ppm"
+    run(project(work / "synthetic.nes", work / "cnrom-nrom", "--nes-interp"), *frames, "--ppm", nrom)
+    assert pictures[1] == nrom.read_bytes(), "CHR bank 1 does not give the NROM picture"
+    assert pictures[0] != pictures[1], "the CHR bank write changed nothing"
+    host = project(work / "cnrom1.nes", work / "cnrom-precise", "--meta-precise")
+    assert run_hash(run(host, *frames)) == reference, "CNROM: precise != interpreter"
+    state = work / "cnrom.state"
+    run(host, "--frames", "60", "--save-state", state)
+    resumed = run(host, "--frames", "60", "--load-state", state, "--ppm", work / "cnrom-resumed.ppm")
+    assert run_hash(resumed) == reference, "CNROM state did not resume precisely"
+    assert (work / "cnrom-resumed.ppm").read_bytes() == pictures[1], "CNROM state lost the CHR bank"
+    return reference
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix="nes_e2e_"))
     h = picture(work)
     r = recompiler(work)
     u = unrom(work)
+    cnrom(work)
     p = pokitto(work)
     print("ok: NES e2e (picture stable", h + "; recompiled precise = interpreter", r + ", static and profiled; UNROM",
           u + "; Pokitto", p + ")")

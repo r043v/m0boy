@@ -347,6 +347,15 @@ void nes_ppu_state_loaded(nes_ppu_t *ppu) {
 #endif
 }
 
+void nes_ppu_set_chr(nes_ppu_t *ppu, const uint8_t *chr) {
+    if (ppu->chr == chr) return;
+    ppu->chr = chr;
+    nt_writes++; /* the cached tile row points into the old bank */
+#ifdef NES_VIDEO_CAPTURE
+    memset(nes_chr_dirty, 1, sizeof nes_chr_dirty);
+#endif
+}
+
 static void nes_ppu_tile_row(const nes_ppu_t *ppu) {
     const unsigned v = ppu->v;
     unsigned cx = v & 31;

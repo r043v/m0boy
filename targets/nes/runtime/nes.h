@@ -56,7 +56,9 @@ typedef struct {
                             * $2007 (ROM cartridges leave the board's) */
     const uint8_t *prg;
     uint32_t prg_size;
-    const uint8_t *chr;
+    const uint8_t *chr;     /* the 8 KiB the PPU sees */
+    const uint8_t *chr_base; /* CHR-ROM; over 8 KiB, CNROM switches it */
+    uint8_t chr_banks, chr_bank;
     uint8_t input;         /* the host writes it before each frame */
     uint8_t input2;        /* the second controller, same bit order (0: nothing pressed) */
     uint8_t shift[2];      /* the controllers' serial shifters */

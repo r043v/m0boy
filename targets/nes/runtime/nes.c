@@ -69,6 +69,11 @@ void nes_bus_write(uint16_t at, uint8_t value) {
             const unsigned banks = (unsigned)(nes->prg_size / 16384u);
             nes->cpu.bank = (uint8_t)(value & (banks - 1));
             nes->cpu.bank_base = (uint32_t)nes->cpu.bank * 16384u;
+        } else if (nes->chr_banks > 1) {
+            /* CNROM: the value picks the 8 KiB CHR bank */
+            nes->chr_bank = (uint8_t)(value & (nes->chr_banks - 1));
+            nes->chr = nes->chr_base + nes->chr_bank * 8192u;
+            nes_ppu_set_chr(&nes->ppu, nes->chr);
         }
         return;
     }
@@ -122,6 +127,9 @@ void nes_init(const uint8_t *prg, uint32_t prg_bytes,
     } else {
         nes->chr = chr;
     }
+    nes->chr_base = nes->chr;
+    nes->chr_banks = (uint8_t)(chr_is_ram ? 1u : chr_bytes / 8192u);
+    nes->chr_bank = 0;
     /* the CPU's fast paths (6502.c): RAM, the two PRG windows */
     nes->cpu.ram = nes->ram;
     nes->cpu.prg = prg;
@@ -175,7 +183,7 @@ void nes_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, 
      * live cartridge, frontend callbacks and memory allocations own them. */
     uint8_t *ram = nes->cpu.ram, *nametable = nes->ppu.nametable;
     uint8_t *palette = nes->ppu.palette, *oam = nes->ppu.oam;
-    const uint8_t *prg = nes->prg, *chr = nes->chr;
+    const uint8_t *prg = nes->prg, *chr = nes->chr_base;
     uint16_t *panel_out = nes->ppu.panel_out;
     void (*panel)(void *, unsigned) = nes->ppu.panel;
 #ifdef NES_PPU_REFERENCE
@@ -188,11 +196,12 @@ void nes_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, 
         nes->cpu.ram = ram;
         nes->cpu.prg = prg;
         nes->prg = prg;
-        nes->chr = chr;
+        nes->chr_base = chr;
+        nes->chr = chr + nes->chr_bank * 8192u;
         nes->ppu.nametable = nametable;
         nes->ppu.palette = palette;
         nes->ppu.oam = oam;
-        nes->ppu.chr = chr;
+        nes->ppu.chr = nes->chr;
         nes->ppu.panel_out = panel_out;
         nes->ppu.panel = panel;
         nes->ppu.host = nes;

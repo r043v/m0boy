@@ -69,6 +69,8 @@ typedef struct {
 } nes_ppu_t;
 
 void nes_ppu_reset(nes_ppu_t *ppu);
+/* A cartridge CHR bank switch: the patterns under $2000 change at once. */
+void nes_ppu_set_chr(nes_ppu_t *ppu, const uint8_t *chr);
 uint8_t nes_ppu_read(nes_ppu_t *ppu, unsigned reg);
 void nes_ppu_write(nes_ppu_t *ppu, unsigned reg, uint8_t value);
 /* One scanline: sets vblank/sprite0 at their lines, renders y < 240 when
