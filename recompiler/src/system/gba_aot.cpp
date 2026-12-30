@@ -741,6 +741,43 @@ void gba_aot_changed(GbaBus *g, uint32_t pc, unsigned size)
     gba_fetched(g, pc, size);
 }
 
+/* GBA_EXIT_STATS: where the translated code hands back to the dispatcher. */
+#ifdef GBA_EXIT_STATS
+#include <stdlib.h>
+#define EXITS (1u << 20)
+static struct { uint32_t pc; uint64_t count; } exits[EXITS];
+static uint64_t exit_kind[3], exit_total;
+
+static void exit_count(uint32_t pc, unsigned result)
+{
+    uint32_t i = (pc * 2654435761u) >> 12;
+    exit_kind[result == AOT_AGAIN ? 0 : result == AOT_MISS ? 2 : 1]++;
+    exit_total++;
+    for (unsigned n = 0; n < 64; n++, i = (i + 1) & (EXITS - 1)) {
+        if (!exits[i].count) exits[i].pc = pc;
+        if (exits[i].pc == pc) { exits[i].count++; return; }
+    }
+}
+
+static int exit_order(const void *a, const void *b)
+{
+    const uint64_t x = *(const uint64_t *)((const char *)a + 8), y = *(const uint64_t *)((const char *)b + 8);
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+static void exit_report(FILE *out)
+{
+    qsort(exits, EXITS, sizeof exits[0], exit_order);
+    fprintf(out, "exits=%llu again=%llu leave=%llu miss=%llu\n", (unsigned long long)exit_total,
+            (unsigned long long)exit_kind[0], (unsigned long long)exit_kind[1], (unsigned long long)exit_kind[2]);
+    for (unsigned i = 0; i < 32 && exits[i].count; i++)
+        fprintf(out, "exit %08x %llu\n", exits[i].pc, (unsigned long long)exits[i].count);
+}
+#else
+#define exit_count(pc, result) ((void)0)
+#define exit_report(out) ((void)0)
+#endif
+
 void gba_aot_run(GbaBus *g)
 {
     Armv4tState *cpu = &g->cpu;
@@ -749,6 +786,7 @@ void gba_aot_run(GbaBus *g)
     do {
         GbaRegion region = find(g, cpu->r[15], (cpu->cpsr & A4_T) != 0);
         result = region ? region(g) : AOT_MISS;
+        exit_count(cpu->r[15], result);
     } while (result == AOT_AGAIN);
     if (gba_aot_missed && result == AOT_MISS) gba_code_add(gba_aot_missed, g);
 }
@@ -758,6 +796,7 @@ void gba_aot_report(FILE *out, const GbaBus *g)
     uint64_t rest = g->steps - gba_aot_steps;
     fprintf(out, "recompiled=%llu interpreted=%llu (%.4f %%)\n", (unsigned long long)gba_aot_steps,
             (unsigned long long)rest, g->steps ? 100.0 * (double)rest / (double)g->steps : 0.0);
+    exit_report(out);
 }
 )GBATPL";
 
