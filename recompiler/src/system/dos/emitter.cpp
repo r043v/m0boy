@@ -356,52 +356,45 @@ Ins Emitter::make_ins(uint32_t at, const x86::Insn& x) const {
     auto rel_target = [&]() -> uint32_t {
         return (uint32_t)((int64_t)in.next + (int64_t)x.rel);
     };
-    if (x.ext) {
-        if (op >= 0x80 && op <= 0x8f) {
-            in.falls = true; in.jcc = true; in.has_target = true;
-            in.target = rel_target();
-            if (!x.operand32) in.target &= 0xffffu;
-        } else if (op == 0xb6 || op == 0xb7 || op == 0xbe || op == 0xbf || op == 0xaf) {
-            in.falls = true;
-        } else {
-            in.falls = true;
-            in.translatable = false;
-        }
+    if (x.ext && !(op >= 0x80 && op <= 0x8f)) {
+        in.falls = true;
+        if (op != 0xb6 && op != 0xb7 && op != 0xbe && op != 0xbf && op != 0xaf) in.translatable = false;
         return in;
     }
     if (x.string_op) {
         in.falls = true;
         return in;
     }
-    switch (op) {
-    case 0x70: case 0x71: case 0x72: case 0x73:
-    case 0x74: case 0x75: case 0x76: case 0x77:
-    case 0x78: case 0x79: case 0x7a: case 0x7b:
-    case 0x7c: case 0x7d: case 0x7e: case 0x7f:
-        in.falls = true; in.jcc = true; in.has_target = true; in.target = rel_target(); break;
-    case 0xeb: case 0xe9:
-        in.falls = false; in.jmp = true; in.has_target = true; in.target = rel_target(); break;
-    case 0xea:
-        in.falls = false; in.jmp = true; in.translatable = false; break;
-    case 0x9a:
-        in.falls = true; in.translatable = false; break;
-    case 0xe8:
-        in.falls = true; in.call = true; in.has_target = true; in.target = rel_target(); break;
-    case 0xc3: case 0xc2:
-        in.falls = false; in.ret = true; break;
-    case 0xcb: case 0xca: case 0xcf:
-        in.falls = false; in.translatable = false; break;
-    case 0xcc: case 0xce:
-        in.falls = true; in.translatable = false; break;
-    case 0xf4:
-        in.falls = false; in.translatable = false; break;
-    case 0xff:
-        if (x.reg == 2) { in.falls = true; in.call = true; }
-        else if (x.reg == 4) { in.falls = false; in.jmp = true; }
-        else if (x.reg == 3 || x.reg == 5 || x.reg == 7) { in.translatable = false; if (x.reg == 5) in.falls = false; }
-        else if (x.reg == 6) in.falls = true;
+    switch (x86::flow(x)) {
+    case x86::Flow::Jcc:
+        in.falls = true; in.jcc = true; in.has_target = true; in.target = rel_target();
+        if (x.ext && !x.operand32) in.target &= 0xffffu;
         break;
+    case x86::Flow::Jmp:
+        in.falls = false; in.jmp = true; in.has_target = true; in.target = rel_target(); break;
+    case x86::Flow::JmpFar:
+        in.falls = false; in.jmp = true; in.translatable = false; break;
+    case x86::Flow::CallFar:
+        in.falls = true; in.translatable = false; break;
+    case x86::Flow::Call:
+        in.falls = true; in.call = true; in.has_target = true; in.target = rel_target(); break;
+    case x86::Flow::Ret:
+        in.falls = false; in.ret = true; break;
+    case x86::Flow::RetFar: case x86::Flow::Iret: case x86::Flow::Halt:
+        in.falls = false; in.translatable = false; break;
+    case x86::Flow::Int:
+        if (op != 0xcd) { in.falls = true; in.translatable = false; }
+        break;
+    case x86::Flow::CallInd:
+        in.falls = true; in.call = true; break;
+    case x86::Flow::JmpInd:
+        in.falls = false; in.jmp = true; break;
+    case x86::Flow::CallFarInd:
+        in.translatable = false; break;
+    case x86::Flow::JmpFarInd:
+        in.falls = false; in.translatable = false; break;
     default:
+        if (op == 0xff && x.reg == 7) in.translatable = false;
         break;
     }
     return in;

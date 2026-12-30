@@ -31,6 +31,31 @@ bool string_primitive(uint8_t op) {
 
 } // namespace
 
+Flow flow(const Insn& x) {
+    if (x.ext) return x.ext_op >= 0x80 && x.ext_op <= 0x8f ? Flow::Jcc : Flow::Next;
+    const uint8_t op = x.op;
+    if (op >= 0x70 && op <= 0x7f) return Flow::Jcc;
+    if (op >= 0xe0 && op <= 0xe3) return Flow::Loop;
+    switch (op) {
+    case 0xe9: case 0xeb: return Flow::Jmp;
+    case 0xea: return Flow::JmpFar;
+    case 0xe8: return Flow::Call;
+    case 0x9a: return Flow::CallFar;
+    case 0xc2: case 0xc3: return Flow::Ret;
+    case 0xca: case 0xcb: return Flow::RetFar;
+    case 0xcf: return Flow::Iret;
+    case 0xcc: case 0xcd: case 0xce: return Flow::Int;
+    case 0xf4: return Flow::Halt;
+    case 0xff:
+        if (x.reg == 2) return Flow::CallInd;
+        if (x.reg == 3) return Flow::CallFarInd;
+        if (x.reg == 4) return Flow::JmpInd;
+        if (x.reg == 5) return Flow::JmpFarInd;
+        return Flow::Next;
+    default: return Flow::Next;
+    }
+}
+
 bool decode(const uint8_t* image, size_t size, uint32_t offset, Insn& out, bool flat) {
     out = Insn{};
     out.offset = offset;

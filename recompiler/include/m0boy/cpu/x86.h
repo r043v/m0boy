@@ -57,6 +57,14 @@ struct Insn {
     bool string_op = false;       /* one of the string primitives */
 };
 
+/* What an instruction does to the control flow, shared by the translators.
+ * RET/CALL/JMP are named by form; each translator decides what it follows. */
+enum class Flow : uint8_t {
+    Next, Jcc, Loop, Jmp, JmpFar, JmpInd, JmpFarInd, Call, CallFar, CallInd, CallFarInd,
+    Ret, RetFar, Iret, Int, Halt
+};
+Flow flow(const Insn& x);
+
 /* `flat` selects the DOS 32-bit protected flat mode (prefixes 66/67/64/65,
  * 32-bit ModRM/SIB/displacements/immediates and the 0f subset); without it
  * the decoder keeps the V30MZ's 16-bit forms. */

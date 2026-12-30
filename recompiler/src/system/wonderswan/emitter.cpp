@@ -328,59 +328,36 @@ Ins Emitter::make_ins(uint32_t off, const x86::Insn& x) const {
         return map_.off_of_linear(linear, target) && target < rom_.size();
     };
 
-    if (op >= 0x70 && op <= 0x7f) {
+    auto relative = [&]() {
+        if (!rel_target(x.rel, in.target_off)) in.target_dynamic = true;
+        else in.has_target = true;
+    };
+    auto far = [&]() {
+        const uint32_t linear = (((uint32_t)x.far_seg << 4) + x.far_off) & 0xfffffu;
+        if (map_linear_target(linear, in.target_off)) in.has_target = true;
+        else in.target_dynamic = true;
+    };
+    auto leave = [&](bool falls) { in.falls = falls; in.exits_region = true; in.target_dynamic = true; };
+    switch (x86::flow(x)) {
+    case x86::Flow::Jcc:
         in.falls = true;
-        if (x.rep == 0) {
-            if (!rel_target(x.rel, in.target_off)) in.target_dynamic = true;
-            else in.has_target = true;
-        }
         if (x.rep) in.translatable = false;
-    } else if (op >= 0xe0 && op <= 0xe3) {
-        in.falls = true;
-        if (!rel_target(x.rel, in.target_off)) in.target_dynamic = true;
-        else in.has_target = true;
-    } else if (op == 0xeb || op == 0xe9) {
+        else relative();
+        break;
+    case x86::Flow::Loop: in.falls = true; relative(); break;
+    case x86::Flow::Jmp:
         in.falls = false;
-        if (!rel_target(x.rel, in.target_off)) in.target_dynamic = true;
-        else in.has_target = true;
+        relative();
         if (in.has_target && in.target_off == off) in.spin_self = true;
-    } else if (op == 0xea) {
-        in.falls = false;
-        in.exits_region = true;
-        uint32_t linear = (((uint32_t)x.far_seg << 4) + x.far_off) & 0xfffffu;
-        if (map_linear_target(linear, in.target_off)) in.has_target = true;
-        else in.target_dynamic = true;
-    } else if (op == 0x9a) {
-        in.falls = true;
-        in.exits_region = true;
-        uint32_t linear = (((uint32_t)x.far_seg << 4) + x.far_off) & 0xfffffu;
-        if (map_linear_target(linear, in.target_off)) in.has_target = true;
-        else in.target_dynamic = true;
-    } else if (op == 0xe8) {
-        in.falls = true;
-        in.exits_region = true;
-        if (!rel_target(x.rel, in.target_off)) in.target_dynamic = true;
-        else in.has_target = true;
-        if (in.has_target) in.has_target = true;
-    } else if (op == 0xc2 || op == 0xc3 || op == 0xca || op == 0xcb || op == 0xcf) {
-        in.falls = false;
-        in.exits_region = true;
-        in.target_dynamic = true;
-    } else if (op == 0xcc || op == 0xcd || op == 0xce) {
-        in.falls = true; /* the return site is reachable through IRET */
-        in.exits_region = true;
-        in.target_dynamic = true;
-    } else if (op == 0xff) {
-        unsigned reg = x.reg;
-        if (reg == 2 || reg == 3) {
-            in.falls = true;
-            in.exits_region = true;
-            in.target_dynamic = true;
-        } else if (reg == 4 || reg == 5) {
-            in.falls = false;
-            in.exits_region = true;
-            in.target_dynamic = true;
-        }
+        break;
+    case x86::Flow::JmpFar: in.falls = false; in.exits_region = true; far(); break;
+    case x86::Flow::CallFar: in.falls = true; in.exits_region = true; far(); break;
+    case x86::Flow::Call: in.falls = true; in.exits_region = true; relative(); break;
+    case x86::Flow::Ret: case x86::Flow::RetFar: case x86::Flow::Iret: leave(false); break;
+    case x86::Flow::Int: leave(true); break; /* the return site is reachable through IRET */
+    case x86::Flow::CallInd: case x86::Flow::CallFarInd: leave(true); break;
+    case x86::Flow::JmpInd: case x86::Flow::JmpFarInd: leave(false); break;
+    default: break;
     }
     /* privileged/control-side effects that end the region */
     if (is_port_io(op) && !(port_ && quiet_io(x)))
