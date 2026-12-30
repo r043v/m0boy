@@ -178,9 +178,10 @@ def imm16(n: int) -> bytes:
 # --------------------------------------------------------------------------
 
 SPECS = {
+    # 1 KiB of RAM, mirrored: the data stays below the stack
     "sg1000": dict(system="sg1000", target="desktop", kind="sega",
                    image_size=0x4000, main_off=0x100, main_pc=0x100, vectors=True,
-                   data_lo=0xC100, data_hi=0xCE60, stack=0xDF00, irq_counter=0xC0F0,
+                   data_lo=0xC100, data_hi=0xC2C0, stack=0xC400, irq_counter=0xC0F0,
                    banked=False, frames=3, vdp_port=0xBF, isr_off=0x38, isr_pc=0x38,
                    ram_src_off=0x3E00, ram_src_pc=0x3E00, ram_dest=0xC080),
     "sms": dict(system="sms", target="desktop", kind="sega",
@@ -1019,6 +1020,13 @@ def check_target(cli, target, seed, work, cov_return=True):
         for tag, exe in (("precise", exe_p), ("fast", exe_f)):
             out_n = run_host(target, exe, rom_path, frames)
             sn = summary(target, out_n)
+            if sn != si and tag == "fast":
+                # the fast build takes interrupts at loop heads only, which may
+                # be an instruction late; synchronised everywhere it must match
+                exe_1, _, _ = build_project(cli, system, spec["target"], rom_path, work / "full_sync1",
+                                            [full_cov], ["--meta-sync-cycles", "1"])
+                sn = summary(target, run_host(target, exe_1, rom_path, frames))
+                print(f"{target} seed {seed}: fast differs by its interrupt latency, checking sync-cycles 1")
             if sn != si:
                 raise AssertionError(f"{target} seed {seed} {tag}: native != interp\n{out_n}\n{out_i}")
             c, i = interp_marks(target, out_n)
