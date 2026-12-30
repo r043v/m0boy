@@ -413,6 +413,32 @@ static void test_wake(void) {
     if (f) fclose(f);
 }
 
+static void test_gpgx_vdp_phase(void) {
+    for (unsigned phase = 0; phase < 7; ++phase) {
+        boot();
+        md.mul_fixed = md.exact_clock = 0;
+        md.gpgx_bus = 1;
+        md.line_master = 3420;
+        md.clock_off = phase;
+        reg(1, 0x44);
+        reg(12, 0);
+        /* 488 * 7 = 3416, four master clocks before line zero. */
+        md.frame_cycles = 488;
+        CHECK("GPGX HV rollover", md_full_read16(&md, 0xc00008), phase < 4 ? 0xff84 : 0x0085);
+        CHECK("GPGX blanking", md_full_read16(&md, 0xc00004) & 8, phase < 4 ? 8 : 0);
+
+        /* The first H32 slot is at 3420 + 230 = 521 * 7 + 3. */
+        md.line = 1;
+        md.frame_cycles = 521;
+        command(5, 0);
+        data(0);
+        CHECK("GPGX FIFO next slot", md.fifo_ready[0], phase < 3 ? 3650 : 3930);
+        data(0); data(0); data(0);
+        data(0);
+        CHECK("GPGX FIFO stall", md.frame_cycles, phase < 3 ? 522 : 561);
+    }
+}
+
 static unsigned phase_seen;
 static void check_deadline(void *user, const MdFull *m) {
     (void)user;
@@ -462,6 +488,7 @@ int main(void) {
     test_unused_space();
     test_z80_bus_wait();
     test_gpgx_clock();
+    test_gpgx_vdp_phase();
     printf("megadrive_full_bus: %d failure(s)\n", failures);
     return failures != 0;
 }

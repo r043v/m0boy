@@ -99,9 +99,13 @@ static uint8_t pad_read(MdFull *m) {
     return v;
 }
 
-/* The VDP line under the beam: the frame starts at the V-int, on the first line after the active display. */
+/* Use the same sub-cycle phase as the GPGX line scheduler. */
+static uint32_t vdp_master_time(const MdFull *m) {
+    return m->frame_cycles * 7u + (md_gpgx_clock(m) ? m->clock_off : 0u);
+}
+
 static unsigned vdp_line(const MdFull *m) {
-    return (m->frame_cycles * 7u / (m->line_master ? m->line_master : 3420u) + (m->gpgx_bus ? md_frame_lines(m) - 1 : md_active_lines(m))) % md_frame_lines(m);
+    return (vdp_master_time(m) / (m->line_master ? m->line_master : 3420u) + (m->gpgx_bus ? md_frame_lines(m) - 1 : md_active_lines(m))) % md_frame_lines(m);
 }
 
 static uint16_t vdp_status(const MdFull *m) {
@@ -117,7 +121,7 @@ static uint16_t vdp_status(const MdFull *m) {
  * steps (H $A5, H32 $85) is from other emulators' descriptions, not from the documents at hand. */
 static uint16_t vdp_hv(const MdFull *m) {
     const uint32_t lm = m->line_master ? m->line_master : 3420u;
-    const uint32_t master = m->frame_cycles * 7u;
+    const uint32_t master = vdp_master_time(m);
     const unsigned line = (master / lm + (m->gpgx_bus ? md_frame_lines(m) - 1 : md_active_lines(m))) % md_frame_lines(m);
     const unsigned h40 = m->vdp_reg[12] & 1u, total = h40 ? 210u : 171u;
     unsigned h = (unsigned)((master % lm) * total / lm) + (h40 ? 0xa5u : 0x85u);
@@ -487,7 +491,7 @@ static void fifo_write(MdFull *m) {
     }
     if (!(m->vdp_reg[1] & 0x40) || m->line > md_active_lines(m)) return;
     unsigned head = m->fifo_head;
-    uint32_t now = m->frame_cycles * 7u;
+    uint32_t now = vdp_master_time(m);
     if (now < m->fifo_ready[head]) {
         unsigned wait = (m->fifo_ready[head] - now + 6) / 7;
         m->cycles += wait;

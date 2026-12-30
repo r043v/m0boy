@@ -79,7 +79,7 @@ typedef struct MdFull {
     /* Optional: every YM2612 data write, with the FM sample it precedes. */
     void (*ym_log)(void *user, uint64_t sample, unsigned bank, uint8_t reg, uint8_t value);
     void *ym_log_user;
-    uint8_t exact_clock, clock_off;        /* DP_MD_CLOWN_CLOCK=exact: master-clock bookkeeping of the reference (frame 895780, carry in master units) */
+    uint8_t exact_clock, clock_off;        /* Exact ClownMDEmu mode and master-clock carry shared with GPGX */
     void (*phase_hook)(void *user, const struct MdFull *m); uint16_t phase_line, phase_cycle; uint8_t phase_on_vint; /* optional: called once per frame, phase_cycle cycles into line phase_line */
     uint16_t line_master;                  /* master clocks per line (3420; 3419 with DP_MD_CLOWN_CLOCK, the reference core's 60 Hz frame) */
     uint32_t gdma_rem, gtrip_frame, gdma_done; uint8_t gdma_type, gens_dma;   /* DP_MD_GENS_DMA: Gens' per-line DMA drain (words left, destination type) */
@@ -183,6 +183,10 @@ typedef struct {
 } MdLineCtx;
 void md_full_line_ctx(const MdFull *m, MdLineCtx *c);
 void md_full_render_line565_ctx(const MdFull *m, const MdLineCtx *c, unsigned y, uint16_t *row);
+static inline int md_gpgx_clock(const MdFull *m) {
+    return m->gpgx_bus && !m->exact_clock && m->line_master == 3420u;
+}
+
 #define MD_PAL 1u
 #define MD_SCREEN_240 2u
 static inline unsigned md_frame_lines(const MdFull *m) { return m->mul_fixed & MD_PAL ? 313u : 262u; }
