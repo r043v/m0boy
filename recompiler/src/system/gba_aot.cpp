@@ -398,7 +398,7 @@ FixedMemory fixed_memory(int mode, uint32_t pc, uint32_t word, const Constants& 
         const bool store = t.op == A4_STR || t.op == A4_STRB || t.op == A4_STRH;
         if ((!f.load && !store) || t.rd >= 15 || !t.pre || t.writeback || t.user) return f;
         f.size = (t.op == A4_LDR || t.op == A4_STR) ? 4 :
-                 (t.op == A4_LDRH || t.op == A4_STRH || t.op == A4_LDRSB || t.op == A4_LDRSH) ? 2 : 1;
+                 (t.op == A4_LDRH || t.op == A4_STRH || t.op == A4_LDRSH) ? 2 : 1;
         f.sign = t.op == A4_LDRSB || t.op == A4_LDRSH;
         f.rd = t.rd;
         if (t.rn == 15) { base = pc + 8; have_base = true; }
@@ -422,7 +422,7 @@ FixedMemory fixed_memory(int mode, uint32_t pc, uint32_t word, const Constants& 
         const bool store = t.op == T4_STR || t.op == T4_STRB || t.op == T4_STRH;
         if ((!f.load && !store) || t.rd >= 15) return f;
         f.size = (t.op == T4_LDR || t.op == T4_STR) ? 4 :
-                 (t.op == T4_LDRH || t.op == T4_STRH || t.op == T4_LDRSB || t.op == T4_LDRSH) ? 2 : 1;
+                 (t.op == T4_LDRH || t.op == T4_STRH || t.op == T4_LDRSH) ? 2 : 1;
         f.sign = t.op == T4_LDRSB || t.op == T4_LDRSH;
         f.rd = t.rd;
         if (t.rn == 15) { base = (pc + 4) & ~3u; have_base = true; }

@@ -454,7 +454,7 @@ inline std::string emit_arm_function_body(const ArmFunctionPlan& plan, const Arm
             const bool store = t.op == A4_STR || t.op == A4_STRB || t.op == A4_STRH;
             const bool sign = t.op == A4_LDRSB || t.op == A4_LDRSH;
             const unsigned size = (t.op == A4_LDR || t.op == A4_STR) ? 4 :
-                                  (t.op == A4_LDRH || t.op == A4_STRH || t.op == A4_LDRSB || t.op == A4_LDRSH) ? 2 : 1;
+                                  (t.op == A4_LDRH || t.op == A4_STRH || t.op == A4_LDRSH) ? 2 : 1;
             const std::string base = t.rn == 15 ? fmt("0x%08xu", pc + 8) : fmt("r[%u]", unsigned(t.rn));
             std::string offset;
             if (t.rm == A4_NONE) offset = fmt("0x%xu", t.imm);
@@ -695,7 +695,7 @@ inline std::string emit_thumb_function_body(const ArmFunctionPlan& plan, const A
             const bool store = t.op == T4_STR || t.op == T4_STRB || t.op == T4_STRH;
             const bool sign = t.op == T4_LDRSB || t.op == T4_LDRSH;
             const unsigned size = (t.op == T4_LDR || t.op == T4_STR) ? 4 :
-                                  (t.op == T4_LDRH || t.op == T4_STRH || t.op == T4_LDRSB || t.op == T4_LDRSH) ? 2 : 1;
+                                  (t.op == T4_LDRH || t.op == T4_STRH || t.op == T4_LDRSH) ? 2 : 1;
             const std::string base = t.rn == 15 ? fmt("0x%08xu", (pc + 4) & ~3u) : fmt("r[%u]", unsigned(t.rn));
             const std::string offset = t.rm == T4_NONE ? fmt("0x%xu", (uint32_t)t.imm) : fmt("r[%u]", unsigned(t.rm));
             out += "    {\n";
