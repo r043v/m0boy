@@ -69,6 +69,64 @@ void nes_axrom_write(uint8_t value) {
     nes_ppu_set_mirroring(&nes->ppu, 2u + ((value >> 4) & 1u));
 }
 
+/* MMC1 (SxROM to 256 KiB): a serial port, four 5-bit registers.  CHR-RAM
+ * boards keep their 8 KiB in order.  Not modelled: the write ignored when it
+ * follows another in the same instruction, PRG-RAM disable, SUROM. */
+#if NES_MAPPER == 1
+static M0_TL uint8_t mmc1_chr[8192]; /* two 4 KiB pages that are not neighbours */
+#endif
+static void mmc1_apply(void) {
+    nes_t *nes = &machine;
+    static const uint8_t mirroring[4] = {2, 3, 1, 0};
+    const unsigned banks = nes->cpu.bank_count;
+    const unsigned mode = (nes->mmc_ctrl >> 2) & 3u;
+    const unsigned p = nes->mmc_prg & 15u & (banks - 1u);
+    const unsigned low = mode < 2 ? p & ~1u : mode == 2 ? 0u : p;
+    const unsigned high = mode < 2 ? low + 1u : mode == 2 ? p : banks - 1u;
+    nes->cpu.bank = (uint8_t)low;
+    nes->cpu.bank_base = low * 16384u;
+    nes->cpu.fixed_base = high * 16384u;
+    nes_ppu_set_mirroring(&nes->ppu, mirroring[nes->mmc_ctrl & 3u]);
+#if NES_MAPPER == 1
+    if (!nes->ppu.chr_writable) {
+        const unsigned mask = nes->chr_banks * 2u - 1u;
+        const unsigned a = (nes->mmc_ctrl & 0x10 ? nes->mmc_chr0 : nes->mmc_chr0 & ~1u) & mask;
+        const unsigned b = (nes->mmc_ctrl & 0x10 ? nes->mmc_chr1 : a + 1u) & mask;
+        if (b == a + 1u) {
+            nes->chr = nes->chr_base + a * 4096u;
+        } else {
+            for (unsigned i = 0; i < 4096; i++) {
+                mmc1_chr[i] = nes->chr_base[a * 4096u + i];
+                mmc1_chr[4096 + i] = nes->chr_base[b * 4096u + i];
+            }
+            nes->chr = mmc1_chr;
+            nes_ppu_set_chr(&nes->ppu, 0); /* same pointer, new bytes */
+        }
+        nes_ppu_set_chr(&nes->ppu, nes->chr);
+    }
+#endif
+}
+
+void nes_mmc1_write(uint16_t at, uint8_t value) {
+    nes_t *nes = &machine;
+    if (value & 0x80) {
+        nes->mmc_shift = nes->mmc_count = 0;
+        nes->mmc_ctrl |= 0x0C;
+        mmc1_apply();
+        return;
+    }
+    nes->mmc_shift |= (uint8_t)((value & 1u) << nes->mmc_count);
+    if (++nes->mmc_count < 5) return;
+    switch ((at >> 13) & 3u) {
+    case 0: nes->mmc_ctrl = nes->mmc_shift; break;
+    case 1: nes->mmc_chr0 = nes->mmc_shift; break;
+    case 2: nes->mmc_chr1 = nes->mmc_shift; break;
+    default: nes->mmc_prg = nes->mmc_shift; break;
+    }
+    nes->mmc_shift = nes->mmc_count = 0;
+    mmc1_apply();
+}
+
 void nes_bus_write(uint16_t at, uint8_t value) {
     nes_t *nes = &machine;
     if (at < 0x2000) { nes->ram[at & 0x7FF] = value; return; }
@@ -79,7 +137,9 @@ void nes_bus_write(uint16_t at, uint8_t value) {
         /* UxROM: the write's value is the bank the $8000 window maps (the
          * bus conflict is ignored: the games' write tables agree with the
          * ROM byte); NROM has no register */
-        if (nes->cpu.wide) {
+        if (nes_mapper == 1) {
+            nes_mmc1_write(at, value);
+        } else if (nes->cpu.wide) {
             nes_axrom_write(value);
         } else if (nes->cpu.banked) {
             const unsigned banks = (unsigned)(nes->prg_size / 16384u);
@@ -175,6 +235,12 @@ void nes_init(const uint8_t *prg, uint32_t prg_bytes,
     nes->ppu.skip = 0;
     nes->ppu.host = nes;
     nes->host = 0;
+    nes->mmc_shift = nes->mmc_count = nes->mmc_chr0 = nes->mmc_chr1 = nes->mmc_prg = 0;
+    nes->mmc_ctrl = 0x0C;
+    if (nes_mapper == 1) {
+        nes->cpu.banked = 1;
+        mmc1_apply();
+    }
     nes_reset();
 }
 
@@ -231,6 +297,7 @@ void nes_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, 
         nes->ppu.render_row = render_row;
         nes->row = row;
 #endif
+        if (nes_mapper == 1) mmc1_apply();
         nes->host = host;
     }
     io(nametable, 2048u, ctx);

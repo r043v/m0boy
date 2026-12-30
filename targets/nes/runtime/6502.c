@@ -249,11 +249,14 @@ void nes_coverage_init(unsigned banks) {
     nes_coverage_dynamic = calloc((size_t)(banks + 1) * 0x8000u, 1);
     if (!nes_coverage_hits || !nes_coverage_dynamic) { fprintf(stderr, "no memory for coverage\n"); exit(2); }
 }
-#define COVER(pc) do { if ((pc) >= 0x8000u) { \
+/* MMC1 away from its usual mode: $C000 is not the last bank, nothing to record */
+#define NES_C000_MOVED(pc) ((pc) >= 0xC000u && !cpu->wide && cpu->banked && \
+    cpu->fixed_base != (cpu->bank_count - 1u) * 0x4000u)
+#define COVER(pc) do { if ((pc) >= 0x8000u && !NES_C000_MOVED(pc)) { \
     const unsigned slot_ = !cpu->banked ? 0u : cpu->wide ? cpu->bank : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
     uint32_t *hit_ = &nes_coverage_hits[slot_ * 0x8000u + ((pc) - 0x8000u)]; \
     if (!(*hit_)++) nes_coverage_locations++; } } while (0)
-#define COVER_DYNAMIC(pc) do { if ((pc) >= 0x8000u) { \
+#define COVER_DYNAMIC(pc) do { if ((pc) >= 0x8000u && !NES_C000_MOVED(pc)) { \
     const unsigned slot_ = !cpu->banked ? 0u : cpu->wide ? cpu->bank : (pc) >= 0xC000u ? cpu->bank_count : cpu->bank; \
     nes_coverage_dynamic[slot_ * 0x8000u + ((pc) - 0x8000u)] = 1; } } while (0)
 #else

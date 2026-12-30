@@ -152,6 +152,9 @@ public:
     std::string lookup_params() const override { return "uint16_t pc"; }
     std::string lookup_ctx_setup() const override {
         if (opt_.wide) return "    const uint64_t ctx = NES_C.bank;\n";
+        if (opt_.mmc1) /* 0xFE: no code, $C000 is not the last bank */
+            return "    uint64_t ctx = 0xFFu;\n    if (pc < 0xC000u) ctx = NES_C.bank;\n"
+                   "    if (" + moved(BANK_FIXED) + ") ctx = 0xFEu;\n";
         if (banked())
             return "    uint64_t ctx = 0xFFu;\n    if (pc < 0xC000u) ctx = NES_C.bank;\n";
         return "    const uint64_t ctx = 0xFFu;\n";
@@ -172,7 +175,15 @@ private:
 
     void detect_waits();
 
-    bool banked() const { return opt_.wide || opt_.prg_size > 0x8000u; }
+    bool banked() const { return opt_.wide || opt_.mmc1 || opt_.prg_size > 0x8000u; }
+    /* a mapper write can move the code under the program counter */
+    bool moves_code() const { return opt_.wide || opt_.mmc1; }
+    /* MMC1: compiled code holds the last bank at $C000 (the usual mode) */
+    std::string moved(uint8_t bank) const {
+        const std::string fixed = "NES_C.fixed_base != " + hex(opt_.prg_size - 0x4000u, 5) + "u";
+        if (!opt_.mmc1) return "NES_C.bank != " + hex(bank, 2);
+        return bank == BANK_FIXED ? fixed : "NES_C.bank != " + hex(bank, 2) + " || " + fixed;
+    }
     /* the context control carries from `bank` into `to` */
     uint8_t ctx_to(uint16_t to, uint8_t bank) const { return !opt_.wide && banked() && to >= 0xC000u ? BANK_FIXED : bank; }
     /* whether the walk can follow at all: on a banked cartridge, a
@@ -380,12 +391,12 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
             const std::string dummy = "(void)nes_gen_rd((uint16_t)((p_ & 0xFF00u) | ((p_ + y) & 0xFFu))); ";
             return dummy + "nes_gen_wr(" + at + ", " + value + ");";
         }
-        if (opt_.wide && (m == Mode::izx || m == Mode::izy ||
+        if (moves_code() && (m == Mode::izx || m == Mode::izy ||
                           ((m == Mode::abs || m == Mode::absx || m == Mode::absy) && w + 0xFFu >= 0x8000u)))
             /* a mapper write moves the code under the program counter */
-            bank_check = "if (NES_C.bank != " + hex(in.bank, 2) + ") { pc_ = " + hex(in.next) + "; goto out; }";
+            bank_check = "if (" + moved(in.bank) + ") { pc_ = " + hex(in.next) + "; goto out; }";
         if (m == Mode::abs && w >= 0x8000u) {
-            if (opt_.wide) return "nes_bus_write(" + hex(w) + ", " + value + ");";
+            if (moves_code()) return "nes_bus_write(" + hex(w) + ", " + value + ");";
             if (banked()) {
                 /* the write selects the bank; reached from the switchable
                  * window, the region leaves (the dispatcher resumes under
@@ -437,9 +448,9 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
             rmw_rd = "nes_gen_rd(" + at + ")";
             rmw_wr = "nes_gen_wr(" + at + ", m__); nes_gen_wr(" + at + ", r_);";
             const unsigned w = in.o[0] | (in.o[1] << 8);
-            if (opt_.wide && (m == Mode::izx || m == Mode::izy ||
+            if (moves_code() && (m == Mode::izx || m == Mode::izy ||
                               ((m == Mode::absx || m == Mode::absy) && w + 0xFFu >= 0x8000u)))
-                bank_check = "if (NES_C.bank != " + hex(in.bank, 2) + ") { pc_ = " + hex(in.next) + "; goto out; }";
+                bank_check = "if (" + moved(in.bank) + ") { pc_ = " + hex(in.next) + "; goto out; }";
         }
         /* $4014 may hide behind an indexed address (precise mode stalls) */
         if (rmw_dma && opt_.precise)

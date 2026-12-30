@@ -127,18 +127,22 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         const unsigned prg_size = (unsigned char)header[4] * 16384u;
         const unsigned chr_size = (unsigned char)header[5] * 8192u;
         const unsigned mapper = (unsigned char)((header[7] & 0xf0) | (header[6] >> 4));
-        if (!prg_size || prg_size > (mapper == 7 ? 0x40000u : 0x20000u))
+        if (!prg_size || prg_size > (mapper == 7 || mapper == 1 ? 0x40000u : 0x20000u))
             throw std::runtime_error("Unsupported NES cartridge (" + std::to_string(prg_size) +
                                      " bytes of PRG; 16-128 KiB NROM or UxROM only): " + cartridge.string());
         if (mapper == 7 && (prg_size % 32768u || (prg_size & (prg_size - 1u)) || chr_size))
             throw std::runtime_error("AxROM needs a power-of-two PRG of 32 KiB banks and CHR-RAM: " + cartridge.string());
-        if (mapper != 0 && mapper != 2 && mapper != 3 && mapper != 7)
+        if (mapper == 1 && (prg_size % 16384u || (prg_size & (prg_size - 1u)) || chr_size > 0x20000u ||
+                            (chr_size & (chr_size - 1u)) || o.port))
+            throw std::runtime_error("MMC1 needs a power-of-two PRG and CHR, at most 256 and 128 KiB,"
+                                     " and no --port: " + cartridge.string());
+        if (mapper > 3 && mapper != 7)
             throw std::runtime_error("Unsupported NES mapper " + std::to_string(mapper) +
                                      " (NROM 0, UxROM 2, CNROM 3 or AxROM 7 only): " + cartridge.string());
-        if (prg_size > 32768u && mapper != 2 && mapper != 7)
+        if (prg_size > 32768u && mapper != 1 && mapper != 2 && mapper != 7)
             throw std::runtime_error("PRG over 32 KiB needs UxROM (mapper 2): " + cartridge.string());
         const bool chr_banked = mapper == 3 && chr_size <= 0x200000u && !(chr_size & (chr_size - 1u));
-        if (chr_size != 0 && chr_size != 8192u && !chr_banked)
+        if (chr_size != 0 && chr_size != 8192u && !chr_banked && mapper != 1)
             throw std::runtime_error("Unsupported NES cartridge (" + std::to_string(chr_size) +
                                      " bytes of CHR; 8 KiB ROM, none (CHR-RAM) or a CNROM power of two only): " + cartridge.string());
         const bool chr_ram = chr_size == 0;
@@ -191,7 +195,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                << "#define NES_CHR_SIZE " << (chr_ram ? 8192u : chr_size) << "u\n"
                << "#define NES_CHR_RAM " << (chr_ram ? 1 : 0) << "\n"
                << "#define NES_VERTICAL_MIRROR " << (header[6] & 1) << "\n"
-               << "#define NES_NO_PRG_RAM " << ((header[6] & 0x02) ? 0 : 1) << "\n"
+               << "#define NES_NO_PRG_RAM " << ((header[6] & 0x02) || mapper == 1 ? 0 : 1) << "\n"
                << "/* the panel's byte order: the META's SPI takes the high byte first */\n"
                << "#define NES_PANEL_SWAP " << (o.target == TargetId::meta ? 1 : 0) << "\n";
         if (o.frame_hz)
@@ -240,6 +244,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             EmitOptions emit;
             emit.prg_size = prg_size;
             emit.wide = mapper == 7;
+            emit.mmc1 = mapper == 1;
             emit.precise = o.precise;
             emit.port = o.port;
             const unsigned bpi = o.bytes_per_instruction ? o.bytes_per_instruction : 24u;

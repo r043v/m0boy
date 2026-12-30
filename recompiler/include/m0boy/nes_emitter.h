@@ -26,6 +26,7 @@ struct EmitOptions {
                                   * $C000-$FFFF the last 16 KiB (UxROM) */
     bool precise = false;        /* the slice ends after the same instruction as the interpreter's */
     bool wide = false;           /* AxROM: the whole window switches in 32 KiB banks */
+    bool mmc1 = false;                /* mapper 1: see NesPlatform::moved */
     bool port = false;           /* true-port mode: direct calls, constant registers, waits to events */
     size_t max_instructions = 0; /* 0: every reachable instruction */
     unsigned check_cycles = 48;  /* fast mode: the most cycles between two budget checks */

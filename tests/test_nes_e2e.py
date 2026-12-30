@@ -772,6 +772,139 @@ def axrom(work):
     return reference
 
 
+def mmc1_write(register):
+    """A into an MMC1 register, a bit at a time"""
+    return "".join(f"    sta {register}\n    lsr a\n" for _ in range(4)) + f"    sta {register}\n"
+
+
+MMC1 = """
+reset:
+        sei
+        cld
+        ldx #$ff
+        txs
+        lda #0
+        sta $2000
+        sta $2001
+        sta $11
+        sta $12
+        lda #$80
+        sta $8000
+        lda #$1e        ; 4 KiB CHR, the last bank at $C000, vertical
+""" + mmc1_write("$8000") + """
+        ldx #0
+copy:
+        lda far,x
+        sta $0300,x
+        inx
+        cpx #80
+        bne copy
+main:
+        lda #0
+""" + mmc1_write("$e000") + """
+        jsr $8000       ; bank 0 switches to 2 and goes on there
+        lda #1
+""" + mmc1_write("$e000") + """
+        jsr $8000       ; bank 1, then 2 again
+        inc $12
+        lda $12
+        cmp #20
+        bne main
+        jsr $0300       ; 32 KiB mode from RAM, and back
+        lda $13
+        cmp #$71
+        bne bad
+        lda #3
+""" + mmc1_write("$a000") + """
+        lda #1
+""" + mmc1_write("$c000") + """
+        lda $2002
+        lda #0          ; CHR pages 3 and 1
+        sta $2006
+        sta $2006
+        lda $2007
+        lda $2007
+        cmp #$33
+        bne bad
+        lda #$10
+        sta $2006
+        lda #0
+        sta $2006
+        lda $2007
+        lda $2007
+        cmp #$31
+        bne bad
+        lda $11         ; 20 * (3 + 3)
+        cmp #120
+        bne bad
+        ldx #$16        ; red
+        jmp show
+bad:
+        ldx #$12        ; blue
+show:
+        lda #$3f
+        sta $2006
+        lda #0
+        sta $2006
+        stx $2007
+        lda #$08
+        sta $2001
+idle:
+        jmp idle
+far:
+        lda #0
+""" + mmc1_write("$e000") + """
+        lda #$02        ; 32 KiB mode: bank 1 at $C000
+""" + mmc1_write("$8000") + """
+        lda $f000
+        sta $13
+        lda #$1e
+""" + mmc1_write("$8000") + """
+        rts
+"""
+
+MMC1_BANK = """
+entry:
+        lda #2
+""" + mmc1_write("$e000") + """
+        clc
+        lda $9000       ; this bank's
+        adc $11
+        sta $11
+        rts
+"""
+
+
+def mmc1(work):
+    """four 16 KiB PRG banks and four 4 KiB CHR pages: bank switches from the
+    fixed and the switchable window, the 32 KiB mode, split CHR pages"""
+    code, labels = assemble(MMC1, origin=0xC000)
+    banked, _ = assemble(MMC1_BANK)
+    prg = b""
+    for bank in range(4):
+        page = bytearray((code if bank == 3 else banked).ljust(16384, b"\xEA"))
+        page[0x1000] = 1 + bank          # $9000
+        page[0x3000] = 0x70 + bank       # $B000 / $F000
+        if bank == 3:
+            page[-6:] = bytes([labels["idle"] & 0xFF, labels["idle"] >> 8]) + bytes([0x00, 0xC0]) * 2
+        prg += bytes(page)
+    chr_rom = b"".join(bytes([0x30 + n]) * 4096 for n in range(4))
+    rom = work / "mmc1.nes"
+    rom.write_bytes(bytes([0x4E, 0x45, 0x53, 0x1A, 4, 2, 0x10, 0x00] + [0] * 8) + prg + chr_rom)
+    frames = ("--frames", "30")
+    host = project(rom, work / "mmc1-interp", "--nes-interp")
+    reference = run_hash(run(host, *frames, "--ppm", work / "mmc1.ppm"))
+    px = (work / "mmc1.ppm").read_bytes().split(b"\n255\n", 1)[1][:3]
+    assert px[0] > 150 and px[2] < 100, f"MMC1 checks failed: {tuple(px)}"
+    coverage = work / "mmc1.cov"
+    run(host, *frames, "--coverage", coverage)
+    for name, options in (("static", ()), ("profiled", ("--coverage", coverage))):
+        host = project(rom, work / f"mmc1-{name}", "--meta-precise", *options)
+        native = run_hash(run(host, *frames))
+        assert native == reference, f"MMC1 {name} {native} != interpreter {reference}"
+    return reference
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix="nes_e2e_"))
     h = picture(work)
@@ -779,6 +912,7 @@ def main():
     u = unrom(work)
     cnrom(work)
     axrom(work)
+    mmc1(work)
     p = pokitto(work)
     print("ok: NES e2e (picture stable", h + "; recompiled precise = interpreter", r + ", static and profiled; UNROM",
           u + "; Pokitto", p + ")")
