@@ -73,6 +73,7 @@ bool supported(const x86::Insn& x) {
     if (op == 0x68 || op == 0x6a) return true;                 /* PUSH imm */
     if (op == 0x69 || op == 0x6b) return true;                 /* IMUL r,r/m,imm */
     if (op >= 0x70 && op <= 0x7f) return true;                 /* Jcc rel8 */
+    if (op >= 0xe0 && op <= 0xe3) return true;                 /* LOOPcc / JCXZ */
     if (op == 0x80 || op == 0x81 || op == 0x83) return true;   /* ALU group 1 */
     if (op == 0x84 || op == 0x85) return true;                 /* TEST r/m,r */
     if (op == 0x86 || op == 0x87) return true;                 /* XCHG r,r/m */
@@ -366,7 +367,7 @@ Ins Emitter::make_ins(uint32_t at, const x86::Insn& x) const {
         return in;
     }
     switch (x86::flow(x)) {
-    case x86::Flow::Jcc:
+    case x86::Flow::Jcc: case x86::Flow::Loop:
         in.falls = true; in.jcc = true; in.has_target = true; in.target = rel_target();
         if (x.ext && !x.operand32) in.target &= 0xffffu;
         break;
@@ -466,6 +467,7 @@ void Emitter::detect_waits() {
         for (int bi = 0; bi < int(keys.size()); ++bi) {
             Ins& br = ins_.at(keys[size_t(bi)]);
             if (!br.translatable || !br.has_target || !(br.jcc || br.jmp)) continue;
+            if (x86::flow(br.x) == x86::Flow::Loop) continue;   /* LOOP counts: never a wait */
             auto hit = ins_.find(br.target);
             if (hit == ins_.end() || hit->second.region != r) continue;
             const int hi = hit->second.index;
@@ -709,23 +711,11 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         finish_seq();
         if (seg == 2 && seq_inside) out << "    if (!cpu->seg[2].default32) goto out;\n";
     };
-    auto emit_jcc = [&](unsigned code, bool mask16) {
+    auto emit_branch = [&](const std::string& cond, bool mask16) {
         uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
         if (mask16) target &= 0xffffu;
         const std::string c = tmp();
-        unsigned mask;
-        switch (code) {
-        case 0: case 1: mask = 2048u; break;
-        case 2: case 3: mask = 1u; break;
-        case 4: case 5: mask = 64u; break;
-        case 6: case 7: mask = 1u | 64u; break;
-        case 8: case 9: mask = 128u; break;
-        case 10: case 11: mask = 4u; break;
-        case 12: case 13: mask = 128u | 2048u; break;
-        default: mask = 64u | 128u | 2048u; break;
-        }
-        body << "    " << lazy_need(mask) << "\n";
-        body << "    { int " << c << " = dos_gen_cond(fl_, " << code << "u);\n";
+        body << "    { int " << c << " = " << cond << ";\n";
         body << "      if (" << c << ") {\n";
         const int ti = target_in_region(target, region);
         body << "        ip_ = " << hex32(target) << ";\n";
@@ -738,6 +728,22 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         body << "        ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         if (!seq_inside) body << "        goto out;\n";
         body << "      }\n    }\n";
+    };
+
+    auto emit_jcc = [&](unsigned code, bool mask16) {
+        unsigned mask;
+        switch (code) {
+        case 0: case 1: mask = 2048u; break;
+        case 2: case 3: mask = 1u; break;
+        case 4: case 5: mask = 64u; break;
+        case 6: case 7: mask = 1u | 64u; break;
+        case 8: case 9: mask = 128u; break;
+        case 10: case 11: mask = 4u; break;
+        case 12: case 13: mask = 128u | 2048u; break;
+        default: mask = 64u | 128u | 2048u; break;
+        }
+        body << "    " << lazy_need(mask) << "\n";
+        emit_branch("dos_gen_cond(fl_, " + std::to_string(code) + "u)", mask16);
     };
 
     if (x.string_op) {
@@ -909,6 +915,22 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         finish_seq();
     } else if (op >= 0x70 && op <= 0x7f) {
         emit_jcc(op & 15, false);
+    } else if (op >= 0xe0 && op <= 0xe3) {
+        const unsigned width = x.address32 ? 4u : 2u;
+        const std::string n = tmp();
+        body << "    uint32_t " << n << " = " << reg_expr(1, width) << ";\n";
+        if (op == 0xe3) {
+            emit_branch("!" + n, false);
+        } else {
+            body << "    " << n << " = (" << n << " - 1u) & " << (width == 4u ? "0xffffffffu" : "0xffffu") << ";\n";
+            body << "    " << reg_store(1, width, n) << "\n";
+            if (op == 0xe2) {
+                emit_branch(n + " != 0u", false);
+            } else {                                  /* LOOPE (ZF) / LOOPNE (!ZF) */
+                body << "    " << lazy_need(64u) << "\n";
+                emit_branch(n + " != 0u && dos_gen_cond(fl_, " + (op == 0xe1 ? "4u)" : "5u)"), false);
+            }
+        }
     } else if (op == 0x80 || op == 0x81 || op == 0x83) {
         const unsigned width = op == 0x80 ? 1u : ow;
         const unsigned operation = x.reg & 7;

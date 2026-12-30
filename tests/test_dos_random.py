@@ -181,7 +181,14 @@ def random_program(seed: int):
     # forward branches with simple skipped straight-line code
     for _ in range(12):
         cc = rnd.randrange(16)
-        if rnd.randrange(2):
+        if rnd.randrange(4) == 0:       # LOOPNE / LOOPE / JECXZ over straight code
+            target = f"skip{_}"
+            if rnd.randrange(2):
+                a.e(0x31, 0xC9)         # xor ecx,ecx
+            a.rel8(rnd.choice([0xE0, 0xE1, 0xE3]), target)
+            simple()
+            a.label(target)
+        elif rnd.randrange(2):
             target = f"skip{_}"
             if rnd.randrange(2):
                 a.rel8(0x70 | cc, target)
@@ -208,8 +215,11 @@ def random_program(seed: int):
             simple()
     finally:
         regs[:] = outer_regs
-    a.e(0x49)              # dec ecx
-    a.rel8(0x75, "loop")   # jnz loop
+    if rnd.randrange(2):
+        a.rel8(0xE2, "loop")   # loop
+    else:
+        a.e(0x49)              # dec ecx
+        a.rel8(0x75, "loop")   # jnz loop
     # terminate through INT 21h
     a.e(0xB8, imm32(0x4C00), 0xCD, 0x21)
     code = a.resolve()
