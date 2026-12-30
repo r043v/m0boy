@@ -152,6 +152,22 @@ SG_GEN_PORT_INLINE void sg_gen_port_out_const(unsigned port, uint8_t value)
 #endif
 }
 
+#ifndef SG_LINE_CYCLES /* the Game Gear and Master System machine */
+#define SG_LINE_CYCLES GG_LINE_CYCLES
+#endif
+
+/* One lap of a port poll: at most one line passes, so a raster counter the
+ * loop compares against is seen; nonzero when control left pc. */
+static inline int sg_gen_line_wait(uint16_t pc)
+{
+    sg_sync();
+    if (machine.stop) return 1;
+    int32_t left = (int32_t)(Z80_NEXT - Z80_CYC);
+    if (left > SG_LINE_CYCLES) left = SG_LINE_CYCLES;
+    if (left > 0) Z80_CYC += (uint32_t)left;
+    return sg_event(pc);
+}
+
 /* Wait: jump to the next hardware event and let the interrupt entry run;
  * nonzero when control left pc. */
 static inline int sg_gen_port_wait(uint16_t pc)

@@ -46,7 +46,7 @@ struct Ins {
     bool sync_before = false;        ///< fast mode: a bounded sync (BSYNC) here
     bool sync_forced = false;        ///< ... where flags are live: they are kept
     bool port_wait = false;          ///< branch closing an I/O/status polling loop (port)
-    bool port_spin = false;          ///< backward branch of a loop that reads a port and stores nothing (port)
+    bool port_spin = false;          ///< backward branch of a loop that may wait for the machine (port)
     unsigned sync_run = 0;           ///< T-states since a sync on the forward jumps here
     uint8_t live_in = 0, live_out = 0;
     uint16_t next() const { return static_cast<uint16_t>(addr + d.length); }
@@ -89,10 +89,11 @@ uint8_t cond_flag(unsigned cc) {
     static const uint8_t f[4] = { FZ, FC, FPV, FS };
     return f[cc >> 1];
 }
-/* One turn of a loop that may be waiting (Ins::port_spin). */
+/* One turn of a loop that may be waiting (Ins::port_spin).  1024 laps: more
+ * than any 8-bit counted loop, about a frame of a waiting one. */
 std::string port_spin(uint16_t target) {
     char text[120];
-    std::snprintf(text, sizeof text, "{ static unsigned spin_; if (++spin_ >= 64u) { spin_ = 0; if (sg_gen_port_wait(0x%04x)) return; } }", target);
+    std::snprintf(text, sizeof text, "if (++spin_ >= 1024u) { spin_ = 0; if (sg_gen_port_wait(0x%04x)) return; }", target);
     return text;
 }
 
@@ -868,7 +869,7 @@ std::string Emitter::poll_skip(const Ins& back) {
     } else return "";
     stats_->idle++;
     if (opt_.port)
-        return "    if (Z.a == " + value + ") { if (sg_gen_port_wait(" + hex(back.target) + ")) return; }\n";
+        return "    if (Z.a == " + value + ") { if (sg_gen_line_wait(" + hex(back.target) + ")) return; }\n";
     return "    if (Z.a == " + value + ") SG_IDLE(" + std::to_string(cycles) + ", " + std::to_string(refresh) + ");\n";
 }
 
@@ -927,7 +928,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (track_q_) o << "    Z.q = 0;\n";
         emit_li0(o);
         if (!(in.target == in.addr && in.loop_head) && track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
-        if (in.port_spin) o << "    " << port_spin(in.target) << "\n";
+        if (in.port_spin) o << "    { static unsigned spin_; " << port_spin(in.target) << " }\n";
         o << poll_skip(in);
         transfer(o, in, in.target, in.target_dest);
         return;
@@ -938,16 +939,18 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (track_q_) o << "    Z.q = 0;\n";
         emit_li0(o);
         if (jpcc && track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
+        if (in.port_spin) o << "    { static unsigned spin_;\n";
         if (in.flow == Flow::Djnz) o << "    if (--Z.b) {\n";
         else o << "    if (" << cond_expr(in.d.group == 0 && (d.opcode >> 6) == 0 ? ((d.opcode >> 3) & 7) - 4 : (d.opcode >> 3) & 7) << ") {\n";
         if (!jpcc && track_wz_) o << "        Z.wz = " << hex(in.target) << ";\n";
         if (!opt_.port) o << "    CY(" << in.taken << ");\n";
         if (opt_.port && in.port_wait)
-            o << "        if (sg_gen_port_wait(" << hex(in.target) << ")) return;\n";
+            o << "        if (sg_gen_line_wait(" << hex(in.target) << ")) return;\n";
         if (in.port_spin) o << "        " << port_spin(in.target) << "\n";
         o << poll_skip(in);
         transfer(o, in, in.target, in.target_dest);
         o << "    }\n";
+        if (in.port_spin) o << "    spin_ = 0; }\n"; /* the loop ended */
         pend_cy_ += in.cycles;
         break;
     }
@@ -1229,26 +1232,27 @@ void Emitter::detect_port_waits() {
             stats_->port_wait_rows.emplace_back(row);
         }
     }
-    /* A longer loop that reads a port and stores nothing may wait for the
-     * machine too: no cycles pass, so it has to reach the next event after
-     * a while or it would spin forever. */
+    /* Any other short loop may wait too (on a port, or on RAM an interrupt
+     * writes): no cycles pass, so it has to reach the next event after a
+     * while or it would spin forever.  Loops storing through a pointer are
+     * copies and fills, not waits. */
     for (auto& [a, br] : ins_) {
         (void)a;
         if (br.port_wait || (br.flow != Flow::Jump && br.flow != Flow::JumpCond && br.flow != Flow::Djnz)) continue;
         if (br.target_dest.loc == NOLOC || br.target_dest.loc >= br.loc) continue;
         const Ins* cur = find(br.target_dest.loc);
-        bool reads = false, ok = false;
+        bool ok = false;
         for (int n = 0; cur && n < 64; n++) {
             if (cur->region != br.region) break;
             if (cur->loc == br.loc) { ok = true; break; }
-            if (cur->writes) break;
             const unsigned op = cur->d.opcode;
-            if (cur->d.group == 0 && op == 0xDB) reads = true;                        /* IN A,(n) */
-            if (cur->d.group == 2 && (op & 0xC7) == 0x40) reads = true;               /* IN r,(C) */
+            const bool fixed = (cur->d.group == 0 && (op == 0x22 || op == 0x32)) ||   /* LD (nn),HL / A */
+                               (cur->d.group == 2 && (op & 0xCF) == 0x43);            /* LD (nn),rr */
+            if (cur->writes && !fixed) break;
             if (cur->flow != Flow::Seq && cur->flow != Flow::JumpCond && cur->flow != Flow::Ei) break;
             cur = find(cur->next_dest.loc);
         }
-        if (ok && reads) br.port_spin = true;
+        if (ok) br.port_spin = true;
     }
     /* self-jump waits are already catalogued by the emitter */
     for (auto& [a, in] : ins_) {
