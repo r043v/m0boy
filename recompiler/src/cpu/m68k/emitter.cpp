@@ -240,6 +240,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
     uint32_t at = pc + 2;
     std::string c;
     Ea s, d;
+    uint32_t read_end = 0;       /* MOVE: where the source's words end; 0: every word decoded so far */
     auto finish = [&](void) { in.next = at; if (code) *code = c; return true; };
     auto alterable = [&](const Ea &e) { return !(e.mode == 7 && e.reg >= 2); };
     auto data_alterable = [&](const Ea &e) { return e.mode != 1 && alterable(e); };
@@ -251,8 +252,9 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
                ", " + addr + ", " + std::to_string(size) + ", " + std::to_string(phase) + ", " + value + "); goto dyn; } ";
     };
     auto operand_guard = [&](const std::string &a, unsigned size) {
+        /* UNREAD@n: the fixed time holds the wait of every word of the instruction, a fault here has read n of them */
         return "if (" + a + " & 1u) { fc_ += " + std::to_string(m68k_operand_fault_extra(op, size)) +
-               "; M68K_FLUSH(); m68k_operand_error(m, " + hx(op) + ", " + hx(pc) + ", " + a + ", " + std::to_string(size) + "); goto dyn; } ";
+               "; fc_ -= UNREAD@" + std::to_string(((read_end ? read_end : at) - pc) / 2u) + "@; M68K_FLUSH(); m68k_operand_error(m, " + hx(op) + ", " + hx(pc) + ", " + a + ", " + std::to_string(size) + "); goto dyn; } ";
     };
     auto checked_load = [&](const Ea &e, unsigned size, std::string &pre, std::string &a) {
         std::string v;
@@ -272,6 +274,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
     case 1: case 2: case 3: {
         const unsigned size = top == 1 ? 1 : top == 2 ? 4 : 2, dmode = (op >> 6) & 7u;
         if (!parse(at, mode, ry, size, s) || (size == 1 && mode == 1)) return false;
+        read_end = at;
         if (!parse(at, dmode, reg, size, d) || !alterable(d) || (size == 1 && dmode == 1)) return false;
         std::string pre, src;
         std::string v = checked_load(s, size, pre, src);
@@ -1019,6 +1022,15 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         for (uint32_t k = in.addr; k < in.next; ++k) { char b[8]; std::snprintf(b, sizeof b, "\\%03o", rom_[k - base_]); s += b; }
         return s + "\", " + std::to_string(in.next - in.addr) + ")";
     };
+    for (size_t i = 0; i < addrs.size(); ++i) {
+        std::string &body_ = bodies[i];
+        for (size_t at; (at = body_.find("UNREAD@")) != std::string::npos;) {
+            const size_t end = body_.find('@', at + 7);
+            const unsigned read = unsigned(std::stoul(body_.substr(at + 7, end - at - 7)));
+            const unsigned words = (ins_.at(addrs[i]).next - addrs[i]) / 2u;
+            body_.replace(at, end + 1 - at, std::to_string((words - read) * form.wait) + "u");
+        }
+    }
     for (size_t i = 0; i < addrs.size(); ++i) {
         const Ins in = ins_.at(addrs[i]);
         const std::string &body = bodies[i];
