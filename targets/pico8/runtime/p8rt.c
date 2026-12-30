@@ -121,20 +121,19 @@ static void *alloc_buf_try(const void *owner, uint32_t need, int kind) {
         h = hdr_at(buf_hi);
         buf_hi += need;
     } else {
-        uint32_t best_at = 0, best_units = 0xffffffffu;
-        for (uint32_t i = imm_lo; i < HEAP_UNITS; i += H_UNITS(hdr_at(i))) {
-            const uint32_t units = H_UNITS(hdr_at(i));
-            if (H_KIND(hdr_at(i)) == K_FREE && units >= need && units < best_units) { best_at = i; best_units = units; }
-        }
-        if (best_units == 0xffffffffu) return 0;
+        /* smallest hole that fits, lowest address among equals. A list may hold
+         * the small rest of a split buffer hole, so none of them ends the search */
+        uint32_t best_at = 0, best_units = 0xffffffffu, *link = 0;
+        for (unsigned list = hole_class(need); list < HOLE_LISTS; list++)
+            for (uint32_t *at = &holes[list]; *at; at = &FREE_NEXT(hdr_at(*at))) {
+                const uint32_t units = H_UNITS(hdr_at(*at));
+                if (units >= need && (units < best_units || (units == best_units && *at < best_at))) {
+                    best_at = *at; best_units = units; link = at;
+                }
+            }
+        if (!link) return 0;
         h = hdr_at(best_at);
         /* the hole leaves the list; what is left of it goes back on, in its place */
-        uint32_t *link = &holes[0];
-        for (unsigned list = 0; list < HOLE_LISTS; list++) {
-            link = &holes[list];
-            while (*link && *link != best_at) link = &FREE_NEXT(hdr_at(*link));
-            if (*link) break;
-        }
         if (best_units >= need + 2) {
             Hdr *rest = hdr_at(best_at + need);
             H_SET(rest, best_units - need, K_FREE, 0, 0);
