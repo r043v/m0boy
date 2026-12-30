@@ -215,6 +215,15 @@ bool PcePlatform::poll_head(const Ins& head) const {
     return (b->second.code == 0xF0 || b->second.code == 0xD0) && b->second.target == head.addr;
 }
 
+/* One lap of a backward branch that detect_waits did not recognise (port): no
+ * cycles pass, so a loop waiting for the machine has to end the slice after a
+ * while or it would spin forever.  1024 laps: more than any 8-bit counted loop. */
+static std::string port_spin(uint16_t target) {
+    char text[96];
+    std::snprintf(text, sizeof text, "if (++spin_ >= 1024u) { spin_ = 0; pc_ = 0x%04X; goto portwait; }", target);
+    return text;
+}
+
 /* Recognise simple polling loops (a backward branch whose straight-line body
  * only reads and tests, and writes nothing) and the JMP to itself. */
 void PcePlatform::detect_waits() {
@@ -236,7 +245,8 @@ void PcePlatform::detect_waits() {
             const Ins* in = view_->find(at, br.ctx);
             if (!in) { ok = false; break; }
             if (in == &br) break;
-            if (!in->falls || in->has_target || in->dynamic) { ok = false; break; }
+            /* a dynamic entry is fine: an interrupt return lands on the head */
+            if (!in->falls || in->has_target) { ok = false; break; }
             const Shape sh = in->info.shape;
             if (sh == Shape::store || sh == Shape::flow || sh == Shape::block ||
                 sh == Shape::tam || sh == Shape::tma || sh == Shape::stv ||
@@ -702,9 +712,13 @@ bool PcePlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool t_z
                   << "; goto portwait; }\n";
                 return true;
             }
+            const bool spin = opt_.port && in.target <= in.addr;
+            if (spin) o << "    { static unsigned spin_;\n";
             o << "    if (" << cond[c] << ") {" << t_clear;
             if (!opt_.port) o << " budget -= 4;";
+            if (spin) o << " " << port_spin(in.target);
             o << " " << go(in, in.target) << " }\n";
+            if (spin) o << "    spin_ = 0; }\n"; /* the loop ended */
             o << "   " << t_clear;
             if (!opt_.port) o << " budget -= 2;";
             /* the not-taken path falls into the next instruction inline;
@@ -748,6 +762,7 @@ bool PcePlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool t_z
             }
             o << "   " << t_clear;
             if (!opt_.port) o << " budget -= 4;";
+            if (opt_.port && in.target <= in.addr) o << " { static unsigned spin_; " << port_spin(in.target) << " }";
             o << " " << go(in, in.target) << "\n";
             return true;
         }
