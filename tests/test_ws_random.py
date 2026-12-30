@@ -133,8 +133,9 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
     far_subs = [f'far{i}' for i in range(2)]
     far_calls = []                  # (position of the offset word, segment), patched once labels are known
     if 'smc' in flow:           # a routine in RAM: MOV AX, imm; XOR BX, AX; MOV [3510], AX; RETF
-        for at, value in enumerate((0x00B8, 0x3100, 0xA3C3, 0x3510, 0x00CB)):
+        for at, value in enumerate((0x01B8, 0x3100, 0xA3C3, 0x3510, 0x00CB)):
             a.e(0xC7, 0x06, word(0x3700 + 2 * at), word(value))     # mov word [at], value
+        a.e(0x9A, word(0x3700), word(0))                            # every seed runs it once
     if 'wrap' in flow:          # every tail once: two routines and one instruction across the end of the segment
         for bank in range(3):
             a.e(0xB0, bank, 0xE6, 0xC2, 0x9A, word(0xFFFC), word(0x2000))
