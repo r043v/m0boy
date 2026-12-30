@@ -246,6 +246,40 @@ back:
     adc #$01
     cld
     sta $1E
+    ; unofficial: loads and stores, the read-modify-write pairs, the immediates, the NOPs
+    ldy #$10
+    ldx #$00
+    .byte $A7,$10, $87,$60, $B7,$00, $AF,$11,$00, $BF,$F8,$02, $B3,$20, $A3,$22, $AB,$5A
+    .byte $07,$61, $27,$62, $47,$63, $67,$64, $C7,$65, $E7,$66
+    php
+    sta $67
+    .byte $1F,$70,$03, $3B,$71,$03, $4F,$72,$03, $77,$68, $D3,$20, $E3,$22, $63,$22
+    php
+    sta $69
+    .byte $0B,$F3
+    php
+    .byte $4B,$7F
+    php
+    .byte $6B,$A5
+    php
+    sta $6A
+    .byte $CB,$05, $EB,$33, $8F,$6B,$00
+    stx $6C
+    php
+    sta $6D
+    .byte $1A, $80,$00, $04,$10, $14,$10, $0C,$02,$20, $1C,$F8,$02, $FC,$00,$03
+    pla
+    sta $70
+    pla
+    sta $71
+    pla
+    sta $72
+    pla
+    sta $73
+    pla
+    sta $74
+    pla
+    sta $75
     jmp loop
 sub:
     lda $12

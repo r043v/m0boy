@@ -41,6 +41,8 @@ enum class Op {
     clc, sec, cli, sei, clv, cld, sed, set, nop,
     tax, tay, txa, tya, tsx, txs, cla, clx, cly, sxy, sax, say, csl, csh,
     tii, tdd, tin, tia, tai,
+    /* NMOS unofficial, the stable ones: a read-modify-write then the ALU, and the combined loads */
+    ulax, usax, slo, rla, sre, rra, dcp, isc, anc, alr, arr, axs,
 };
 
 enum class Shape {

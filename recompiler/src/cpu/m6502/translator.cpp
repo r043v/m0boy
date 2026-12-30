@@ -87,6 +87,27 @@ const std::vector<OpInfo>& nes_table() {
             set(code, op, Mode::rel, 2);
         set(0x4C, Op::jmp, Mode::abs, 3); set(0x6C, Op::jmp, Mode::ind, 5);
         set(0x20, Op::jsr, Mode::abs, 6); set(0x60, Op::rts, Mode::imp, 6); set(0x40, Op::rti, Mode::imp, 6);
+        /* unofficial: the interpreter's lengths and cycles; the unstable ones and JAM stay with it */
+        set(0xEB, Op::sbc, Mode::imm, 2);
+        set(0xA7, Op::ulax, Mode::zp, 3); set(0xB7, Op::ulax, Mode::zpy, 4); set(0xAF, Op::ulax, Mode::abs, 4);
+        set(0xBF, Op::ulax, Mode::absy, 4, true); set(0xA3, Op::ulax, Mode::izx, 6);
+        set(0xB3, Op::ulax, Mode::izy, 5, true); set(0xAB, Op::ulax, Mode::imm, 2);
+        set(0x87, Op::usax, Mode::zp, 3); set(0x97, Op::usax, Mode::zpy, 4); set(0x8F, Op::usax, Mode::abs, 4);
+        set(0x83, Op::usax, Mode::izx, 6);
+        for (auto [base, op] : std::initializer_list<std::pair<unsigned, Op>>{
+                 {0x00, Op::slo}, {0x20, Op::rla}, {0x40, Op::sre}, {0x60, Op::rra}, {0xC0, Op::dcp}, {0xE0, Op::isc}}) {
+            set(base + 0x03, op, Mode::izx, 8); set(base + 0x07, op, Mode::zp, 5); set(base + 0x0F, op, Mode::abs, 6);
+            set(base + 0x13, op, Mode::izy, 8); set(base + 0x17, op, Mode::zpx, 6);
+            set(base + 0x1B, op, Mode::absy, 7); set(base + 0x1F, op, Mode::absx, 7);
+        }
+        set(0x0B, Op::anc, Mode::imm, 2); set(0x2B, Op::anc, Mode::imm, 2); set(0x4B, Op::alr, Mode::imm, 2);
+        set(0x6B, Op::arr, Mode::imm, 2); set(0xCB, Op::axs, Mode::imm, 2);
+        for (unsigned code : {0x1Au, 0x3Au, 0x5Au, 0x7Au, 0xDAu, 0xFAu}) set(code, Op::nop, Mode::imp, 2);
+        for (unsigned code : {0x80u, 0x82u, 0x89u, 0xC2u, 0xE2u}) set(code, Op::nop, Mode::imm, 2);
+        for (unsigned code : {0x04u, 0x44u, 0x64u}) set(code, Op::nop, Mode::zp, 3);
+        for (unsigned code : {0x14u, 0x34u, 0x54u, 0x74u, 0xD4u, 0xF4u}) set(code, Op::nop, Mode::zpx, 4);
+        set(0x0C, Op::nop, Mode::abs, 4);
+        for (unsigned code : {0x1Cu, 0x3Cu, 0x5Cu, 0x7Cu, 0xDCu, 0xFCu}) set(code, Op::nop, Mode::absx, 4, true);
         return v;
     }();
     return t;
@@ -257,8 +278,12 @@ uint8_t flag_writes(Op op) {
     case Op::tax: case Op::tay: case Op::txa: case Op::tya: case Op::tsx: case Op::pla:
     case Op::plx: case Op::ply:
         return FNZ_N | FNZ_Z;
-    case Op::adc: case Op::sbc:
+    case Op::adc: case Op::sbc: case Op::rra: case Op::isc: case Op::arr:
         return FNZ_ALL;
+    case Op::ulax:
+        return FNZ_N | FNZ_Z;
+    case Op::slo: case Op::rla: case Op::sre: case Op::dcp: case Op::anc: case Op::alr: case Op::axs:
+        return FNZ_N | FNZ_Z | FNZ_C;
     case Op::cmp: case Op::cpx: case Op::cpy:
     case Op::asl: case Op::lsr: case Op::rol: case Op::ror:
         return FNZ_N | FNZ_Z | FNZ_C;
@@ -281,7 +306,8 @@ uint8_t flag_reads(Op op) {
     case Op::bvc: case Op::bvs: return FNZ_V;
     case Op::bcc: case Op::bcs: return FNZ_C;
     case Op::bne: case Op::beq: return FNZ_Z;
-    case Op::adc: case Op::sbc: case Op::rol: case Op::ror: return FNZ_C;
+    case Op::adc: case Op::sbc: case Op::rol: case Op::ror:
+    case Op::rla: case Op::rra: case Op::isc: case Op::arr: return FNZ_C;
     case Op::php: return FNZ_ALL;
     default: return 0;
     }

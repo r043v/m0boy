@@ -425,8 +425,9 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
      * operand's address is computed once for both */
     bool rmw_ram = false, rmw_dma = false;
     std::string rmw_rd, rmw_wr;
+    const bool combined = op >= Op::slo && op <= Op::isc;
     if (m == Mode::zp || m == Mode::zpx || m == Mode::zpy ||
-        m == Mode::absx || m == Mode::absy) {
+        m == Mode::absx || m == Mode::absy || (combined && (m == Mode::izx || m == Mode::izy))) {
         const std::string at = address(in, pre, rmw_ram, rmw_dma);
         const std::string idx = (m == Mode::absx || m == Mode::absy) ? " & 0x7FFu" : "";
         if (rmw_ram) {
@@ -435,6 +436,10 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
         } else {
             rmw_rd = "nes_gen_rd(" + at + ")";
             rmw_wr = "nes_gen_wr(" + at + ", m__); nes_gen_wr(" + at + ", r_);";
+            const unsigned w = in.o[0] | (in.o[1] << 8);
+            if (opt_.wide && (m == Mode::izx || m == Mode::izy ||
+                              ((m == Mode::absx || m == Mode::absy) && w + 0xFFu >= 0x8000u)))
+                bank_check = "if (NES_C.bank != " + hex(in.bank, 2) + ") { pc_ = " + hex(in.next) + "; goto out; }";
         }
         /* $4014 may hide behind an indexed address (precise mode stalls) */
         if (rmw_dma && opt_.precise)
@@ -560,7 +565,49 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
     case Op::clv: body = "v = 0;"; break;
     case Op::cld: body = "id &= (uint8_t)~NES_P_D;"; break;
     case Op::sed: body = "id |= NES_P_D;"; break;
-    case Op::nop: body = ""; break;
+    case Op::nop: {
+        /* the multi-byte ones read nothing here (as the interpreter); $xxFF,X still pays the page */
+        const unsigned lo = in.o[0];
+        body = "";
+        if (in.info.cross && m == Mode::absx && lo) cross = "((" + hex(lo, 2) + "u + x) >> 8)";
+        break;
+    }
+    case Op::ulax: body = "a = x = " + read(in, pre, cross) + ";" + zn_a; break;
+    case Op::usax: body = store("(uint8_t)(a & x)"); break;
+    case Op::slo: case Op::rla: case Op::sre: case Op::rra: case Op::dcp: case Op::isc: {
+        static const char* value[6] = {"(uint8_t)(m__ << 1)", "(uint8_t)((m__ << 1) | c)", "(uint8_t)(m__ >> 1)",
+                                       "(uint8_t)((m__ >> 1) | (c << 7))", "(uint8_t)(m__ - 1u)", "(uint8_t)(m__ + 1u)"};
+        static const char* alu[6] = {"c = (uint8_t)(m__ >> 7); a |= r_; NES_ZN(a);",
+                                     "c = (uint8_t)(m__ >> 7); a &= r_; NES_ZN(a);",
+                                     "c = (uint8_t)(m__ & 1u); a ^= r_; NES_ZN(a);",
+                                     "c = (uint8_t)(m__ & 1u); NES_ADC(r_);",
+                                     "NES_CMP(a, r_);", "NES_SBC(r_);"};
+        const unsigned k = unsigned(op) - unsigned(Op::slo);
+        std::string old, value_, write;
+        if (m == Mode::abs) {
+            const unsigned w = in.o[0] | (in.o[1] << 8);
+            value_ = read(in, pre, cross);
+            old = (w >= 0x2000u && w != 0x4014u) ? store("m__") + " " : "";
+            write = store("r_");
+        } else {
+            value_ = rmw_rd;
+            write = rmw_wr;
+        }
+        cross.clear(); /* no page penalty: the count holds it */
+        body = "{ const uint8_t m__ = " + value_ + "; const uint8_t r_ = " + value[k] + "; " + old + write +
+               " " + alu[k] + " }";
+        break;
+    }
+    case Op::anc: body = "a &= " + read(in, pre, cross) + "; NES_ZN(a); c = (uint8_t)(a >> 7);"; break;
+    case Op::alr: body = "a &= " + read(in, pre, cross) + "; c = (uint8_t)(a & 1u); a >>= 1; NES_ZN(a);"; break;
+    case Op::arr:
+        body = "a &= " + read(in, pre, cross) + "; a = (uint8_t)((a >> 1) | (c << 7)); NES_ZN(a); "
+               "c = (uint8_t)((a >> 6) & 1u); v = (uint8_t)((a ^ (a << 1)) & 0x40u);";
+        break;
+    case Op::axs:
+        body = "{ const uint8_t t_ = (uint8_t)(a & x), k_ = " + read(in, pre, cross) + "; "
+               "NES_CMP(t_, k_); x = (uint8_t)(t_ - k_); }";
+        break;
     case Op::bpl: case Op::bmi: case Op::bvc: case Op::bvs:
     case Op::bcc: case Op::bcs: case Op::bne: case Op::beq: {
         static const char* cond[] = { "!(n & 0x80u)", "(n & 0x80u)", "!v", "v", "!c", "c", "z", "!z" };
