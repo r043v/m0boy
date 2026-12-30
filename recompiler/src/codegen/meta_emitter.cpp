@@ -1556,7 +1556,7 @@ void Generator::emit_spin(std::ostringstream& o, const Ins& in) {
     if (in.spin == 1) {
         if (opt_.port)
             o << "    GBL_PORT_FLUSH(); if (gbl_gen_port_wait(" << hex(in.target, 4)
-              << ")) return; GBL_PORT_RELOAD();\n";
+              << ", " << in.spin_kind << ")) return; GBL_PORT_RELOAD();\n";
         else
             o << "    gbl_spin(" << period << ", " << in.spin_read_ofs << ", " << in.spin_kind << ");\n";
         return;

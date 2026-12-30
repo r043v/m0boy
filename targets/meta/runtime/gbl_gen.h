@@ -87,8 +87,16 @@ static inline __attribute__((always_inline)) void gbl_gen_port_wr_const(uint8_t 
 
 /* A recognised wait loop advances to the next hardware event and lets the
  * interpreter's interrupt entry run; nonzero when control left pc. */
-static inline int gbl_gen_port_wait(uint16_t pc) {
-    if ((int32_t)(gbr.next_evt - gbr.cyc) > 0) gbr.cyc = gbr.next_evt;
+static inline int gbl_gen_port_wait(uint16_t pc, unsigned kind) {
+    uint32_t until = gbr.next_evt;
+    if (kind == 2) {
+        /* LY and STAT change between events: a loop waiting for line 145
+         * would only ever be woken on 144 and on the next frame. */
+        const uint32_t change = gbl_ppu_stable_until();
+        if ((int32_t)(change - until) < 0) until = change;
+        if ((int32_t)(until - gbr.cyc) <= 0) until = gbr.cyc + 4u;
+    }
+    if ((int32_t)(until - gbr.cyc) > 0) gbr.cyc = until;
     gbl_sync();
     return gbl_event(pc);
 }

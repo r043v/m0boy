@@ -131,7 +131,7 @@ def fixture(compute_iters: int = 48, wait: str = 'poll') -> tuple[bytes, list[in
     else:
         a.label('wait_vblank')
         a.e(0xF0, 0x44)              # ldh a,(LY)
-        a.e(0xFE, 0x90)              # cp 144
+        a.e(0xFE, 0x91)              # cp 145: a line with no event of its own
         a.jr(0x20, 'wait_vblank')    # jr nz
     a.e(0xFA, 0x00, 0xC0)        # ld a,(C000)
     a.e(0x3C)                    # inc a
@@ -173,7 +173,7 @@ def fixture(compute_iters: int = 48, wait: str = 'poll') -> tuple[bytes, list[in
     else:
         a.label('wait_active')
         a.e(0xF0, 0x44)              # ldh a,(LY)
-        a.e(0xFE, 0x90)              # cp 144
+        a.e(0xFE, 0x91)              # cp 145: a line with no event of its own
         a.jr(0x28, 'wait_active')    # jr z (still vblank)
         a.jp('wait_vblank')
     a.label('update_tile')
