@@ -759,14 +759,19 @@ typedef struct {
     /* a sound register written by the S-SMP ($F2/$F3): the dated series the
      * sound captures compare */
     void (*dsp_write)(void *ctx, uint8_t reg, uint8_t value);
+    /* the display frame boundary, at the wrap to line 0: the frame the DSP
+     * rendered is complete in the ring, a host collects it here */
+    void (*frame_flip)(void *ctx);
 } snes_sinks_t;
 extern snes_sinks_t snes_sinks;
 extern uint8_t snes_access_kind; /* the purpose of the next bus read */
 #define SNES_SINK(name, ...) do { if (!snes_quiet && snes_sinks.name) snes_sinks.name(snes_sinks.ctx, __VA_ARGS__); } while (0)
+#define SNES_FRAME_FLIP() do { if (!snes_quiet && snes_sinks.frame_flip) snes_sinks.frame_flip(snes_sinks.ctx); } while (0)
 #define SNES_ACCESS(kind) (snes_access_kind = (kind))
 #else
 #define SNES_SINK(name, ...) ((void)0)
 #define SNES_ACCESS(kind) ((void)0)
+#define SNES_FRAME_FLIP() ((void)0)
 #endif
 
 /* Inline cartridge-ROM read for the common plain-map fast path; falls back

@@ -1335,6 +1335,7 @@ static void run_frame_impl(int single_step, unsigned stop_scanline, int draw) {
             if (machine.s9x_idle_skip) machine.apu_at = machine.frame_start;
             machine.rtc_at = machine.frame_start;
             ++machine.frames;
+            SNES_FRAME_FLIP();
             machine.scanline = 0;
             machine.vblank_line = 225;
             machine.vblank = machine.hblank = machine.cpu.vblank_flag = 0;
