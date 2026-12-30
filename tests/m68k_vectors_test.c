@@ -8,7 +8,7 @@
  *   regs, sr, pc, memory, time   the state after the instruction;
  *   order                        same final state and time, writes on the bus in another order or size.
  * The compiled code is held to the interpreter by m68k_forms_test.c and saturn_sound_test.c.
- * Address errors are counted separately. Instruction fetch and TST/NOT faults must match, including write order.
+ * Address errors are counted separately. Instruction fetch and TST/NOT/NEG faults must match, including write order.
  * A write order mismatch fails even when the final state and time agree.
  * Exit status: 0 no wrong vector, 1 wrong vectors, 77 no vectors. */
 #include "../targets/m68k/runtime/m68k_cpu.h"
@@ -268,7 +268,8 @@ static int run_file(const char *path) {
             const unsigned op = v.before.prefetch[0];
             const unsigned unary = op & 0xffc0u;
             if (kinds && (v.address_error == FETCH || unary == 0x4a40u || unary == 0x4a80u ||
-                          unary == 0x4640u || unary == 0x4680u)) ++checked_fault_errors;
+                          unary == 0x4640u || unary == 0x4680u ||
+                          unary == 0x4440u || unary == 0x4480u)) ++checked_fault_errors;
             continue;
         }
         if (!kinds) { ++c.equal; continue; }
@@ -327,6 +328,6 @@ int main(int argc, char **argv) {
            all.total, all.equal, all.order, all.wrong, all.faulted_equal, all.faulted);
     if (all.faulted) { printf("address errors"); print_access(&all); putchar('\n'); }
     if (all.order) printf("order: low-first %u, frame %u, other %u\n", patterns[LOW_FIRST], patterns[FRAME], patterns[OTHER]);
-    if (checked_fault_errors) printf("Fetch or TST/NOT fault mismatches: %u\n", checked_fault_errors);
+    if (checked_fault_errors) printf("Fetch or TST/NOT/NEG fault mismatches: %u\n", checked_fault_errors);
     return all.wrong || all.order || checked_fault_errors ? 1 : 0;
 }

@@ -58,11 +58,12 @@ for words in ((0x4ef8, 0x1001), (0x4ef9, 0x1234, 0x5679), (0x4efa, 1), (0x4ee8, 
         put(at, (opcode, *words[1:]))
         starts.append(at)
         at += 8
-# Odd absolute and displaced TST and NOT operands.
-for op in (0x4a68, 0x4aa8, 0x4a78, 0x4ab8, 0x4668, 0x46a8, 0x4678, 0x46b8):
-    put(at, (op, 1, 0x60fe))
-    starts.append(at)
-    at += 8
+# Odd displaced and absolute short operands for TST, NOT and NEG.
+for base in (0x4a00, 0x4600, 0x4400):
+    for form in (0x68, 0xa8, 0x78, 0xb8):
+        put(at, (base | form, 1, 0x60fe))
+        starts.append(at)
+        at += 8
 # RTS, RTR and RTE consume return addresses from the randomized stack.
 for opcode in (0x4e75, 0x4e77, 0x4e73):
     put(at, (opcode,))
