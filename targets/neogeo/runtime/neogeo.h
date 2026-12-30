@@ -50,7 +50,7 @@ typedef struct {
     uint8_t armed_read, armed_value, irq_delay[3], irq_late;
     uint16_t vaddr, vmod, vmode, vread;
     uint8_t anim, anim_timer, irq, sys, sound_command, sound_reply, sound_pending, nmi_enable;
-    uint8_t m_bank[4], ym_addr[2], ym_regs[2][256], ym_status;
+    uint8_t m_bank[4], ym_addr[2], ym_status;   /* the YM register file lives in the chip (audio.regs) */
     uint8_t board_io[128], rtc_pins, rtc_command, rtc_serial, rtc_tp, rtc_data, rtc_mame_tp;
     NgInputs input;
     NgInputs input_vblank;   /* switches as latched at the VBlank that drives the BIOS poll */
@@ -174,8 +174,13 @@ NgDomain ng_sound_rom(const NgMachine *m, uint16_t address, uint32_t *offset);
 /* Internal YM2610 synthesis interface. */
 typedef unsigned (*NgSampleRead)(void *user, NgAdpcm *channel, unsigned bank);
 void ng_ym_reset(NgAudioState *audio, uint64_t cycle);
-void ng_ym_write(NgState *s, unsigned bank, unsigned reg, uint8_t value);
-void ng_ym_sample(NgState *s, NgSampleRead read, void *user, NgPcm sink, void *sink_user);
+/* The chip interface: a write dated at OPNB samples (one in flight), its
+ * application, the render entry.  busy_until stays the board's: it needs
+ * the write's exact cycle, a sample date does not carry it. */
+void ng_chip_write(NgAudioState *a, uint64_t date, unsigned bank, unsigned reg, uint8_t value);
+void ng_chip_apply(NgAudioState *a);
+void ng_ym_write(NgAudioState *a, unsigned bank, unsigned reg, uint8_t value);
+void ng_ym_sample(NgAudioState *a, NgSampleRead read, void *user, NgPcm sink, void *sink_user);
 /* Measurement only: advance the sample clock without synthesizing (host --no-audio). */
 extern int ng_skip_audio;
 

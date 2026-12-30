@@ -21,11 +21,9 @@ void ng_ym_reset(NgAudioState *audio, uint64_t cycle)
     audio->next = cycle - cycle % 216 + 216;
 }
 
-void ng_ym_write(NgState *s, unsigned bank, unsigned reg, uint8_t value)
+void ng_ym_write(NgAudioState *audio, unsigned bank, unsigned reg, uint8_t value)
 {
-    NgAudioState *audio = &s->audio;
-    const uint8_t *r = s->ym_regs[bank];
-    audio->busy_until = s->zcycle * 3 + 288;
+    const uint8_t *r = audio->regs[bank];
     if (reg >= 0x30 || (!bank && reg >= 0x20 && reg != 0x2a && reg != 0x2b))
         md_ym_write(&audio->fm, bank, (uint8_t)reg, value);
     if (bank && reg == 0) {
@@ -55,13 +53,37 @@ void ng_ym_write(NgState *s, unsigned bank, unsigned reg, uint8_t value)
     }
 }
 
+/* The chip interface: a write dated at OPNB samples, one in flight between
+ * renders and reads.  The machine catches up before every access, so its
+ * dates equal the sample `next` opens and a pending write is unobservable
+ * until then — chip_write first applies the older one, which keeps a burst
+ * of writes in issue order for the register edges the board clocks. */
+void ng_chip_write(NgAudioState *a, uint64_t date, unsigned bank, unsigned reg, uint8_t value)
+{
+    ng_chip_apply(a);
+    a->pend_n = 1;
+    a->pend_date = date;
+    a->pend_bank = (uint8_t)bank;
+    a->pend_reg = (uint8_t)reg;
+    a->pend_value = value;
+}
+
+/* The pending write: the register file, then the chip's state changes. */
+void ng_chip_apply(NgAudioState *a)
+{
+    if (!a->pend_n) return;
+    a->regs[a->pend_bank][a->pend_reg] = a->pend_value;
+    ng_ym_write(a, a->pend_bank, a->pend_reg, a->pend_value);
+    a->pend_n = 0;
+}
+
 static int delta(unsigned code, int step)
 {
     int magnitude = (int)(2 * (code & 7) + 1) * step / 8;
     return (code & 8) ? -magnitude : magnitude;
 }
 
-static void clock_adpcm_a(NgState *s, NgSampleRead read, void *user)
+static void clock_adpcm_a(NgAudioState *a, NgSampleRead read, void *user)
 {
     static const uint16_t steps[49] = {
         16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73,
@@ -70,14 +92,14 @@ static void clock_adpcm_a(NgState *s, NgSampleRead read, void *user)
         1166, 1282, 1411, 1552
     };
     static const int8_t adjust[8] = {-1, -1, -1, -1, 2, 5, 7, 9};
-    const uint8_t *r = s->ym_regs[1];
+    const uint8_t *r = a->regs[1];
     for (unsigned i = 0; i < 6; ++i) {
-        NgAdpcm *ch = &s->audio.a[i];
+        NgAdpcm *ch = &a->a[i];
         if (!ch->active) continue;
         unsigned stop = address(r, 0x20 + i, 0x28 + i) + 512;
         if (((ch->nibble ^ stop) & 0x1fffff) == 0) {
             ch->active = 0;
-            s->audio.eos |= (uint8_t)(1u << i);
+            a->eos |= (uint8_t)(1u << i);
             continue;
         }
         unsigned code = read(user, ch, 0);
@@ -87,16 +109,15 @@ static void clock_adpcm_a(NgState *s, NgSampleRead read, void *user)
     }
 }
 
-static void clock_adpcm_b(NgState *s, NgSampleRead read, void *user)
+static void clock_adpcm_b(NgAudioState *a, NgSampleRead read, void *user)
 {
     static const uint8_t adjust[8] = {57, 57, 57, 57, 77, 102, 128, 153};
-    NgAudioState *audio = &s->audio;
-    NgAdpcm *ch = &audio->b;
-    const uint8_t *r = s->ym_regs[0];
+    NgAdpcm *ch = &a->b;
+    const uint8_t *r = a->regs[0];
     if (!ch->active) return;
-    audio->fraction += r[0x19] | r[0x1a] << 8;
-    if (audio->fraction < 65536) return;
-    audio->fraction -= 65536;
+    a->fraction += r[0x19] | r[0x1a] << 8;
+    if (a->fraction < 65536) return;
+    a->fraction -= 65536;
     unsigned code = read(user, ch, 1);
     ch->previous = ch->sample;
     ch->sample = clamp(ch->sample + delta(code, ch->step), -32768, 32767);
@@ -106,21 +127,20 @@ static void clock_adpcm_b(NgState *s, NgSampleRead read, void *user)
             *ch = (NgAdpcm){.nibble = address(r, 0x12, 0x13), .step = 127, .active = 1};
         else {
             ch->active = 0;
-            audio->eos |= 0x80;
+            a->eos |= 0x80;
         }
     }
 }
 
 /* `listen` zero: only the generators advance and nothing is mixed. */
-static int ssg_sample(NgState *s, int listen)
+static int ssg_sample(NgAudioState *a, int listen)
 {
     static const int volume[32] = {
         0, 0, 16, 20, 25, 31, 39, 49, 62, 78, 98, 124, 156, 196, 247, 311,
         392, 493, 621, 782, 984, 1239, 1560, 1964, 2472, 3112, 3918, 4932,
         6209, 7816, 9840, 12388
     };
-    NgAudioState *a = &s->audio;
-    const uint8_t *r = s->ym_regs[0];
+    const uint8_t *r = a->regs[0];
     /* The SSG runs at 2 MHz. Keep counters in 8 MHz clocks. */
     unsigned period = (r[6] & 31) * 64;
     a->noise_phase += 144;
@@ -165,38 +185,40 @@ static int ssg_sample(NgState *s, int listen)
     return result;
 }
 
-void ng_ym_sample(NgState *s, NgSampleRead read, void *user, NgPcm sink, void *sink_user)
+/* One OPNB sample: the chip's render entry, the dated write applied first
+ * if its sample has come (the write precedes the sample it is dated). */
+void ng_ym_sample(NgAudioState *a, NgSampleRead read, void *user, NgPcm sink, void *sink_user)
 {
-    NgAudioState *audio = &s->audio;
-    audio->next += 216;
-    if (++audio->divider == 3) {
-        audio->divider = 0;
-        clock_adpcm_a(s, read, user);
+    if (a->pend_n && a->pend_date <= a->next / 216u) ng_chip_apply(a);
+    a->next += 216;
+    if (++a->divider == 3) {
+        a->divider = 0;
+        clock_adpcm_a(a, read, user);
     }
-    clock_adpcm_b(s, read, user);
+    clock_adpcm_b(a, read, user);
     if (!sink) {
-        md_ym_clock_opnb(&audio->fm);
-        (void)ssg_sample(s, 0);
+        md_ym_clock_opnb(&a->fm);
+        (void)ssg_sample(a, 0);
         return;
     }
     int left, right;
-    md_ym_sample_opnb(&audio->fm, &left, &right);
-    int ssg = ssg_sample(s, 1) / 4;
+    md_ym_sample_opnb(&a->fm, &left, &right);
+    int ssg = ssg_sample(a, 1) / 4;
     left += ssg;
     right += ssg;
-    const uint8_t *r = s->ym_regs[1];
+    const uint8_t *r = a->regs[1];
     for (unsigned i = 0; i < 6; ++i) {
         unsigned pan = r[8 + i];
         int attenuation = (31 - (pan & 31)) + (63 - (r[1] & 63));
-        if (!audio->a[i].active || attenuation >= 63) continue;
-        int value = (audio->a[i].sample * (15 - (attenuation & 7))) >> (1 + attenuation / 8);
+        if (!a->a[i].active || attenuation >= 63) continue;
+        int value = (a->a[i].sample * (15 - (attenuation & 7))) >> (1 + attenuation / 8);
         if (pan & 0x80) left += value;
         if (pan & 0x40) right += value;
     }
-    r = s->ym_regs[0];
-    if (audio->b.active) {
-        int value = (audio->b.previous * (int)(65536 - audio->fraction) +
-                     audio->b.sample * (int)audio->fraction) >> 16;
+    r = a->regs[0];
+    if (a->b.active) {
+        int value = (a->b.previous * (int)(65536 - a->fraction) +
+                     a->b.sample * (int)a->fraction) >> 16;
         value = value * r[0x1b] / 512;
         if (r[0x11] & 0x80) left += value;
         if (r[0x11] & 0x40) right += value;

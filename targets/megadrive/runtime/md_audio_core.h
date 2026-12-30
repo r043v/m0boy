@@ -153,12 +153,17 @@ static inline unsigned md_audio_pipe_emit(MdAudioPipe *p, int now0, int now1, ui
 }
 
 /* One YM2612 sample (fM/144) with its PSG ticks, mixed 3/4 FM + PSG and
- * resampled: the whole sound of MD_FM_SPAN master clocks. */
+ * resampled: the whole sound of MD_FM_SPAN master clocks.  The chip variant
+ * takes the FM sample already rendered (md_chip_render). */
+static inline void md_audio_pipe_sample_fm(MdAudioPipe *p, int fm0, int fm1, MdPsg *psg, uint32_t master_hz) {
+    const int tone = md_audio_psg_span(p, psg);
+    md_audio_pipe_emit(p, fm0 * 3 / 4 + tone, fm1 * 3 / 4 + tone, master_hz);
+}
+
 static inline void md_audio_pipe_sample(MdAudioPipe *p, MdYm2612 *ym, MdPsg *psg, uint32_t master_hz) {
     int fm[2];
     md_ym_sample(ym, &fm[0], &fm[1]);
-    const int tone = md_audio_psg_span(p, psg);
-    md_audio_pipe_emit(p, fm[0] * 3 / 4 + tone, fm[1] * 3 / 4 + tone, master_hz);
+    md_audio_pipe_sample_fm(p, fm[0], fm[1], psg, master_hz);
 }
 
 /* Moves up to max stereo frames (44.1 kHz, L then R) out of the ring. */

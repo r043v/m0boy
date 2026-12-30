@@ -707,10 +707,12 @@ static uint8_t sound_in(void *user, uint16_t a)
         v = (s->ym_status & 3) | ((s->zcycle * 3 < s->audio.busy_until) ? 0x80 : 0);
     else if (port == 5) {
         unsigned reg = s->ym_addr[0];
-        v = s->audio.bank ? 0 : reg < 14 ? s->ym_regs[0][reg] :
+        ng_chip_apply(&s->audio);   /* the mirror read sees the pending write */
+        v = s->audio.bank ? 0 : reg < 14 ? s->audio.regs[0][reg] :
             reg < 16 ? 0xff : reg == 0xff;
     } else if (port == 6) {
         if (m->audio_lazy) audio_catch_up(m, s->cycle);   /* the samples raise the end flags */
+        ng_chip_apply(&s->audio);
         v = s->audio.eos & s->audio.mask;
     }
     else if (port == 7) v = 0;
@@ -727,7 +729,7 @@ static uint8_t sound_in(void *user, uint16_t a)
 
 static unsigned ym_period(const NgState *s, unsigned i)
 {
-    const uint8_t *r = s->ym_regs[0];
+    const uint8_t *r = s->audio.regs[0];
     /* 8 MHz / (24 operators * 6 prescale), expressed at 12 MHz. */
     return i ? (256u - r[0x26]) * 3456u :
                (1024u - (r[0x24] * 4u | (r[0x25] & 3))) * 216u;
@@ -750,10 +752,15 @@ static void sound_out(void *user, uint16_t a, uint8_t v)
         if (bank != s->audio.bank) break;
         if (m->audio_lazy) audio_catch_up(m, s->cycle);   /* the samples before this write use the old value */
         unsigned reg = s->ym_addr[bank];
-        uint8_t old = s->ym_regs[bank][reg];
-        s->ym_regs[bank][reg] = v;
-        ng_ym_write(s, bank, reg, v);
+        /* The write joins the chip dated at the sample `next` opens; any
+         * write still pending applies first, so the mirror stays current.
+         * The board's clocks (busy, timer arming) need the write's exact
+         * cycle, which a sample date does not carry: they stay here, at
+         * issue. */
+        ng_chip_write(&s->audio, s->audio.next / 216u, bank, reg, v);
+        s->audio.busy_until = s->zcycle * 3 + 288;
         if (!bank && reg == 0x27) {
+            const uint8_t old = s->audio.regs[0][0x27];
             s->ym_status &= (uint8_t)~((v >> 4) & 3);
             for (unsigned i = 0; i < 2; ++i) {
                 unsigned bit = 1u << i;
@@ -816,9 +823,10 @@ static void sound_step(NgMachine *m)
 {
     z80_t *c = &m->sound;
     NgState *s = &m->state;
+    ng_chip_apply(&s->audio);   /* a fire reads the chip's registers */
     for (unsigned i = 0; i < 2; ++i) {
         if (s->ym_at[i] && s->zcycle * 3 >= s->ym_at[i]) {
-            if (s->ym_regs[0][0x27] & (4u << i)) {
+            if (s->audio.regs[0][0x27] & (4u << i)) {
                 if (!(s->ym_status & (1u << i)))
                     emit(m, NG_IRQ_RAISE, NG_SOUND, NG_ZPORT, 4, i, 0, 1);
                 s->ym_status |= (uint8_t)(1u << i);
@@ -916,8 +924,7 @@ void ng_reset(NgMachine *m)
     s->m_bank[3] = 2;
     s->nmi_enable = s->sound_pending = s->sound_command = s->sound_reply = 0;
     s->ym_status = 0;
-    ng_ym_reset(&s->audio, s->cycle);
-    memset(s->ym_regs, 0, sizeof s->ym_regs);
+    ng_ym_reset(&s->audio, s->cycle);   /* zeroes the chip, register file included */
     memset(s->ym_addr, 0, sizeof s->ym_addr);
     s->ym_at[0] = s->ym_at[1] = 0;
     s->irq = 1;
@@ -1336,7 +1343,7 @@ static int tick(NgMachine *m)
     }
     if (!m->audio_lazy && s->cycle >= s->audio.next) {
         if (ng_skip_audio) s->audio.next += 216;
-        else ng_ym_sample(s, sample_read, m, m->pcm, m->pcm_user);
+        else ng_ym_sample(&s->audio, sample_read, m, m->pcm, m->pcm_user);
     }
     if (s->cycle >= s->watchdog_at) ng_reset(m);
     if (!m->sound.fault && s->zcycle * 3 < s->cycle) {
@@ -1448,7 +1455,7 @@ static void audio_catch_up(NgMachine *m, uint64_t upto)
         return;
     }
     while (m->state.audio.next <= upto)
-        ng_ym_sample(&m->state, sample_read, m, m->pcm, m->pcm_user);
+        ng_ym_sample(&m->state.audio, sample_read, m, m->pcm, m->pcm_user);
 }
 
 /* Runs the sound CPU through the cycles up to `end`, exactly where ng_step

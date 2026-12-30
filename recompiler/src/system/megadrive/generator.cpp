@@ -49,7 +49,7 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     for (const char *n : {"md.h", "md.c", "md_code.c", "md_host.c"})
         fs::remove(src / n);
     fs::remove(o.output / "rom.md");
-    for (const char *n : {"md_full.h", "md_dbg.h", "md_full_cpu.c", "md_full_bus.c", "md_full_video.c", "md_full_audio.c", "md_audio_core.h", "md_ym2612.h", "md_ym2612.c", "md_m68k.h"})
+    for (const char *n : {"md_full.h", "md_dbg.h", "md_full_cpu.c", "md_full_bus.c", "md_full_video.c", "md_full_audio.c", "md_audio_core.h", "md_chip.h", "md_ym2612.h", "md_ym2612.c", "md_m68k.h"})
         copy_template(tpl / "runtime" / n, src / n);
     for (const char *n : {"md_m68k_time.h", "md_m68k_ops.h", "md_m68k_wait.h"})
         fs::remove(src / n);   // an older project's

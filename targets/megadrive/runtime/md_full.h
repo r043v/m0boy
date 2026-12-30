@@ -5,6 +5,7 @@
 #include "z80.h"
 #include "md_ym2612.h"
 #include "md_audio_core.h"
+#include "md_chip.h"
 #if __has_include("m68k_cpu.h")   /* a generated project: every file in one directory */
 #include "m68k_cpu.h"
 #else
@@ -59,7 +60,9 @@ typedef struct MdFull {
     uint8_t zram[8192];
     uint32_t z80_bank;
     z80_t sound_cpu;
-    MdYm2612 ym;
+    /* The YM2612 as a library chip (md_chip.h): state, dated write queue,
+     * sample clock.  The PSG stays a plain member until its own step. */
+    MdChip chip;
     MdPsg psg;
     /* The sound chips' shared pipe (md_audio_core.h): FM sample clock,
      * 44.1 kHz resampler, DC filters, output ring, audio hash. */
@@ -223,8 +226,10 @@ unsigned md_full_audio_read(MdFull *m, int16_t *samples, unsigned max);
 /* Bench counters (MD_PERF builds only). */
 #if defined(MD_PERF)
 #define MD_PERF_ADD(m, n) (++((MdFull *)(m))->n)
+#define MD_PERF_ADD_N(m, n, k) (((MdFull *)(m))->n += (uint32_t)(k))
 #else
 #define MD_PERF_ADD(m, n) ((void)0)
+#define MD_PERF_ADD_N(m, n, k) ((void)0)
 #endif
 /* The sound events snd_log reports. */
 enum { MD_SND_LOG_PSG, MD_SND_LOG_YM_RESET };

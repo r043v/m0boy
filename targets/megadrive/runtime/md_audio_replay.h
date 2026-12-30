@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "md_audio_core.h"
+#include "md_chip.h"
 
 /* Replays a --ym-log journal (md_full_pc.c) without the machine: the
  * YM2612, the PSG and the pipe of md_audio_core.h, every event applied at
@@ -106,25 +107,28 @@ static int md_audio_journal_parse(MdAudioJournal *j, const char *path, char *err
 typedef void (*MdAudioSink)(void *user, const int16_t *stereo, size_t frames);
 
 /* Renders the whole journal: chips reset as at power-on, then samples 0 to
- * samples-1 with the events dated k applied before sample k.  Every frame
- * goes to sink as soon as it leaves the pipe's ring.  Returns the same
- * audio hash the machine accumulates. */
+ * samples-1 with the events dated k applied before sample k — the YM writes
+ * through the chip (md_chip.h), the same dated-write queue the machine
+ * feeds.  Every frame goes to sink as soon as it leaves the pipe's ring.
+ * Returns the same audio hash the machine accumulates. */
 static uint32_t md_audio_journal_render(const MdAudioJournal *j, MdAudioSink sink, void *user) {
     MdAudioPipe pipe;
     md_audio_pipe_reset(&pipe, j->pal);
-    MdYm2612 ym;
-    md_ym_reset(&ym);
+    MdChip chip;
+    md_chip_reset(&chip);
     MdPsg psg;
     md_psg_reset(&psg);
     size_t e = 0;
     for (uint64_t k = 0; k < j->samples; ++k) {
         while (e < j->events && j->event[e].sample == k) {
             const MdAudioJournalEvent *ev = &j->event[e++];
-            if (ev->kind == MD_JOURNAL_YM) md_ym_write(&ym, ev->bank, ev->reg, ev->value);
+            if (ev->kind == MD_JOURNAL_YM) md_chip_write(&chip, k, ev->bank, ev->reg, ev->value);
             else if (ev->kind == MD_JOURNAL_PSG) md_psg_write(&psg, ev->value);
-            else md_ym_reset(&ym);
+            else { md_chip_flush(&chip, k); md_ym_reset(&chip.ym); }
         }
-        md_audio_pipe_sample(&pipe, &ym, &psg, md_audio_hz(j->pal));
+        int fm[2];
+        md_chip_render(&chip, 1, fm);
+        md_audio_pipe_sample_fm(&pipe, fm[0], fm[1], &psg, md_audio_hz(j->pal));
         if (pipe.frames && sink) {
             sink(user, pipe.out, pipe.frames);
             pipe.frames = 0;

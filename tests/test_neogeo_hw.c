@@ -34,7 +34,7 @@ static int sound_ports(void)
     CHECK(m);
     NgState *s = ng_state(m);
     ng_frame(m);
-    CHECK(s->ym_regs[0][8] == 0x0f);
+    CHECK(s->audio.regs[0][8] == 0x0f);
     CHECK(s->sound_reply == 0x77);
     CHECK(s->nmi_enable == 1);
     ng_poke(m, 0x320000, 0x42);
