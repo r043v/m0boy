@@ -24,6 +24,9 @@ Avec `STKRUN.EXE` à côté du programme, le HLE DiamondWare Sound ToolKit
 mixe les effets PCM DWD et la musique DWM vers SDL2 en stéréo à 48 kHz.
 La synthèse FM à deux opérateurs approxime le rendu OPL.
 
+La fenêtre est la fenêtre commune de m0boy : F5/F7 sauvent et rechargent l'état,
+F6 choisit le slot ; F5 à F8, F11, F12 et Pause ne sont pas transmis au programme.
+
 Le menu de Ganja Farmer a été vérifié avec ses fichiers de données.
 Le x87 ne couvre qu’une partie des instructions et repose sur le
 `long double` de l’hôte.

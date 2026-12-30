@@ -49,12 +49,13 @@ static void display_key(DosDisplay *display, SDL_Scancode key, bool pressed) {
     input_code(display, (code & 0x7f) | (pressed ? 0 : 0x80));
 }
 
-/* The keyboard and the mouse are the program's; quit, F8, F11, F12 and Pause stay the window's. */
+/* The keyboard and the mouse are the program's; quit, the states (F5 F6 F7),
+ * F8, F11, F12 and Pause stay the window's. */
 static int display_event(void *context, const SDL_Event *event) {
     DosDisplay *display = context;
     if (event->type == SDL_KEYDOWN || event->type == SDL_KEYUP) {
         SDL_Scancode key = event->key.keysym.scancode;
-        if (key == SDL_SCANCODE_F8 || key == SDL_SCANCODE_F11 || key == SDL_SCANCODE_F12 ||
+        if ((key >= SDL_SCANCODE_F5 && key <= SDL_SCANCODE_F8) || key == SDL_SCANCODE_F11 || key == SDL_SCANCODE_F12 ||
             key == SDL_SCANCODE_PAUSE) return 0;
         if (!event->key.repeat) display_key(display, key, event->type == SDL_KEYDOWN);
         return 1;
@@ -83,12 +84,33 @@ static int display_event(void *context, const SDL_Event *event) {
     return 1;
 }
 
+/* A state is the CPU, the DOS services, the RAM and the keys still queued. */
+static struct {
+    DosDisplay *display;
+    DosServices *services;
+    DosX86 *cpu;
+    uint8_t *ram;
+    uint32_t ram_size;
+} machine;
+
+static void state_io(PcBlockIo io, void *context, int load) {
+    (void)load;
+    io(machine.cpu, sizeof *machine.cpu, context);
+    io(machine.services, sizeof *machine.services, context);
+    io(machine.ram, machine.ram_size, context);
+    io(machine.display->keyboard, sizeof machine.display->keyboard, context);
+    io(&machine.display->keyboard_read, sizeof machine.display->keyboard_read, context);
+    io(&machine.display->keyboard_write, sizeof machine.display->keyboard_write, context);
+    io(&machine.display->mouse_buttons, sizeof machine.display->mouse_buttons, context);
+}
+
 bool dos_window_open(DosDisplay *display) {
     SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO) != 0 || !pc_frontend_open(&display->pc, "m0boy DOS", 320, 200)) return false;
     display->pc.nominal_hz = DOS_VGA_MILLIHZ / 1000.0;
     display->pc.event_sink = display_event;
     display->pc.event_context = display;
+    display->pc.takes_commands = 1;
     return true;
 }
 
@@ -97,10 +119,17 @@ void dos_window_close(DosDisplay *display) {
     SDL_Quit();
 }
 
-static bool display_frame(DosDisplay *display, DosServices *services, const uint8_t *ram) {
+static bool display_frame(DosDisplay *display, DosServices *services, const DosX86Bus *bus, DosX86 *cpu,
+                          uint8_t *ram) {
     display->input = (DosInput){0};
     pc_frontend_poll(&display->pc, 0);
     if (display->pc.quit) return false;
+    machine.display = display;
+    machine.services = services;
+    machine.cpu = cpu;
+    machine.ram = ram;
+    machine.ram_size = bus->direct_size;
+    pc_frontend_states(&display->pc, bus->program_path ? bus->program_path : "dos", "DOS", state_io);
     DosInput taped;
     if (pc_tape_replay(&display->pc.tape, &taped, sizeof taped)) display->input = taped;
     else pc_tape_record(&display->pc.tape, &display->input, sizeof display->input);
@@ -133,8 +162,8 @@ uint64_t dos_window_slice(const DosDisplay *display, const DosX86 *cpu, uint64_t
 }
 
 bool dos_window_run(DosDisplay *display, DosServices *services, const DosX86Bus *bus, DosX86 *cpu,
-                    const uint8_t *ram) {
-    if ((cpu->ticks & (DOS_FRAME_STEPS - 1)) == 0 && !display_frame(display, services, ram)) return false;
+                    uint8_t *ram) {
+    if ((cpu->ticks & (DOS_FRAME_STEPS - 1)) == 0 && !display_frame(display, services, bus, cpu, ram)) return false;
     if (display->keyboard_read != display->keyboard_write &&
         dos_services_key(bus, cpu, display->keyboard[display->keyboard_read]))
         display->keyboard_read = (display->keyboard_read + 1) % sizeof display->keyboard;

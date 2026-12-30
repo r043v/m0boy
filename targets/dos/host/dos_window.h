@@ -28,6 +28,6 @@ void dos_window_close(DosDisplay *display);
 uint64_t dos_window_slice(const DosDisplay *display, const DosX86 *cpu, uint64_t slice);
 /* Presents a frame on its boundary and delivers a waiting key; false to quit. */
 bool dos_window_run(DosDisplay *display, DosServices *services, const DosX86Bus *bus, DosX86 *cpu,
-                    const uint8_t *ram);
+                    uint8_t *ram);
 
 #endif
