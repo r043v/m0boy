@@ -234,25 +234,27 @@ int main(void) {
         CHECK("RTE stacked SR", m68k_rd16(&cpu, 0x8000), restored);
         CHECK("RTE stacked PC", m68k_rd32(&cpu, 0x8002), 0x1002);
     }
-    static const uint16_t unary_postinc[] = {0x4a58, 0x4a98, 0x4658, 0x4698, 0x4458, 0x4498};
+    static const uint16_t unary_postinc[] = {0x4a58, 0x4a98, 0x4658, 0x4698, 0x4458, 0x4498, 0x4058, 0x4098};
     for (unsigned i = 0; i < sizeof unary_postinc / sizeof *unary_postinc; ++i) {
         const uint16_t *code = &unary_postinc[i];
         const int lng = (*code & 0x80u) != 0;
         boot(code, 1);
-        cpu.sr = 0x201f;
+        /* Exercise NEGX with both values of X and sticky Z. */
+        const uint16_t sr = *code == 0x4098 ? 0x200b : 0x201f;
+        cpu.sr = sr;
         cpu.a[0] = 0x12345679;
         m68k_wr32(&cpu, 12, 0x2222);
         write_count = odd_word_reads = 0;
         m68k_step_interp(&cpu);
-        CHECK("TST/NOT/NEG no operand read", odd_word_reads, 0);
-        CHECK("TST/NOT/NEG frame writes only", write_count, 7);
-        CHECK("TST/NOT/NEG vector", cpu.pc, 0x2222);
-        CHECK("TST/NOT/NEG time", cpu.cycles, 58);
-        CHECK("TST/NOT/NEG postincrement", cpu.a[0], lng ? 0x12345679 : 0x1234567b);
-        CHECK("TST/NOT/NEG status", m68k_rd16(&cpu, 0x7ff2), (*code & 0xffe0u) | 0x15u);
-        CHECK("TST/NOT/NEG address", m68k_rd32(&cpu, 0x7ff4), 0x12345679);
-        CHECK("TST/NOT/NEG stacked SR", m68k_rd16(&cpu, 0x7ffa), 0x201f);
-        CHECK("TST/NOT/NEG stacked PC", m68k_rd32(&cpu, 0x7ffc), 0x1002);
+        CHECK("Unary no operand read", odd_word_reads, 0);
+        CHECK("Unary frame writes only", write_count, 7);
+        CHECK("Unary vector", cpu.pc, 0x2222);
+        CHECK("Unary time", cpu.cycles, 58);
+        CHECK("Unary postincrement", cpu.a[0], lng ? 0x12345679 : 0x1234567b);
+        CHECK("Unary status", m68k_rd16(&cpu, 0x7ff2), (*code & 0xffe0u) | 0x15u);
+        CHECK("Unary address", m68k_rd32(&cpu, 0x7ff4), 0x12345679);
+        CHECK("Unary stacked SR", m68k_rd16(&cpu, 0x7ffa), sr);
+        CHECK("Unary stacked PC", m68k_rd32(&cpu, 0x7ffc), 0x1002);
     }
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */
