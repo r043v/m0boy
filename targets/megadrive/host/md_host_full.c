@@ -60,6 +60,7 @@ int main(int argc, char **argv) {
     uint32_t *pixels = (uint32_t *)calloc(320u * 240u, sizeof *pixels);
     if (!m || !pixels) { free(m); free(pixels); return 1; }
     md_full_reset(m);
+    if (!interp) m->z80_native = z80_ram_run;
     for (unsigned f = 0; f < frames && !m->fault; ++f) {
         m->pad = 0;
         m->screen = (!norender && ppm && f + 1u == frames) ? pixels : NULL;
