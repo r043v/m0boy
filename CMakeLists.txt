@@ -1314,6 +1314,10 @@ set(GBL_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/targets/common")
     add_executable(test_meta_sgb "${GBL_META_DIR}/tests/sgb_packets.c" "${GBL_META_DIR}/runtime/gbl_sgb.c")
     target_include_directories(test_meta_sgb PRIVATE "${GBL_META_DIR}/runtime")
     add_test(NAME meta_sgb_packets COMMAND test_meta_sgb)
+    add_executable(test_meta_sgb_core "${GBL_META_DIR}/tests/sgb_core.c" ${GBL_META_RUNTIME_SOURCES})
+    target_include_directories(test_meta_sgb_core PRIVATE "${GBL_META_DIR}/runtime" "${GBL_META_DIR}/tests/config_cgb_cart")
+    target_compile_definitions(test_meta_sgb_core PRIVATE GBL_SGB=1)
+    add_test(NAME meta_sgb_core COMMAND test_meta_sgb_core)
 
     # boot state, cartridge RAM beside the MBC3 clock, serial port
     add_executable(test_meta_hw_rules "${GBL_META_DIR}/tests/hw_rules.c" ${GBL_META_RUNTIME_SOURCES})

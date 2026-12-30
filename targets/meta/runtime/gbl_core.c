@@ -5,6 +5,9 @@
 #include "gbl.h"
 #include "gbl_config.h"
 #include "gbl_internal.h"
+#if GBL_SGB
+#include "gbl_sgb.h"
+#endif
 #include "gbl_timing_layout.h"
 
 #include <stddef.h>
@@ -1563,11 +1566,25 @@ static uint8_t buttons;
  * settle, Pinball Dreams some 700 times a frame). */
 uint8_t gbl_joyp;
 
+/* Super Game Boy (GBL_SGB, off until the SNES side is displayed): a cartridge
+ * whose header declares it has its P1 commands received, and MLT_REQ answered
+ * with the pad's number.  Only pad 1 has buttons here. */
+#if GBL_SGB
+static GblSgb sgb;
+static uint8_t sgb_on;
+#endif
+
 static void joypad_update(void) {
     uint8_t sel = gbl_io[0x00];
     uint8_t v = 0x0F;
     if (!(sel & 0x10)) v &= (uint8_t)~(buttons >> 4);
     if (!(sel & 0x20)) v &= (uint8_t)~(buttons & 0x0F);
+#if GBL_SGB
+    if (sgb_on) {
+        if ((sel & 0x30) == 0x30) v = gbl_sgb_pad_id(&sgb);
+        else if (sgb.player) v = 0x0F;
+    }
+#endif
     gbl_joyp = (uint8_t)(0xC0 | (sel & 0x30) | (v & 0x0F));
 }
 
@@ -1684,7 +1701,11 @@ void gbl_io_wr_c(uint8_t n, uint8_t v);
 #endif
 void gbl_io_wr(uint8_t n, uint8_t v) {
     switch (n) {
-    case 0x00: gbl_io[0x00] = v & 0x30; joypad_update(); return;
+    case 0x00:
+#if GBL_SGB
+        if (sgb_on) gbl_sgb_write(&sgb, v);
+#endif
+        gbl_io[0x00] = v & 0x30; joypad_update(); return;
     case 0x01: gbl_sync_serial(gbr.cyc); gbl_io[0x01] = v; return;
     case 0x02:
         gbl_sync_serial(gbr.cyc);
@@ -2643,6 +2664,10 @@ void gbl_power_on(void) {
     gbl_boot_locked = 0;
     gbl_ie = 0;
     gbl_io[0x00] = 0x30;
+#if GBL_SGB
+    gbl_sgb_reset(&sgb);
+    sgb_on = 0;
+#endif
     joypad_update();
     TAC = 0; TIMA = 0; TMA = 0;
     tima_sync = 0;
@@ -2652,6 +2677,11 @@ void gbl_power_on(void) {
     core_invalidate();
 
     map_pages();
+#if GBL_SGB
+    /* $146=$03 with the new licensee code; a colour game does not use it */
+    sgb_on = gbl_rd(0x146) == 0x03 && gbl_rd(0x14B) == 0x33 && !(gbl_rd(0x143) & 0x80);
+    joypad_update();
+#endif
 #if GBL_CGB
     /* a cartridge with $143 bit 7 runs in colour mode */
     if (gbl_rd(0x143) & 0x80) gbl_cgb = 1;
@@ -2710,6 +2740,10 @@ static void state_mem(gbl_state_fn io, void *ctx, int load) {
     io(&serial_period, sizeof(serial_period), ctx);
     io(&buttons, sizeof(buttons), ctx);
     io(&gbl_frame, sizeof(gbl_frame), ctx);
+#if GBL_SGB
+    io(&sgb, sizeof(sgb), ctx);
+    io(&sgb_on, sizeof(sgb_on), ctx);
+#endif
 #if GBL_RTC && GBL_MBC == 3 && !defined(ESP8266)
     io(&rtc, sizeof(rtc), ctx);
 #endif
@@ -2795,6 +2829,9 @@ void gbl_state_describe(gbl_field_fn fn, void *ctx) {
     F("serial.bits", serial_bits); F("serial.period", serial_period); F("buttons", buttons); F("frame", gbl_frame);
 #if GBL_RTC && GBL_MBC == 3 && !defined(ESP8266)
     F("rtc", rtc);
+#endif
+#if GBL_SGB
+    F("sgb", sgb); F("sgb.on", sgb_on);
 #endif
 #if GBL_CGB
     F("cgb", gbl_cgb); F("vbk", gbl_vbk); F("svbk", gbl_svbk); F("key1", gbl_key1);
