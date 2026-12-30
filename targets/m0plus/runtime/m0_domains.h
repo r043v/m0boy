@@ -6,6 +6,8 @@
 #include "lpc11u68.h"
 #include "samd21.h"
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 
 enum { M0_DOMAINS_MAX = 8 };
 typedef struct { const char *name; const void *data; size_t len; } M0Domain;
@@ -40,5 +42,20 @@ static inline unsigned m0_board_domains(const M0Machine *m, const Lpc11u68 *pk, 
             out[n++] = (M0Domain){spans[i].name, (const uint8_t *)meta + spans[i].at, spans[i].size};
     }
     return n;
+}
+static inline void m0_drp_u32(FILE *f, uint32_t v) {
+    for (unsigned i = 0; i < 4; ++i) fputc((int)((v >> (8 * i)) & 255u), f);
+}
+/* One DRP1 frame of the domains, after the "DRP1" magic; frames count from 1
+ * (`deepeel desync ingest` skips frame 0). */
+static inline void m0_drp_frame(FILE *f, uint32_t frame, const M0Domain *d, unsigned n) {
+    uint32_t size = 2;
+    for (unsigned i = 0; i < n; ++i) size += 1u + (uint32_t)strlen(d[i].name) + 4u + (uint32_t)d[i].len;
+    m0_drp_u32(f, frame); m0_drp_u32(f, size);
+    fputc((int)n, f); fputc(0, f);
+    for (unsigned i = 0; i < n; ++i) {
+        fputc((int)strlen(d[i].name), f); fputs(d[i].name, f);
+        m0_drp_u32(f, (uint32_t)d[i].len); fwrite(d[i].data, 1, d[i].len, f);
+    }
 }
 #endif

@@ -38,19 +38,10 @@ static uint32_t hash_bytes(uint32_t h, const void *data, size_t size) {
     while (size--) h = (h ^ *p++) * 0x01000193u;
     return h;
 }
-static void put32(FILE *f, uint32_t v) { for (unsigned i = 0; i < 4; ++i) fputc((v >> (8 * i)) & 255u, f); }
-/* One DRP1 frame; frames count from 1 (`ingest` skips frame 0). */
 static void capture_frame(FILE *f, uint32_t frame) {
     M0Domain d[M0_DOMAINS_MAX];
-    const unsigned n = m0_board_domains(&board.m, &board, NULL, d);
-    uint32_t size = 2;
-    for (unsigned i = 0; i < n; ++i) size += 1u + (uint32_t)strlen(d[i].name) + 4u + (uint32_t)d[i].len;
-    put32(f, frame); put32(f, size);
-    fputc((int)n, f); fputc(0, f);
-    for (unsigned i = 0; i < n; ++i) {
-        fputc((int)strlen(d[i].name), f); fputs(d[i].name, f);
-        put32(f, (uint32_t)d[i].len); fwrite(d[i].data, 1, d[i].len, f);
-    }
+    m0_machine_sync(&board.m);
+    m0_drp_frame(f, frame, d, m0_board_domains(&board.m, &board, NULL, d));
 }
 #define HASH(field) (hash = hash_bytes(hash, &final_state.field, sizeof final_state.field))
 
@@ -146,7 +137,7 @@ int main(int argc, char **argv) {
             const uint32_t ran = interpret ? 0 : m0_native_run(&board.m.cpu, left > UINT32_MAX ? UINT32_MAX : (uint32_t)left);
             if (ran) { native += ran; done += ran; }
             else { m0_cpu_step(&board.m.cpu); ++done; }
-            if (capture && done % every == 0) { m0_machine_sync(&board.m); capture_frame(capture, (uint32_t)(done / every)); }
+            if (capture && done % every == 0) capture_frame(capture, (uint32_t)(done / every));
         }
         if (board.frames == frame) break;       /* the step budget ran out */
         phase += rate;

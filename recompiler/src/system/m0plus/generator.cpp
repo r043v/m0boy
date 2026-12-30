@@ -501,6 +501,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
         if (standalone) {
             const fs::path platform = runtime_dir.parent_path() / "platform";
             for (const fs::path& file : {runtime_dir / "samd21.h", runtime_dir / "samd21.c",
+                                         runtime_dir / "m0_domains.h", runtime_dir / "lpc11u68.h",
                                          runtime_dir / "m0_native_glue.h", platform / (aka ? "m0_aka_native.cpp" : "m0_pc.c")}) {
                 ec.clear();
                 fs::copy_file(file, source / file.filename(), fs::copy_options::overwrite_existing, ec);

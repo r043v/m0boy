@@ -3,7 +3,7 @@
  *
  *   m0_firmware_pc [--frames N] [--window] [--ppm f] [--wav f] [--input f]
  *                  [--random SEED] [--profile prefix] [--interp] [--rate hz]
- *                  [--sd card.img] [--flash save.bin]
+ *                  [--sd card.img] [--flash save.bin] [--capture f]
  *
  * --sd (or a bare file name) puts a raw card image in the slot, written in
  * place.  --flash keeps what the firmware writes in its own flash (saves).
@@ -15,7 +15,10 @@
  * (the same line whatever the SDL driver).  --profile writes <prefix>.cov
  * (executed instructions, the coverage a regeneration reads), <prefix>.mmio
  * (register accesses, UNMODELLED where the board has no model) and
- * <prefix>.hot (cycles per instruction, the poll loops first). */
+ * <prefix>.hot (cycles per instruction, the poll loops first).  --capture
+ * writes a DRP1 stream of the board's state after each frame, for `deepeel
+ * desync ingest --aligned`: compare a run with its --interp one. */
+#include "m0_domains.h"
 #include "samd21.h"
 #include "m0_host_files.h"
 #include <stdio.h>
@@ -91,6 +94,7 @@ int main(int argc, char **argv) {
     const char *ppm = 0, *wav = 0, *input = 0, *profile = 0;
     unsigned seed = 0, rate = 22050;
     const char *card = 0, *save = 0;
+    FILE *capture = 0;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--window")) keep_window = 1;
@@ -101,11 +105,15 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--profile") && i + 1 < argc) profile = argv[++i];
         else if (!strcmp(argv[i], "--rate") && i + 1 < argc) rate = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--interp")) interp = 1;
+        else if (!strcmp(argv[i], "--capture") && i + 1 < argc) {
+            if (!(capture = fopen(argv[++i], "wb"))) { perror(argv[i]); return 2; }
+            fputs("DRP1", capture);
+        }
         else if (!strcmp(argv[i], "--sd") && i + 1 < argc) card = argv[++i];
         else if (!strcmp(argv[i], "--flash") && i + 1 < argc) save = argv[++i];
         else if (argv[i][0] != '-') card = argv[i];
         else { fprintf(stderr, "usage: %s [--frames N] [--window] [--ppm f] [--wav f] [--input f] [--random SEED] "
-                               "[--profile prefix] [--interp] [--sd card.img] [--flash save.bin]\n", argv[0]); return 2; }
+                               "[--profile prefix] [--interp] [--sd card.img] [--flash save.bin] [--capture f]\n", argv[0]); return 2; }
     }
     window = frames < 0 || keep_window;
     if (samd21_init(&board, m0_rom, m0_rom_size, 0x4000u, pixels)) { fputs("cannot start the board\n", stderr); return 1; }
@@ -159,6 +167,11 @@ int main(int argc, char **argv) {
         samd21_buttons(&board, pressed);
         samd21_frame(&board, interp || profile ? 0 : m0_native_step);
         if (board.m.cpu.fault) { fprintf(stderr, "CPU fault at frame %d, pc=%08x\n", frame, board.m.cpu.r[15]); break; }
+        if (capture) {
+            M0Domain d[M0_DOMAINS_MAX];
+            m0_machine_sync(&board.m);
+            m0_drp_frame(capture, (uint32_t)frame + 1u, d, m0_board_domains(&board.m, NULL, &board, d));
+        }
         frac += rate * 10000u;
         unsigned n = frac / 597275u; frac %= 597275u;
         uint8_t samples[2048];
@@ -177,6 +190,7 @@ int main(int argc, char **argv) {
 #endif
     }
     if (wf) fclose(wf);
+    if (capture && fclose(capture)) { perror("capture"); return 1; }
     if (image_file) fclose(image_file);
     if (save && board.flash_writes && !m0_save_store(save, firmware_id, flash, sizeof flash))
         fprintf(stderr, "cannot write %s\n", save);
