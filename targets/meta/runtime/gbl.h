@@ -58,6 +58,12 @@ extern uint8_t gbl_svbk; /* FF70 written bank, 0..7 (0 maps bank 1) */
 #define GBL_VRAM_SIZE 0x2000
 #endif
 extern uint8_t gbl_wram[GBL_WRAM_SIZE];
+/* The banked half, D000-DFFF, at offset 0-FFF: SVBK picks it on CGB. */
+#if GBL_CGB
+#define GBL_WRAMX(off) gbl_wram[(gbl_svbk ? gbl_svbk : 1u) * 0x1000u + (off)]
+#else
+#define GBL_WRAMX(off) gbl_wram[0x1000u + (off)]
+#endif
 extern uint8_t gbl_vram[GBL_VRAM_SIZE];
 extern uint8_t gbl_oam[0xA0];
 extern uint8_t gbl_hram[0x80];

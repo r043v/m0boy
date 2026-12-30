@@ -3,7 +3,8 @@
 thinned, must end like --interp.
 
 Banked calls, pushed return addresses, conditional returns, JP HL, code copied
-to HRAM, OAM DMA, HALT and timer, VBlank and STAT interrupts.  Work RAM and the run
+to HRAM, OAM DMA, HALT and timer, VBlank and STAT interrupts.  Even seeds are CGB cartridges (WRAM and VRAM
+banks, general purpose HDMA), every fourth one in double speed.  Work RAM and the run
 hash of the two runs are compared."""
 
 import argparse
@@ -35,9 +36,22 @@ class Code:
         self.emit(op, v & 0xFF, v >> 8)
 
 
-def block(r, c, leaves):
+def block(r, c, leaves, cgb=False):
     reg = lambda: r.choice((0, 1, 2, 3, 4, 5, 7))  # B C D E H L A
-    kind = r.randrange(16)
+    kind = r.randrange(19 if cgb else 16)
+    if kind == 16:  # WRAM bank, then a write through it
+        c.emit(0x3E, r.randrange(8), 0xE0, 0x70)
+        c.word(0xEA, 0xD000 + r.randrange(0x100))
+        return
+    if kind == 17:  # VRAM bank
+        c.emit(0x3E, r.randrange(2), 0xE0, 0x4F)
+        c.word(0xEA, 0x8000 + r.randrange(0x1800))
+        return
+    if kind == 18:  # general purpose HDMA, ROM to VRAM
+        c.emit(0x3E, r.randrange(0x20), 0xE0, 0x51, 0xAF, 0xE0, 0x52)
+        c.emit(0x3E, 0x80 | r.randrange(0x10), 0xE0, 0x53, 0xAF, 0xE0, 0x54)
+        c.emit(0x3E, r.randrange(4), 0xE0, 0x55)
+        return
     if kind == 0:
         c.emit(0x40 | reg() << 3 | reg())
     elif kind == 1:
@@ -75,7 +89,7 @@ def block(r, c, leaves):
         c.emit(0xE8, -e & 0xFF, 0xF8, r.randrange(256), 0xE8, e)  # reserve first: interrupts push below SP
     elif kind == 14:
         c.emit(0xCD, 0x80, 0xFF)  # the routine in HRAM
-    else:
+    elif kind == 15:
         c.word(0x08, 0xC400 + r.randrange(0x40) * 2)  # ld (nn),sp
 
 
@@ -90,15 +104,16 @@ def store(c, at):
     c.emit(0xE1, 0xD1, 0xC1, 0xF1)
 
 
-def routine(r, c, leaves, count, at):
+def routine(r, c, leaves, count, at, cgb):
     for _ in range(count):
-        block(r, c, leaves)
+        block(r, c, leaves, cgb)
     store(c, at)
     c.emit(0xC9)
 
 
 def make_rom(seed) -> bytes:
     r = random.Random(seed)
+    cgb = seed % 2 == 0
     rom = bytearray(0x4000 * BANKS)
 
     def place(c, bank=0):
@@ -128,7 +143,7 @@ def make_rom(seed) -> bytes:
     banked = []
     for bank in range(1, BANKS):
         c = Code(0x4000)
-        routine(r, c, leaves, r.randrange(20, 60), 0xC100 + bank * 16)
+        routine(r, c, leaves, r.randrange(20, 60), 0xC100 + bank * 16, cgb)
         place(c, bank)
         banked.append(bank)
 
@@ -138,7 +153,7 @@ def make_rom(seed) -> bytes:
     dma.emit(0x3E, 0xC2, 0xE0, 0x46, 0x3E, 0x28, 0x3D, 0x20, 0xFD, 0xC9)  # OAM DMA from $C200, wait
 
     c = Code(0x150)
-    c.emit(0xF3, 0x31, 0xF0, 0xDF)
+    c.emit(0xF3, 0x31, 0xF0, 0xCF)  # the stack stays out of the banked WRAM half
     for i, v in enumerate(hram.b):
         c.emit(0x3E, v, 0xE0, 0x80 + i)
     for i, v in enumerate(dma.b):
@@ -152,15 +167,17 @@ def make_rom(seed) -> bytes:
     c.word(0xEA, 0xC000)
     c.emit(0x3E, ITERATIONS)
     c.word(0xEA, 0xC001)
+    if cgb and seed % 4 == 0:  # double speed
+        c.emit(0x3E, 0x01, 0xE0, 0x4D, 0x10, 0x00)
     c.emit(0xFB)
     loop = c.pc()
     for bank in banked:
         c.emit(0x3E, bank)
         c.word(0xEA, 0x2000)
         for _ in range(3):
-            block(r, c, leaves)
+            block(r, c, leaves, cgb)
         c.word(0xCD, 0x4000)
-        c.emit(0xCD, 0x90, 0xFF)
+        c.emit(0xF3, 0xCD, 0x90, 0xFF, 0xFB)  # DI as games do: CGB bus conflicts are the interpreter's only
     store(c, 0xC180)
     c.word(0xFA, 0xC001)
     c.emit(0x3D)
@@ -171,6 +188,7 @@ def make_rom(seed) -> bytes:
 
     rom[0x104:0x134] = NINTENDO_LOGO
     rom[0x134:0x140] = b"GBL RANDOM  "
+    rom[0x143] = 0x80 if cgb else 0x00
     rom[0x147], rom[0x148] = 0x01, 0x01  # MBC1, 64 KiB
     rom[0x14D] = (-sum(rom[0x134:0x14D]) - 25) & 0xFF
     return bytes(rom)
@@ -183,7 +201,7 @@ def run(cmd):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--m0recomp", required=True)
-    ap.add_argument("--seeds", default="1,2,3")
+    ap.add_argument("--seeds", default="1,2,3,4")
     ap.add_argument("--keep", action="store_true")
     args = ap.parse_args()
     tmp = Path(tempfile.mkdtemp(prefix="gbl_random_"))
@@ -198,6 +216,8 @@ def main():
             build = project / "host" / "build"
             generate = [args.m0recomp, str(rom), "--target", "pc", "--meta-precise", "-o", str(project),
                         "--output-prefix", "rnd"]
+            if seed % 2 == 0:
+                generate.append("--cgb")
             configure = ["cmake", "-G", "Ninja", "-S", str(project / "host"), "-B", str(build)]
             run(generate)
             run(configure)

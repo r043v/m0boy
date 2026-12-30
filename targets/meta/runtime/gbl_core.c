@@ -1859,7 +1859,7 @@ void gbl_io_wr(uint8_t n, uint8_t v) {
 /* One 16-byte block of a VRAM DMA (GDMA or HDMA). */
 static void hdma_block(void) {
 #ifdef GBL_TRACE
-    gbl_stop_trace(gbr.pc);
+    gbl_stop_trace(0); /* in mid-instruction the two forms hold different PCs */
 #endif
     { static int8_t dlog = -1; if (dlog < 0) dlog = getenv("GBL_SPRITE_LOG") && *getenv("GBL_SPRITE_LOG") == '1';
       if (dlog) fprintf(stderr, "hdma blk f%u src %04x dst %04x vbk %u\n", gbl_frame, hdma_src, hdma_dst, gbl_vbk); }

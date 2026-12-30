@@ -1585,13 +1585,19 @@ void Generator::emit_spin(std::ostringstream& o, const Ins& in) {
     o << "    } }\n";
 }
 
+/* A constant work RAM address, or its echo from E000. */
+static std::string const_wram(uint16_t a) {
+    const uint16_t off = uint16_t(a >= 0xE000 ? a - 0xE000 : a - 0xC000);
+    if (off < 0x1000) return "gbl_wram[" + hex(off, 4) + "]";
+    return "GBL_WRAMX(" + hex(off - 0x1000, 3) + ")";
+}
+
 std::string Generator::const_read(std::ostringstream& o, uint16_t a) {
     if (a < 0x4000) return hex(rom_.read_banked(0, a), 2);
     if (a < 0x8000) return "gbl_rd(" + hex(a, 4) + ")";
     if (a < 0xA000) return "gbl_vram[" + hex(a - 0x8000, 4) + "]";
     if (a < 0xC000) return "gbl_rd(" + hex(a, 4) + ")";
-    if (a < 0xE000) return "gbl_wram[" + hex(a - 0xC000, 4) + "]";
-    if (a < 0xFE00) return "gbl_wram[" + hex(a - 0xE000, 4) + "]";
+    if (a < 0xFE00) return const_wram(a);
     if (a < 0xFF00) return "gbl_rd(" + hex(a, 4) + ")";
     if (a == 0xFF00) return "gbl_joyp"; /* P1: no device to advance */
     if (a < 0xFF80) {
@@ -1612,10 +1618,8 @@ void Generator::const_write(std::ostringstream& o, uint16_t a, const std::string
                             bool& sync_after) {
     if (a >= 0x8000 && a < 0xA000) {
         o << "    GBL_VRAM_WR(" << hex(a - 0x8000, 4) << ", " << v << ");\n";
-    } else if (a >= 0xC000 && a < 0xE000) {
-        o << "    gbl_wram[" << hex(a - 0xC000, 4) << "] = " << v << ";\n";
-    } else if (a >= 0xE000 && a < 0xFE00) {
-        o << "    gbl_wram[" << hex(a - 0xE000, 4) << "] = " << v << ";\n";
+    } else if (a >= 0xC000 && a < 0xFE00) {
+        o << "    " << const_wram(a) << " = " << v << ";\n";
     } else if (a >= 0xFF00 && a < 0xFF80) {
         const uint8_t n = a & 0xFF;
         if (opt_.port) {
