@@ -429,11 +429,13 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
                 in.falls = call;
                 in.next = at;
                 if (code) *code = call ? "m68k_push32(m, " + hx(at) + ");" : "";
-                return !(in.target & 1u);
+                return !call || !(in.target & 1u);
             }
             std::string pre;
             const std::string a = address(d, 4, pre);
-            c = pre + (call ? "m68k_push32(m, " + hx(at) + "); " : "") + "m->pc = " + a + "; goto dyn;";
+            if (call) c = pre + "m68k_push32(m, " + hx(at) + "); m->pc = " + a + "; goto dyn;";
+            else c = pre + "m->pc = " + a + "; if (m->pc & 1u) { fc_ += 50u; M68K_FLUSH(); "
+                     "m68k_branch_error(m, " + hx(op) + ", " + hx(pc + 2u) + ", m->pc); } goto dyn;";
             in.falls = false;
             return finish();
         }
@@ -713,7 +715,7 @@ void Emitter::plan() {
  * commits its cycles around them.  Memory (VDP status, HV counter, the Z80 sync behind a bus read) does the same, but its
  * region form commits by itself, when an access leaves plain memory (m68k_native.h). */
 bool reaches_clock(const std::string &body) {
-    for (const char *h : {"m68k_exception(", "m68k_mulu(", "m68k_muls(", "m68k_divu(", "m68k_divs(", "m68k_set_sr("})
+    for (const char *h : {"m68k_branch_error(", "m68k_exception(", "m68k_mulu(", "m68k_muls(", "m68k_divu(", "m68k_divs(", "m68k_set_sr("})
         if (body.find(h) != std::string::npos) return true;
     return false;
 }
@@ -1000,7 +1002,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
             else o << " if (!m68k_cc_sr(sr_, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); m68k_setd(m, " << dn
               << ", v_, 2); if (v_ != 0xffffu) { fc_ += M68K_DBCC_LOOP; " << jump(in.target) << " } fc_ += M68K_DBCC_EXPIRED; }\n";
         } else if (in.has_target) {                  /* JMP/JSR to a constant */
-            o << " " << body << (flushes ? " M68K_FLUSH(); sr_ = m->sr;" : "") << " " << jump(in.target) << "\n";
+            if (in.target & 1u) o << " " << branch(in) << "\n";
+            else o << " " << body << (flushes ? " M68K_FLUSH(); sr_ = m->sr;" : "") << " " << jump(in.target) << "\n";
             continue;
         } else {
             if (calls && in.op == 0x4e75u) {

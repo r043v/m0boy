@@ -52,6 +52,11 @@ for cc in range(16):
     put(at, (0x50c8 | (cc << 8), 0xfffd, 0x60fe, 0x60fe))
     starts.append(at)
     at += 8
+# Odd JMP destinations, both constant and computed from an even An.
+for words in ((0x4ef8, 0x1001), (0x4ef9, 0x1234, 0x5679), (0x4efa, 1), (0x4ee8, 1)):
+    put(at, words)
+    starts.append(at)
+    at += 8
 put(at, (0x4e71, 0x60fc))   # NOP, BRA to it
 assert at < SIZE, hex(at)
 open(sys.argv[1], "wb").write(rom)

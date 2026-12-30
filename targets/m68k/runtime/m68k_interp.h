@@ -288,7 +288,10 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
             if (!(op & 0x0040u)) m68k_push32(m, m->pc);
             if (mode == 2u) m68k_spend(m, M68K_READ_WAIT(m));
             else if (!(op & 0x0040u)) m68k_spend(m, M68K_READ_WAIT(m) ? (unsigned)-2 : 0u);   // JSR with an extension word: Saturnus 20 cycles for (d16,PC)   // (An): no extension word, the prefetched one is discarded
-            m->pc = target;
+            if ((op & 0x0040u) && (target & 1u)) {
+                m68k_spend(m, 50u);
+                m68k_branch_error(m, op, start + 2u, target);
+            } else m->pc = target;
             return;
         }
         if ((op & 0xf1c0u) == 0x41c0u) { m->a[reg] = m68k_operand_address(m, bits); return; }
