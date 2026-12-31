@@ -407,3 +407,11 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 - La soupape décide désormais côté runtime : au plus 16 déclenchements d'une ligne entre deux interruptions, puis
   attente réelle.
 - À reprendre : la même preuve vaut pour le HuC6280 et le SNES (à faire passer dans `m0boy/patterns.h` avec E4).
+
+### 2026-12-31 — Audit PC Engine : contextes MPR et taille du code
+
+- Couverture Shinobi : 344 638 instances (instruction × contexte MPR, 535 contextes) pour 156 305 instructions
+  physiques ; le recompilateur en tire 322 417 instructions en 232 748 régions, un exécutable de 75 Mo et environ
+  9 minutes de compilation. Bonk III : 48 536 instances pour 23 314 instructions.
+- Exécution non pénalisée (1200 trames en 150 ms). Piste, non commencée : fusionner les instances dont le code
+  généré ne dépend pas des registres MPR qui les distinguent.
