@@ -393,6 +393,11 @@ private:
     std::string go(const Ins& from, uint32_t to24) const;
     bool port_tail(const Ins& from, uint32_t to24, std::string& out) const;
     bool port_wait_loop(const Ins& br) const;
+    bool sound_send16(const Ins& in) const {
+        return opt_.port && !ctx_m(in.ctx) && in.info.op == Op::sta &&
+               in.info.mode == Mode::abs && !(ctx_dbr(in.ctx) & 0x40) &&
+               in.o[0] == 0x40 && in.o[1] == 0x21;
+    }
     bool sound_ack(uint32_t addr, uint64_t ctx) const;
     std::string ea(const Ins& in, std::string& pre) const;
     std::string operand(const Ins& in, std::string& pre) const;
@@ -550,7 +555,8 @@ void Emitter::plan() {
         if (lo && hi) mark(uint32_t(*lo | *hi << 8), reset_ctx);
     }
     for (auto& [key, in] : ins_) {
-        if (opt_.precise || in.dynamic) in.label = true;
+        /* REP can exit a different width context just before an upload. */
+        if (opt_.precise || in.dynamic || sound_send16(in)) in.label = true;
         if (in.has_target) mark(in.target, [&] {
             uint64_t c = key.ctx;
             if (in.info.op == Op::jml || in.info.op == Op::jsl ||
@@ -1092,6 +1098,10 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         const std::string at = ea(in, pre2);
         if (!pre2.empty()) pre += pre2;
         const bool wide = (op == Op::sta || op == Op::stz) ? !mf : !xf;
+        if (sound_send16(in)) {
+            const uint32_t w = (uint32_t(ctx_dbr(in.ctx)) << 16) | 0x2140u;
+            return "snes_gen_sound_send16(" + hex24(w) + "u, a_, &slow_);";
+        }
         if (opt_.port && !wide && in.info.mode == Mode::abs) {
             const uint32_t w = uint32_t(ctx_dbr(in.ctx)) << 16 | (in.o[0] | in.o[1] << 8);
             if (op == Op::sta && (w & 0xffff) == 0x2140 && sound_ack(in.next, in.ctx))

@@ -102,6 +102,12 @@ static inline void snes_gen_port_wr_s(uint32_t at, uint8_t v, uint32_t *slow) {
     snes_gen_io_write(at, v);
     *slow = machine.cpu.slow;
 }
+/* The SMP can run between the upload counter and its payload. */
+static inline void snes_gen_sound_send16(uint32_t at, uint16_t word, uint32_t *slow) {
+    snes_gen_sound_send(at, (uint8_t)word, slow);
+    snes_gen_sound_send(at + 1u, (uint8_t)(word >> 8), slow);
+}
+
 #endif
 
 #ifdef SNES_GEN_IMPL
