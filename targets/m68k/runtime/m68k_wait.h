@@ -84,6 +84,10 @@ static int m68k_wait_decode(M68kMachine *m, uint32_t head, uint32_t tail, M68kWa
 static inline void m68k_wait_branch(M68kMachine *m, uint32_t tail) {
     M68kWait *w = &m->wait;
     uint32_t *rejected = &w->rejected[(tail >> 1) & 15u];
+#ifdef M0_NO_WAIT_SHORTCUT
+    *rejected = tail;
+    return;
+#endif
     if (*rejected == tail) return;
     if (!m68k_wait_decode(m, m->pc, tail, w)) {
         w->length = 0;

@@ -603,7 +603,7 @@ void m68k_step_interp(M68kMachine *m) {
 #endif
     if (m->wait_ram && !m->wait.length && (op & 0xf000u) == 0x6000u && m->pc <= pc && pc - m->pc < 48u)
         m68k_wait_branch(m, pc);
-#ifdef M68K_ROM
+#if defined(M68K_ROM) && !defined(M0_NO_WAIT_SHORTCUT)
 #ifndef M68K_ROM_FLAT   /* 0 where M68K_ROM[pc] is not what the CPU fetches at pc (a banked cartridge) */
 #define M68K_ROM_FLAT(pc) 1
 #endif

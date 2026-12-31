@@ -279,13 +279,11 @@ static inline unsigned m68k_divs_cycles(int32_t dividend, int16_t divisor) {
     return mcycles * 2u;
 }
 
-/* An idle loop: TST, BTST #n or CMPI on an absolute address of the RAM
- * that goes from `ram` to the end of memory, then a short Bcc back to it --
- * a game waiting for its interrupt.  Nothing can change that RAM before the
- * slice ends (interrupts are only taken between slices), so the spin is spent at once.  Returns the length in bytes of
- * the test (the Bcc follows it), 0 when `pc` does not start such a loop. */
-static inline unsigned m68k_idle_loop(const uint8_t *rom, uint32_t size, uint32_t ram, uint32_t pc) {
-    if ((pc & 1u) || pc + 10u > size) return 0;
+/* Share the absolute test and short Bcc decoder with the static analyser.
+ * The caller decides whether the branch closes a loop on stable RAM. */
+typedef struct { uint32_t address, target; unsigned width; } M68kIdleTest;
+static inline unsigned m68k_idle_test(const uint8_t *rom, uint32_t size, uint32_t pc, M68kIdleTest *test) {
+    if ((pc & 1u) || pc > size || size - pc < 10u) return 0;
     const uint16_t op = (uint16_t)(rom[pc] << 8 | rom[pc + 1u]);
     const unsigned mode = (op >> 3) & 7u, reg = op & 7u, sz = (op >> 6) & 3u;
     if (mode != 7u || reg > 1u) return 0;
@@ -294,17 +292,25 @@ static inline unsigned m68k_idle_loop(const uint8_t *rom, uint32_t size, uint32_
     else if ((op & 0xfffeu) == 0x0838u) { len = 4; at = pc + 4u; }
     else if ((op & 0xff00u) == 0x0c00u && sz != 3u) { len = sz == 2u ? 6u : 4u; at = pc + len; }
     else return 0;
-    if (at + 4u + 2u > size) return 0;
+    if (size - at < 6u) return 0;
     uint32_t addr;
     if (reg == 0u) { addr = (uint32_t)(int32_t)(int16_t)(rom[at] << 8 | rom[at + 1u]); len += 2u; }
     else { addr = (uint32_t)rom[at] << 24 | (uint32_t)rom[at + 1u] << 16 | (uint32_t)rom[at + 2u] << 8 | rom[at + 3u]; len += 4u; }
-    if ((addr & 0xffffffu) < ram) return 0;
     const uint32_t b = pc + len;
     if (b + 2u > size) return 0;
     const uint16_t bop = (uint16_t)(rom[b] << 8 | rom[b + 1u]);
     if ((bop & 0xf000u) != 0x6000u || ((bop >> 8) & 15u) < 2u || !(bop & 255u)) return 0;
-    if (b + 2u + (uint32_t)(int32_t)(int8_t)bop != pc) return 0;
+    test->target = b + 2u + (uint32_t)(int32_t)(int8_t)bop;
+    test->address = addr & 0xffffffu;
+    test->width = (op >> 8) == 8u ? 1u : 1u << sz;
     return len;
+}
+
+/* Interrupts can only change the watched RAM between slices. */
+static inline unsigned m68k_idle_loop(const uint8_t *rom, uint32_t size, uint32_t ram, uint32_t pc) {
+    M68kIdleTest test;
+    const unsigned len = m68k_idle_test(rom, size, pc, &test);
+    return len && test.address >= ram && test.target == pc ? len : 0u;
 }
 
 #endif

@@ -22,7 +22,7 @@
  * interpreter's loop does; idle loops are spent at once like the
  * interpreter spends them (m68k_idle_loop, m68k_idle). */
 #include "emitter.h"
-#include "../../../../targets/m68k/runtime/m68k_time.h"
+#include "patterns.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -928,7 +928,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
                    "; M68K_FLUSH(); m->sr = sr_; m68k_branch_error(m, " + hx(in.op) +
                    ", " + hx(pc) + ", " + hx(in.target) + "); goto dyn;";
         }
-        if (form.wait_loops && in.target <= in.addr && in.addr - in.target < 48u)
+        if (form.wait_loops && (in.target == in.addr || m0::patterns::short_back_edge(in.addr, in.target, 47u)))
             s = "if (m->wait.rejected[" + std::to_string((in.addr >> 1) & 15u) + "] != " + hx(in.addr) + ") { m->branch_at = " + hx(in.addr) +
                 "; pc_ = " + hx(in.target) + "; goto out; } ";
         return s + jump(in.target);
@@ -955,7 +955,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
     const auto straight = [&](size_t i) {
         const Ins &in = ins_.at(addrs[i]);
         return !clocked[i] && in.falls && !in.has_target && (in.op >> 12) != 6 && i + 1 < addrs.size() && in.next == addrs[i + 1] &&
-               !(form.idle && in.addr < switched_ && m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), form.ram, in.addr));
+               !(form.idle && in.addr < switched_ && idle_length(rom_, form.ram, in.addr));
     };
     for (size_t i = 0; i < addrs.size(); ++i) {
         if (!straight(i)) continue;
@@ -1052,8 +1052,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         /* Fixed ROM BRA.S -2 has no bus effects. MD schedules DMA and Z80
          * outside the slice. An already expired limit means one instruction
          * of IRQ latency. Keep the final branch and its normal overshoot. */
-        if (form.md_wait && in.op == 0x60feu && in.addr < 0x80000u)
-            o << "#ifndef MD_TRACE\n"
+        if (form.md_wait && in.op == 0x60feu && in.addr < 0x80000u && self_jump(in.addr, in.target))
+            o << "#if !defined(MD_TRACE) && !defined(M0_NO_WAIT_SHORTCUT)\n"
                  "    if (fc_ < lim_) {\n"
                  "        static int counted = -1;\n"
                  "        if (counted < 0) counted = getenv(\"MD_M68K_COUNTED\") != NULL;\n"
@@ -1113,10 +1113,10 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
             continue;
         }
         o << "    if (M68K_OVER) " << leave(in.next) << "\n";
-        if (const unsigned len = form.idle && in.addr < switched_ ? m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), form.ram, in.addr) : 0) {
+        if (const unsigned len = form.idle && in.addr < switched_ ? idle_length(rom_, form.ram, in.addr) : 0) {
             const uint16_t bop = w16(in.addr + len);
-            o << "    if (m68k_cc_sr(sr_, " << ((bop >> 8) & 15u) << ")) { M68K_FLUSH(); m->sr = sr_; m68k_idle(m, " << m68k_cycles(in.op) << "u, 10u, "
-              << hx(in.addr) << ", " << hx(in.addr + len) << "); " << done << " }\n";
+            o << "#ifndef M0_NO_WAIT_SHORTCUT\n    if (m68k_cc_sr(sr_, " << ((bop >> 8) & 15u) << ")) { M68K_FLUSH(); m->sr = sr_; m68k_idle(m, " << m68k_cycles(in.op) << "u, 10u, "
+              << hx(in.addr) << ", " << hx(in.addr + len) << "); " << done << " }\n#endif\n";
             ++stats.idle_loops;
         }
         if (i + 1 == addrs.size()) o << "    " << go(in.next) << "\n";
@@ -1145,13 +1145,12 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats, cons
     plan();
     if (port_) {
         for (const auto &[a, in] : ins_) {
-            if (in.op == 0x60feu || (in.op == 0x6000u && in.has_target && in.target == a) ||
-                (in.op == 0x4ef9u && in.target == a)) {
+            if ((in.op == 0x60feu || (in.op == 0x6000u && in.has_target) || in.op == 0x4ef9u) && self_jump(a, in.target)) {
                 stats.waits++;
                 char row[80];
                 std::snprintf(row, sizeof row, "%06x -> %06x self-loop", a, a);
                 stats.wait_rows.emplace_back(row);
-            } else if (const unsigned len = m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), 0xff0000u, a)) {
+            } else if (const unsigned len = idle_length(rom_, 0xff0000u, a)) {
                 (void)len;
                 stats.waits++;
                 char row[80];
@@ -1295,12 +1294,12 @@ std::string Emitter::banked(std::vector<uint8_t> &image, const std::set<uint32_t
         if (port_) {
             for (const auto &[a, in] : ins_) {
                 if (size_t(in.region) < regions_done) continue;
-                if (in.op == 0x60feu || (in.op == 0x4ef9u && in.target == a)) {
+                if ((in.op == 0x60feu || in.op == 0x4ef9u) && self_jump(a, in.target)) {
                     stats.waits++;
                     char row[80];
                     std::snprintf(row, sizeof row, "%06x -> %06x self-loop", a, a);
                     stats.wait_rows.emplace_back(row);
-                } else if (m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), 0x100000u, a)) {
+                } else if (idle_length(rom_, 0x100000u, a)) {
                     stats.waits++;
                     char row[80];
                     std::snprintf(row, sizeof row, "%06x -> %06x test+bcc idle loop", a, a);

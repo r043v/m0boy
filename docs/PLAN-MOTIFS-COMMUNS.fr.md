@@ -261,7 +261,7 @@ Par cible migrée, avec les ROMs de fixtures et les bancs locaux (hors dépôt) 
 3. **Même résultat** : empreintes, image et son identiques à ceux d'avant la migration, sur le mode migré. Pour
    isoler une divergence, chaque type de motif se désactive à la génération (`--no-pattern=<type>`) et à l'exécution
    pour les reconnaissances du runtime ; à la génération c'est cette option ; à l'exécution on compile le projet
-   avec `-DM0_NO_WAIT_SHORTCUT` (NES, PC Engine ; les autres runtimes à leur migration).
+   avec `-DM0_NO_WAIT_SHORTCUT` (NES, PC Engine, 68000).
 4. **Pas plus lent** : instructions par trame non augmentées (`docs/PERFORMANCES.fr.md`) ; firmwares mesurés avec
    `m0bench`, taille RAM/flash comparée.
 5. `ctest` de la cible, dont les tests d'attente existants (`saturn_wait`, `test_z80_msx_wait`, `z80_flag_wait`) ;
@@ -298,7 +298,7 @@ attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec
       si la base coûte plus qu'elle ne rend, s'arrêter là et l'écrire.
 - [x] **E4 — SM83** (GB, GBC) : retrait de `detect_spin_loops`.
 - [x] **E5 — 65816 et SPC700** (SNES) : remplace le passage par expression régulière. Coordonner avec le plan son.
-- [ ] **E6 — 68000** : l'analyse statique donne les formes, `m68k_wait.h` garde la vérification à l'exécution.
+- [x] **E6 — 68000** : l'analyse statique donne les formes, `m68k_wait.h` garde la vérification à l'exécution.
 - [ ] **E7 — ARM** (GBA, GP32, M0+) ; GP32 gagne des motifs au lieu de sa seule soupape.
 - [x] **E8 — SH-2, x86, V30MZ, TLCS-900, 6809.**
 - [x] **E9 — `fill` et `copy`** logiciels : d'abord compter en E0 ce que les jeux du corpus en font ; sans gain
@@ -318,8 +318,15 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
+- **E6 implémentée** sur la base de `0ae3061f`. Relevés et exécution du portage Mega Drive
+  stables sur Sonic. La validation sur jeux Neo Geo et Saturn et les mesures de coût restent
+  ouvertes. Prochaine étape après la pause : E7, commencer par
+  `rg -n 'wait|spin|delay' recompiler/src/cpu/{armv4t,m0plus}`.
+  Suite demandée : E2 (NES puis PC Engine), E3, E0c, E10, puis mesures et traitement de la
+  boucle la plus coûteuse de chaque portage. La coordination ne bloque plus ces étapes.
+
 - **E9 close sans implémentation.** Sept jeux, 1 800 trames chacun. Aucun gain mesurable établi.
-  Voir le décompte en section 9. Arrêt du lot après E9.
+  Voir le décompte en section 9. Fin du premier lot.
 
 - **E5, 516ea15a.** Le 65816 émet les débits, contrôles et attentes selon le mode,
   sans réécriture du C par expression régulière. L’analyse commune examine les opérations
@@ -539,3 +546,25 @@ indirecte `STA ($18),Y`. Si l’on exige une destination directe dont toute la p
 RAM ($0000–$07FF NES, $2000–$3FFF PCE, page directe comprise), il reste 52 091 instructions
 (0,019 %), avant vérification des banques et des lectures. Ces proportions ne mesurent ni le temps
 hôte ni les parties au-delà des écrans de démarrage. Aucun gain de temps démontré, aucun raccourci ajouté.
+
+### 31/12/2026 — E6, attentes 68000
+
+- `cpu/m68k/patterns.h` décrit les sauts sur place et les lectures absolues
+  (`TST`, `BTST #n`, `CMPI` puis Bcc court) pour `analyse`. Le décodage des opérandes
+  reste partagé avec l’interpréteur dans `m68k_time.h`. Le seuil RAM et la limite de ROM
+  fixe restent propres à la machine. Les retours courts vers du code modifiable passent
+  encore par `m68k_wait.h` qui vérifie les accès, les sorties et les écritures ADDQ/CLR
+  à l’exécution avant de compter des tours.
+- Référence reconstruite depuis `0ae3061f` hors dépôt. Sonic The Hedgehog (USA, Europe),
+  600 trames sans entrée, couverture produite par `--interp --coverage sonic.cov`,
+  puis `--system megadrive --target pc --md-port --coverage sonic.cov`. Même attente
+  dans `md_waits.txt` et `port_waits.txt` avant et après (comparaison octet par octet).
+  Avec `--no-pattern=wait_event --no-pattern=wait_forever` et `-DM0_NO_WAIT_SHORTCUT`,
+  zéro attente statique. Les trois portages donnent les mêmes fichiers PPM et WAV,
+  198 035 entrées natives, aucun repli et les mêmes empreintes d’exécution, image et
+  son (`70787430`, `b37b5596`, `d4caa465`).
+- Limite de fidélité déjà présente à la référence : en mode interprété, même image,
+  exécution `eefc2ccc` et son `76cea929` avant comme après. Cause non établie.
+  Aucune conclusion de gain ni de parité du portage avec l’interpréteur.
+- Sept tests ciblés réussis sur le binaire final :
+  `ctest --test-dir build -R '^(patterns|md_port_end_to_end|megadrive_m68k_end_to_end|m68k_runtime|ng_wake|m68k_forms_md|m68k_forms_ng)$' --output-on-failure`.

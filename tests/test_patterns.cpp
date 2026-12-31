@@ -1,6 +1,7 @@
 /* The common loop analyser on hand-written instruction sequences: one accepted
  * and one refused case per condition of the plan's table. */
 #include "m0boy/pattern_loop.h"
+#include "../recompiler/src/cpu/m68k/patterns.h"
 #include "m0boy/patterns.h"
 
 #include <map>
@@ -51,6 +52,25 @@ static bool refused(const Loop& l, const char* why) {
 }
 
 int main() {
+    {
+        using namespace m0boy::m68k;
+        CHECK(self_jump(4, 4));
+        CHECK(!self_jump(4, 2));
+        for (auto rom : std::vector<std::vector<uint8_t>>{
+                 {0x4a,0x38,0x80,0,0x66,0xfa,0,0,0,0},
+                 {0x08,0x39,0,3,0,0xff,0,4,0x67,0xf6},
+                 {0x0c,0xb9,0,0,0,1,0,0xff,0,8,0x66,0xf4}}) {
+            const unsigned len = idle_length(rom, 0xff0000, 0);
+            CHECK(len && len == m68k_idle_loop(rom.data(), rom.size(), 0xff0000, 0));
+            CHECK(!idle_length(rom, 0xffff00, 0));
+            CHECK(!idle_length(rom, 0, 1));
+            if (!len) continue;
+            rom[len + 1] += 2;
+            CHECK(!idle_length(rom, 0, 0));
+            rom.resize(len);
+            CHECK(!idle_length(rom, 0, 0));
+        }
+    }
     // Region waits require an uninterrupted path, even for pure opcodes.
     struct Slot {
         int region, index;
