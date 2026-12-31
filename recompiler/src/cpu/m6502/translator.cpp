@@ -9,6 +9,7 @@
 #include "m0boy/cpu/regions.h"
 #include "m0boy/cpu/m6502/translator.h"
 
+#include <unordered_map>
 #include <algorithm>
 #include <cstdio>
 #include <sstream>
@@ -535,23 +536,44 @@ std::string translate(Platform& platform, std::vector<ProfileEntry> profile,
         platform.emit_region_tail(o, view, r, returns[size_t(r)]);
     };
 
-    std::ostringstream o;
+    /* Regions with the same C body (a routine seen under several mappings) are
+     * compiled once; the others are names for it, direct calls included. */
     const bool split = opt.regions_per_file > 0;
+    std::vector<std::string> code(regions.size());
+    std::vector<size_t> same(regions.size());
+    std::unordered_map<std::string_view, size_t> bodies;
+    for (size_t r = 0; r < regions.size(); r++) {
+        std::ostringstream one;
+        emit_region(one, int(r));
+        code[r] = one.str();
+        const size_t brace = code[r].find('{');
+        same[r] = bodies.emplace(std::string_view(code[r]).substr(brace), r).first->second;
+    }
+    auto declare = [&](std::ostream& out, bool shared) {
+        for (size_t r = 0; r < regions.size(); r++)
+            if (same[r] == r) out << platform.region_decl(int(r), shared);
+        for (size_t r = 0; r < regions.size(); r++)
+            if (same[r] != r) out << "#define r_" << r << " r_" << same[r] << "\n";
+    };
+
+    std::ostringstream o;
     o << platform.file_prefix();
     platform.emit_globals(o, split);
-    for (size_t r = 0; r < regions.size(); r++) o << platform.region_decl(int(r), split);
+    declare(o, split);
     if (split) {
         for (size_t first = 0; first < regions.size(); first += opt.regions_per_file) {
             std::ostringstream part;
             part << platform.file_prefix();
             platform.emit_shared_externs(part);
-            for (size_t r = 0; r < regions.size(); r++) part << platform.region_decl(int(r), true);
+            declare(part, true);
             const size_t last = std::min(regions.size(), first + opt.regions_per_file);
-            for (size_t r = first; r < last; r++) emit_region(part, int(r));
+            for (size_t r = first; r < last; r++)
+                if (same[r] == r) part << code[r];
             stats.parts.push_back(part.str());
         }
     } else {
-        for (size_t r = 0; r < regions.size(); r++) emit_region(o, int(r));
+        for (size_t r = 0; r < regions.size(); r++)
+            if (same[r] == r) o << code[r];
     }
 
     std::vector<const Ins*> entries;

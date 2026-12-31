@@ -418,3 +418,8 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   9 minutes de compilation. Bonk III : 48 536 instances pour 23 314 instructions.
 - Exécution non pénalisée (1200 trames en 150 ms). Piste, non commencée : fusionner les instances dont le code
   généré ne dépend pas des registres MPR qui les distinguent.
+
+**31 décembre 2026 — régions identiques fusionnées (6502/HuC6280).** Le pilote commun compile une seule fois les
+régions dont le corps C est identique (même routine vue sous plusieurs contextes), les autres sont des `#define`. Bonk
+III : 4 860 régions, 1 393 fusionnées ; code généré −15 %, exécutable −8 %, construction 61 → 54 s, même `run_hash` sur
+3 600 trames. Les copies qui ne diffèrent que par l'indice de successeur (`ni = …`) restent : piste non traitée.
