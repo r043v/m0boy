@@ -29,6 +29,16 @@ static void trace_frame(const MdFull *m) {
     m0_desync_frame(m->frames, blocks, sizeof blocks / sizeof *blocks);
 }
 
+/* 44.1 kHz stereo 16-bit WAV header, rewritten once the length is known. */
+static void wav_header(FILE *f, uint32_t frames) {
+    uint8_t h[44] = {'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0, 1,0, 2,0,
+                     0x44,0xac,0,0, 0x10,0xb1,2,0, 4,0, 16,0, 'd','a','t','a', 0,0,0,0};
+    m0_desync_le(h + 4, frames * 4u + 36u, 4);
+    m0_desync_le(h + 40, frames * 4u, 4);
+    fseek(f, 0, SEEK_SET);
+    fwrite(h, 1, sizeof h, f);
+}
+
 static int write_ppm(const char *path, const uint32_t *pixels) {
     FILE *f = fopen(path, "wb");
     if (!f) { perror(path); return 0; }
@@ -47,18 +57,23 @@ extern int md_lockstep;
 int main(int argc, char **argv) {
     unsigned frames = 60;
     int interp = 0, norender = 0;
-    const char *ppm = NULL;
+    const char *ppm = NULL, *wav = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--interp")) interp = 1;
         else if (!strcmp(argv[i], "--no-render")) norender = 1;
         else if (!strcmp(argv[i], "--lockstep")) md_lockstep = 1;
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm = argv[++i];
-        else { fprintf(stderr, "usage: md_host [--frames N] [--interp] [--ppm FILE] [--no-render] [--lockstep]\n"); return 2; }
+        else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav = argv[++i];
+        else { fprintf(stderr, "usage: md_host [--frames N] [--interp] [--ppm FILE] [--wav FILE] [--no-render] [--lockstep]\n"); return 2; }
     }
     MdFull *m = (MdFull *)calloc(1, sizeof *m);
     uint32_t *pixels = (uint32_t *)calloc(320u * 240u, sizeof *pixels);
     if (!m || !pixels) { free(m); free(pixels); return 1; }
+    FILE *sound = wav ? fopen(wav, "wb") : NULL;
+    if (wav && !sound) { perror(wav); free(m); free(pixels); return 1; }
+    uint32_t samples = 0;
+    if (sound) wav_header(sound, 0);
     md_full_reset(m);
     if (!interp) m->z80_native = z80_ram_run;
     for (unsigned f = 0; f < frames && !m->fault; ++f) {
@@ -66,7 +81,14 @@ int main(int argc, char **argv) {
         m->screen = (!norender && ppm && f + 1u == frames) ? pixels : NULL;
         md_full_frame(m, !interp);
         trace_frame(m);
+        if (sound) {
+            int16_t pcm[2 * 4096];
+            const unsigned got = md_full_audio_read(m, pcm, 4096);
+            fwrite(pcm, 2 * sizeof *pcm, got, sound);
+            samples += got;
+        }
     }
+    if (sound) { wav_header(sound, samples); fclose(sound); }
     int okay = 1;
     if (ppm && !m->fault) okay = write_ppm(ppm, pixels);
     const uint16_t bg = m->cram_565[0];
