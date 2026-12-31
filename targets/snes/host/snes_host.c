@@ -539,7 +539,7 @@ int main(int argc, char **argv) {
         printf("s-smp: %u translated steps (%u region entries), %u interpreted (%u.%u%%)\n",
                smp_gen_steps, smp_gen_calls, smp_gen_interp_steps,
                total ? (unsigned)(100ull * smp_gen_interp_steps / total) : 0u,
-               total ? (unsigned)((10000ull * smp_gen_interp_steps / total) % 10u) : 0u);
+               total ? (unsigned)((1000ull * smp_gen_interp_steps / total) % 10u) : 0u);
     }
     {
         /* the sound API's decode of the port dialogue (plan étape 6): the
