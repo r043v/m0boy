@@ -34,7 +34,7 @@ reconnaît que l'attente sur `$2002`, le 68000 trois formes de test.
 | DOS | `system/dos/emitter.cpp` `detect_waits`, `emit_wait_skip` | corps sans effet ; l'égalité des registres entre deux tours est vérifiée à l'exécution | tours sautés dans le bloc audio |
 | 68000 (MD, Neo Geo, son Saturn) | `targets/m68k/runtime/m68k_time.h` `m68k_idle_loop`, `m68k_wait.h` `m68k_wait_decode` ; options dans `cpu/m68k/emitter.cpp` | `TST`, `BTST #n`, `CMPI` sur adresse absolue ; compteurs `ADDQ` et `CLR` à l'exécution | tours comptés, deux tours de marge |
 | NGP (TLCS-900) | `system/ngp/emitter.cpp`, `ngp_rt_idle` | décidé à l'exécution sur les sauts arrière | retour à la boucle de trame |
-| Saturn (SH-2) | `saturn_port.h` `idle_loop`, `wait_loop`, `wait_loops` | flot de données sur les registres (gen/kill/live), catégorie selon le registre matériel lu | attente jusqu'à un évènement extérieur ; inventaire `port_waits.txt` |
+| Saturn (SH-2) | `saturn_port.h` `idle_loop`, `delay_loop`, `wait_loop`, `wait_loops` | **graphe de blocs** (jusqu'à 32), temporisations, flot de données sur les registres, catégorie selon le registre matériel lu ; boucles « qui peuvent attendre » | attente jusqu'à un évènement extérieur ; inventaire `port_waits.txt` |
 | GBA | `system/gba_aot.cpp` `thumb_poll`, `arm_poll` | boucle de lecture ARM/Thumb, invariante ou itérée | évènement suivant, ou boucle en C avec soupape |
 | GP32 | `system/gp32_aot.cpp` (`port_spins`) | pas de motif : soupape au bout de 4096 tours | rend la main |
 | M0+ | `system/m0plus/generator.cpp` | `ldr ; cmp #n ; bcond` sur un mot de RAM | `idle_spin` |
@@ -42,7 +42,26 @@ reconnaît que l'attente sur `$2002`, le 68000 trois formes de test.
 | SG-1000 | `system/sg1000/emitter.cpp` `polled_ram` | fournit seulement la zone RAM surveillée au Z80 | — |
 
 Déjà commun, en aval seulement : `targets/common/runtime/m0_idle.h` (compte des tours), `m0_copy`, `m0_divide`.
-Aucune cible ne reconnaît les copies et les remplissages comme motif commun.
+Aucun détecteur de boucle de copie ou de remplissage n'a été trouvé (recherche par mots-clés, à confirmer en E0).
+
+### 2.1 Reconnaissances à l'exécution (en C, hors recompilateur)
+
+L'interpréteur et le code généré doivent s'accorder : un raccourci changé d'un seul côté casse la comparaison avec
+`--interp`.
+
+| Où (`targets/`) | Quoi |
+|---|---|
+| `meta/runtime/gbl_core.c`, `gbl_cpu.c` | `gbl_spin`, `gbl_spin_n`, `gbl_spin_kind` ; versions assembleur dans `gbl_core_asm.S` |
+| `common/runtime/z80_region.h`, `sg1000/runtime/z80_fast.h` | `SG_IDLE`, `z80_idle` |
+| `dos/runtime/dos_x86.c` | détecteur dynamique complet (bus intercepté, mémoire des boucles qui travaillent) |
+| `saturn/runtime/sh2.c` | `wait_loop`, `idle` de l'interpréteur |
+| `snes/runtime/snes_cpu.c`, `snes_smp.c` | compteur d'attente (`cpu_wait_addr`, `s9x_idle_skip`) |
+| `m68k/runtime/m68k_wait.h`, `m68k_interp.h` | partagé par l'interpréteur et le code généré |
+| `pce/runtime/huc6280.c`, `nes/runtime/6502.c`, `ngp/runtime/ngp.c` | à décrire en E0 |
+
+L'analyseur est en C++ dans le recompilateur : il ne remplace pas ces reconnaissances. Pour chacune, E0 décide
+« table produite à la génération et lue par le runtime », « petit cœur C partagé » ou « reste dynamique ».
+`tools/meta-compiler/` lance `m0recomp` et ne contient pas de détecteur.
 
 ## 3. Cible
 
@@ -56,22 +75,31 @@ Chaque décodeur fournit, par instruction, sans dépendance à sa console :
 struct PatternIns {
     uint32_t at, next, target;            // keys of the translator, not bus addresses
     Flow flow;                            // seq, jump, cond, call, ret, stop, other
-    uint64_t reg_read, reg_write;         // registers and flags, one bit each, per ISA
-    MemAccess mem[2];                     // read/write, width, address form, nature
+    uint64_t reg_read, reg_write;         // registers and flags, one bit per part written alone (x86 AH/AL), per ISA
+    MemAccess mem[2];                     // read/write, width, address (constant or register form), nature
+    // a block instruction (REP, LDIR, TII, MOVEM) lists more through `effect`
     uint16_t cycles, cycles_taken;        // ignored by port mode
     Effect effect;                        // none, interrupt mask, port I/O, bank switch, stack, unknown
 };
 ```
 
 `MemAccess.nature` : `rom`, `ram`, `device_stable` (ne change qu'à un évènement), `device_timed` (varie avec le temps),
-`device_effect` (la lecture agit), `unknown`. La nature vient de l'adaptateur de la machine, pas du décodeur CPU.
+`device_effect` (la lecture agit), `runtime`, `unknown`. La nature vient de l'adaptateur de la machine, pas du décodeur
+CPU.
 
-**Ce qui n'est pas décrit est `unknown`, et `unknown` interdit tout raccourci.**
+`runtime` : l'adresse passe par un registre (`(HL)`, `@Rn`, `[r0]`, `(A0)`). Le motif est accepté **sous garde** : le
+code généré demande la nature de l'adresse à l'entrée de la boucle (comme `gbl_spin_kind`), et le registre d'adresse
+ne doit pas changer dans la boucle. Sans cela, les attentes SM83, SH-2 et ARM actuelles seraient perdues.
+
+**Ce qui n'est pas décrit est `unknown`, et `unknown` interdit tout raccourci prouvé** (la soupape de portage reste
+possible, voir `may_wait`).
 
 ### 3.2 Un seul analyseur de boucles
 
-`recompiler/src/patterns/` : à partir des `PatternIns` d'une région, il cherche les boucles (branche arrière, corps
-droit avec sorties) et calcule par flot de données ce qui est porté d'un tour à l'autre. Il rend un motif :
+`recompiler/src/patterns/` : à partir des `PatternIns`, il construit le **graphe des blocs** de chaque boucle (arêtes
+arrière ; branches internes et sorties admises, comme sur Saturn ; taille bornée) et calcule par flot de données ce qui
+est porté d'un tour à l'autre. Limites à écrire et à compter : boucle à cheval sur deux régions de traduction (coupées
+à 128 instructions sur certaines cibles) ou sur un changement de banque. Il rend un motif :
 
 | Motif | Condition | Paramètres |
 |---|---|---|
@@ -82,6 +110,7 @@ droit avec sorties) et calcule par flot de données ce qui est porté d'un tour 
 | `wait_counted` | `wait_event` avec des compteurs que rien d'autre ne lit | compteurs |
 | `fill` | une écriture à pointeur qui avance, valeur invariante, compteur | destination, longueur, largeur |
 | `copy` | lecture puis écriture, deux pointeurs, compteur | source, destination, longueur, sens |
+| `may_wait` | **portage seulement**, pas une preuve : boucle courte sans écriture par pointeur, appels et écritures à adresse fixe tolérés (`port_spin` du Z80, `unknown` de Saturn, soupape GP32) | soupape |
 
 Il dit aussi **pourquoi** il refuse (comme `wait_loop` sur Saturn), pour le rapport.
 
@@ -89,11 +118,15 @@ Il dit aussi **pourquoi** il refuse (comme `wait_loop` sur Saturn), pour le rapp
 
 Dans `targets/common/runtime/m0_pattern.h`, construits sur `m0_idle.h` et `m0_copy` :
 
-- `wait_*` : tours entiers jusqu'à l'évènement suivant ; la machine fournit l'horizon et la valeur stable ;
-- `delay` : en fidèle, cycles et compteur d'un coup, bornés par l'horizon ; en portage, **la temporisation garde sa
-  durée** (règle actuelle du Z80 : le jeu la veut) ;
+- `wait_*` : tours entiers jusqu'à l'évènement suivant ; la machine fournit l'horizon et la valeur stable. L'horizon
+  compte les interruptions armées, pas seulement la vidéo ;
+- `delay` : en comptage de cycles, cycles et compteur d'un coup, bornés par l'horizon ; en portage, **la temporisation
+  garde sa durée** (règle actuelle du Z80 et de `delay_loop` sur Saturn) ;
 - `fill`, `copy` : boucle C native si source et destination sont entièrement `ram`/`rom`, sans recouvrement ni
-  franchissement de banque ; sinon l'exécution normale.
+  franchissement de banque, et sans interruption à prendre avant la fin ; sinon l'exécution normale.
+
+Contraintes des cibles embarquées : aucune division (M0+), RAM et flash dans le rapport du firmware, versions
+assembleur comparées à la version C.
 
 Le premier tour et le tour de sortie restent exécutés instruction par instruction : les drapeaux et registres de
 sortie sont alors justes sans les recalculer.
@@ -108,37 +141,57 @@ L'adaptateur de la machine répond : nature d'une adresse, prochain évènement,
 - 68000 : états d'attente du bus ; arbitrage Z80 ;
 - x86 : segments, préfixes, `REP` déjà natif ;
 - SH-2 : créneau de retard, cache, second SH-2 qui écrit pendant l'attente ;
-- tous : DMA ou second CPU écrivant la mémoire surveillée → nature `device_timed`, ou refus.
+- tous : DMA ou second CPU écrivant la mémoire surveillée → nature `device_timed`, ou refus ;
+- code en RAM (Z80 `ram_code.cpp`, programmes RAM 68000) : l'analyse vaut pour les octets vus ; la garde existante
+  sur le contenu doit couvrir **tout le corps** de la boucle.
 
 Si l'adaptateur ne sait pas répondre, pas de raccourci.
 
 ## 5. Modes
 
-- **Fidèle** (`--meta-precise` et équivalents) : un raccourci est admis seulement s'il rend les mêmes `run_hash`,
-  `image_hash`, `audio_hash` que sans lui.
-- **Portage** : aucun comptage de cycles (`memscan docs/RECOMPILATION-PORTAGE.fr.md`) ; une attente va à l'évènement
-  suivant. Une boucle non reconnue ne doit jamais tourner sans fin : soupape conservée.
+Trois comportements existent aujourd'hui :
+
+- **Fidèle** (`--meta-precise`, interpréteur de référence) : les détecteurs statiques SM83 sont **désactivés**
+  (`if (!opt_.precise) detect_spin_loops()`). Activer un raccourci ici demande les mêmes empreintes avec et sans ;
+  ce n'est pas un objectif de la migration.
+- **Cycles comptés, non précis** (défaut GB, MD sans `--md-port`, etc.) : les raccourcis rendent les cycles des tours
+  sautés.
+- **Portage** (`--port` et variantes) : aucun comptage de cycles (`memscan docs/RECOMPILATION-PORTAGE.fr.md`), une
+  attente va à l'évènement suivant ; les temporisations font exception. Une boucle non reconnue ne doit jamais tourner
+  sans fin : soupape conservée.
+
+La migration **ne change le comportement d'aucun mode** ; un gain de reconnaissance est une étape séparée, mesurée.
 
 ## 6. Preuves exigées
 
 Par cible migrée, avec les ROMs de fixtures et les bancs locaux (hors dépôt) :
 
-1. **Relevé avant** : liste triée des motifs reconnus (adresse, type) et empreintes, gardée hors dépôt.
+0. **Corpus** : liste nommée des jeux, couvertures et entrées de chaque cible, fixée en E0 (ROMs hors dépôt). Sans
+   jeu réel pour une cible, sa migration n'est pas déclarée validée.
+1. **Relevé avant** : liste triée des motifs reconnus (adresse, type) et empreintes, gardée hors dépôt
+   (`patterns.txt` contient des adresses de jeux : jamais committé).
 2. **Aucune perte** : tout ce que l'ancien détecteur reconnaissait l'est encore ; chaque écart est expliqué ici.
-3. **Même résultat** : empreintes identiques avec et sans raccourci (fidèle) ; image et son identiques à `--interp`
-   là où c'est déjà le cas (portage).
-4. **Pas plus lent** : instructions par trame non augmentées (`docs/PERFORMANCES.fr.md`).
-5. `ctest` de la cible ; les règles de `AGENTS.md` de la cible restent valables.
+3. **Même résultat** : empreintes, image et son identiques à ceux d'avant la migration, sur le mode migré. Pour
+   isoler une divergence, chaque type de motif se désactive à la génération (`--no-pattern=<type>`) et à l'exécution
+   pour les reconnaissances du runtime ; cet interrupteur n'existe pas encore, il fait partie de E0.
+4. **Pas plus lent** : instructions par trame non augmentées (`docs/PERFORMANCES.fr.md`) ; firmwares mesurés avec
+   `m0bench`, taille RAM/flash comparée.
+6. **Compteurs** : si un raccourci change un nombre d'instructions ou un relevé que lit `desync`, le dire et adapter
+   desync dans la même étape.
+5. `ctest` de la cible, dont les tests d'attente existants (`saturn_wait_test`, `test_z80_msx_wait`,
+   `z80_flag_wait`) ; les règles de `AGENTS.md` de la cible restent valables (MSX : firmware SG-1000 identique).
 
 Tests unitaires de l'analyseur : `tests/test_patterns.cpp`, suites de `PatternIns` écrites à la main, au moins un cas
 accepté et un cas refusé par condition du tableau 3.2.
 
 ## 7. Étapes
 
-- [ ] **E0 — Relevés.** Option commune d'inventaire : chaque générateur écrit `patterns.txt` (adresse, type ou
-      raison du refus) à partir des détecteurs **actuels**, sans changer le code généré. Relevés avant.
+- [ ] **E0 — Relevés**, une sous-étape par cible (Z80 d'abord). Option commune d'inventaire : `patterns.txt`
+      (adresse, type ou raison du refus) à partir des détecteurs **actuels**, sans changer le code généré ; corpus ;
+      interrupteur `--no-pattern` ; sort de chaque reconnaissance du runtime (2.1) ; lignes incertaines confirmées.
 - [ ] **E1 — Analyseur.** `patterns/` avec `PatternIns`, motifs `wait_forever`, `wait_event`, `wait_timed`, `delay`,
-      tests unitaires. Base : la logique de `detect_spin_loops` (la plus complète) et le flot de `saturn_port.h`.
+      tests unitaires, `may_wait`, garde `runtime`. Base : le graphe de blocs de `saturn_port.h` et les conditions
+      de `detect_spin_loops`.
 - [ ] **E2 — Z80** (premier client : le plus de consoles). Adaptateur, comparaison des relevés, retrait de
       `detect_port_waits`.
 - [ ] **E3 — 6502** (NES, PC Engine) puis retrait des deux détecteurs et de `poll_bytes` si le runtime peut lire la
@@ -149,8 +202,14 @@ accepté et un cas refusé par condition du tableau 3.2.
 - [ ] **E7 — ARM** (GBA, GP32, M0+) ; GP32 gagne des motifs au lieu de sa seule soupape.
 - [ ] **E8 — SH-2, x86, V30MZ, TLCS-900, 6809.**
 - [ ] **E9 — `fill` et `copy`** dans l'analyseur et `m0_pattern.h`, activés cible par cible avec mesure.
-- [ ] **E10 — Bouclage.** Plus aucun détecteur propre à une cible ; rapport commun « motifs reconnus / refusés » ;
+- [ ] **E10 — Bouclage.** Plus aucun détecteur statique propre à une cible ; rapport commun « motifs reconnus / refusés » ;
       `AGENTS.md` : tout nouveau motif s'ajoute à l'analyseur, jamais dans un émetteur.
+
+Coordination : avant E5 (SPC700), E6 (68000) et E7 (ARM), vérifier qu'aucun autre agent ne travaille sur les mêmes
+fichiers (`git log`, journaux des plans de ces cibles) ; sinon passer à l'étape suivante.
+
+Abandon : si une cible ne peut pas tenir les preuves 2 à 4 après extension de l'analyseur, garder son détecteur,
+écrire la raison technique ici et continuer.
 
 Une cible dont le détecteur actuel reconnaît un cas que l'analyseur ne sait pas exprimer **étend l'analyseur** ;
 elle ne garde pas un second détecteur.
@@ -158,10 +217,14 @@ elle ne garde pas un second détecteur.
 ## 8. État
 
 - Plan écrit le 31/12/2026. Aucune étape commencée.
-- **Prochaine action** : E0, en commençant par le Z80. Vérification : générer deux fois le même projet, avec et sans
+- **Prochaine action** : E0 pour le Z80 seul. Vérification : générer deux fois le même projet, avec et sans
   inventaire, et comparer les sources (`diff -r`, identiques hors `patterns.txt`).
 
 ## 9. Journal
 
 - 31/12/2026 — inventaire des détecteurs (section 2), à partir de la lecture du code ; aucun code modifié. Les lignes
   GP32 et SG-1000 viennent d'une recherche par mots-clés et sont à confirmer en E0.
+- 31/12/2026 — audit du plan contre le code. Manques corrigés : reconnaissances à l'exécution absentes ; graphe de
+  blocs (le « corps droit » aurait perdu des attentes Saturn) ; adresses par registre ; `may_wait` (le relevé Z80
+  `port_spin` et la soupape GP32 n'avaient pas de motif) ; trois comportements et non deux (SM83 précis sans
+  détecteur) ; interrupteur de bissection, corpus, contraintes embarquées, code en RAM, coordination, abandon.
