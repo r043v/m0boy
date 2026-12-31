@@ -13,6 +13,7 @@ static unsigned translated, seen[3];
 static uint64_t seen_cycle;
 static bool busy, streaming;
 static bool leave_irq;
+static S3c2400 *stop_iis;
 
 void m0_gp32_missed(uint32_t pc, bool thumb, unsigned reason)
 {
@@ -31,6 +32,12 @@ Arm920tStep arm920t_aot_run(Arm920t *cpu, Arm920tAot *run)
         assert(!m0_arm_port_run); /* no additional MMIO charge */
         assert(!run->port_spins && run->pc == cpu->r[15]);
         ++run->port_spins;
+        if (stop_iis && translated == 1) {
+            assert(stop_iis->idle_budget > run->cost);
+            s3c2400_bus_write(&stop_iis->bus, S3C2400_STORE, 0x15508004u, 4, 0);
+            assert(!stop_iis->idle_budget && !stop_iis->iis[1]);
+            streaming = false;
+        }
         if (leave_irq && translated == 1) cpu->cpsr = 0xd3;
     } else {
         assert(m0_arm_port_run == run);
@@ -84,6 +91,17 @@ int main(void)
     s3c2400_run(s, 4);
     leave_irq = false;
     assert(translated == 4 && s->cpu.cpsr == 0xd3);
+    translated = 0;
+
+    /* An IIS mode write inside the handler ends the one-step grants. */
+    s->cpu.cpsr = 0xd2;
+    s->granted_clocks = s->idle_budget = 100;
+    stop_iis = s;
+    s3c2400_run(s, 4);
+    stop_iis = NULL;
+    assert(translated == 4 && !streaming);
+    s3c2400_bus_write(&s->bus, S3C2400_STORE, 0x15508004u, 4, 0x80);
+    streaming = true;
     translated = 0;
 
     /* Any other mode, interrupts masked or not, stays on the translated code. */

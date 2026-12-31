@@ -1645,12 +1645,13 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
             result = arm920t_aot_run(&s->cpu, &run);
 #ifdef M0_ARM_PORT
             /* Reuse the one-step grant only inside a quiet device span.
-               Leave the last step to the common path at every boundary. */
+               Leave the last step to the common path at every boundary.
+               Writes to IIS control or mode call s3c2400_sync, clearing
+               idle_budget before streaming can change. */
             if (streaming && handler) {
                 while (result == ARM920T_INSTRUCTION && steps > 1 && !run.wait_span &&
                        s->idle_budget > cost && !s->hle_waiting && !s->hle_exited &&
-                       s->frames == frame && (s->cpu.cpsr & 31u) == mode &&
-                       audio_running(s) && !gp32_interp_only) {
+                       s->frames == frame && (s->cpu.cpsr & 31u) == mode && !gp32_interp_only) {
                     ++s->steps;
                     --steps;
                     s->idle_budget -= cost;
