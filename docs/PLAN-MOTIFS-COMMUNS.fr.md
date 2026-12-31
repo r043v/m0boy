@@ -77,6 +77,25 @@ les absorber, et un motif propre n'est pas un défaut à résorber.
 
 Trois pièces, dans `recompiler/` pour l'analyse et `targets/common/` pour l'exécution.
 
+### 3.0 API haut niveau
+
+Le générique dit ce que fait la boucle, la plateforme dit comment l'obtenir. Esquisse, à fixer en E1 :
+
+```cpp
+struct PlatformPatterns {                                            // recompiler, one per platform
+    virtual Nature nature(const MemAccess&) const = 0;
+    virtual std::optional<Motif> own(const Loop&) const { return {}; }   // tried first
+    virtual std::string lower(const Motif&) const;                      // default: the calls below
+};
+```
+
+```c
+m0_wait(&cond);  m0_delay(count, cycles);  m0_copy(dst, src, len);  m0_fill(dst, value, len);
+```
+
+Chaque plateforme implémente ces appels dans son runtime (saut à l'évènement, synchro de l'hôte en portage, DMA ou HLE
+quand elle a mieux). Qui ne sait pas répondre garde le code traduit normal.
+
 ### 3.1 Description neutre d'une instruction
 
 Chaque décodeur fournit, par instruction, sans dépendance à sa console :
