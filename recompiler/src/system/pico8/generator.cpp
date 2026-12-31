@@ -86,8 +86,9 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
         /* the cartridge: p8_gen.c (the functions) and p8_cart.c (the data) */
         std::string cart = cartridge.string(), dir = src.string();
         char arg0[] = "p8c", arg_o[] = "-o";
-        char* argv[] = { arg0, cart.data(), arg_o, dir.data(), nullptr };
-        if (p8c_main(4, argv) != 0) throw std::runtime_error("p8c could not compile " + cartridge.string());
+        char arg_precise[] = "--precise";
+        char* argv[] = { arg0, cart.data(), arg_o, dir.data(), o.precise ? arg_precise : nullptr, nullptr };
+        if (p8c_main(o.precise ? 5 : 4, argv) != 0) throw std::runtime_error("p8c could not compile " + cartridge.string());
 
         for (const char* name : { "p8rt.c", "p8rt.h", "p8gfx.c", "p8gfx.h", "p8lib.c", "p8main.c", "p8main.h", "p8_audio.h",
                                   "p8_audio.c", "fix32.h", "trigtables.h", "p8_font.h", "p8_rom.h", "p8_natives.def", "p8_consts.def" })
@@ -95,6 +96,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_divide.h", src / "m0_divide.h");
         std::ostringstream config;
         config << "#pragma once\n";
+        config << (o.precise ? "/* precise mode: generic translation */\n#define P8_PRECISE 1\n" : "/* specialized translation */\n");
         /* what the 32 KiB of RAM leave once the screen (8 KiB), the drivers and a few KiB of C stack
          * are counted; the heap's block headers limit it to 32 KiB (the Pokitto's main RAM is the
          * same 32 KiB, its audio queue lives in the 2 KiB bank) */

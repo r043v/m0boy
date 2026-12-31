@@ -193,6 +193,10 @@ build/bin/p8c cart.p8.png --info      # fonctions, globales, API manquante
 build/bin/p8c cart.p8.png --lua       # le Lua tel que compilé
 ```
 
+`--meta-precise` génère le mode précis : chaque opcode passe par les routines génériques du runtime, sans
+spécialisation (équivalent de `P8C_GENERIC=1`). C'est le témoin auquel comparer le code spécialisé, produit par
+défaut ; `src/p8_config.h` indique le mode (`P8_PRECISE`).
+
 `--input` : « image:masque:durée » (bits 0 gauche, 1 droite, 2 haut, 3 bas,
 4 O, 5 X). `--input-file fichier` lit les mêmes segments dans un fichier —
 celui qu'écrit la fenêtre PC avec `M0_RECORD_INPUT=fichier` (un segment se

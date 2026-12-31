@@ -250,9 +250,17 @@ static void emit_suspend(int pc) {
  * in[pc] has a bit per register that is a number whenever pc runs, whatever
  * path led there.  A register a closure captures is never known: a call can
  * change it.  An opcode not listed forgets its A and every register above.
- * P8C_GENERIC=1 in the environment turns the specialization off. */
+ * The precise mode (generic_mode) turns the specialization off. */
 typedef struct { uint32_t w[8]; } Regs;
 static int specialized_ops;
+
+/* --precise (or P8C_GENERIC=1): every opcode goes through the runtime's
+ * generic helpers, the oracle the specialized code is compared with. */
+static int precise_arg;
+static int generic_mode(void) {
+    const char *env = getenv("P8C_GENERIC");
+    return precise_arg || (env && *env == '1');
+}
 
 static int reg_in(const Regs *s, int r) { return (s->w[r >> 5] >> (r & 31)) & 1u; }
 static void reg_put(Regs *s, int r, int number) {
@@ -421,8 +429,7 @@ static int fresh_table(const Proto *p, int obj, int pc) {
 }
 
 static void find_method_sets(void) {
-    const char *generic = getenv("P8C_GENERIC");
-    if (env_table || (generic && *generic == '1')) return;
+    if (env_table || generic_mode()) return;
     for (int id = 0; id < n_protos; id++) {
         const Proto *p = protos[id];
         unsigned char *target = calloc((size_t)p->sizecode + 2, 1);
@@ -481,8 +488,7 @@ static int method_name(int proto, int obj, int name) {
 }
 
 static void find_shapes(void) {
-    const char *generic = getenv("P8C_GENERIC");
-    if (env_table || (generic && *generic == '1')) return;
+    if (env_table || generic_mode()) return;
     for (int id = 0; id < n_protos; id++) {
         const Proto *p = protos[id];
         for (int pc = 0; pc < p->sizecode && n_shapes < 255; pc++) {
@@ -1049,10 +1055,9 @@ static void emit_proto(const Proto *p, int id, int first_site) {
         default: break;
         }
     }
-    const char *generic = getenv("P8C_GENERIC");
-    Regs *const numbers = generic && *generic == '1' ? NULL : number_flow(p);
+    Regs *const numbers = generic_mode() ? NULL : number_flow(p);
     const int vararg = p->is_vararg != 0;
-    const int fusing = !(generic && *generic == '1') && !env_table;
+    const int fusing = !generic_mode() && !env_table;
     Regs *const live = fusing ? live_flow(p) : NULL;
     /* registers a closure holds are read behind the code's back */
     if (live)
@@ -1103,13 +1108,12 @@ static void emit_proto(const Proto *p, int id, int first_site) {
         if (target[pc]) E("L%d:;\n", pc);
         {
             Filter filter;
-            const char *off = getenv("P8C_GENERIC");
             Skip skip;
             if (fusing && skip_loop(p, target, pc, &skip)) emit_skip(p, &skip, pc);
             /* before the element is read: the table is in its register by then */
             else if (!(fusing && (skip_loop(p, target, pc - 1, &skip) || skip_loop(p, target, pc - 2, &skip))))
             for (int start = pc - 1; start <= pc; start++)
-                if (!(off && *off == '1') && start >= 0 && loop_filter(p, start, &filter) && filter.at == pc) emit_filter(p, &filter);
+                if (!generic_mode() && start >= 0 && loop_filter(p, start, &filter) && filter.at == pc) emit_filter(p, &filter);
         }
         const int both = numbers && (op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_MOD ||
                                      op == OP_BAND || op == OP_BOR || op == OP_BXOR || op == OP_EQ || op == OP_LT || op == OP_LE) &&
@@ -1445,10 +1449,12 @@ static const char *escape_nuls(const char *path) {
 int p8c_main(int argc, char **argv) {
     const char *path = 0, *outdir = 0;
     int info = 0, dump_lua = 0;
+    precise_arg = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) outdir = argv[++i];
         else if (!strcmp(argv[i], "--info")) info = 1;
         else if (!strcmp(argv[i], "--lua")) dump_lua = 1;
+        else if (!strcmp(argv[i], "--precise")) precise_arg = 1;
         else path = argv[i];
     }
     if (!path || (!outdir && !info && !dump_lua)) { fprintf(stderr, "usage: p8c cart.p8|cart.p8.png (-o dir | --info)\n"); return 1; }

@@ -12,6 +12,7 @@ struct GenerateOptions {
     TargetId target;
     unsigned heap_bytes = 0;      ///< 0: the runtime's default
     std::string compiler = "gcc"; ///< firmware compiler: gcc or clang
+    bool precise = false;         ///< generic translation, no specialization (--meta-precise)
 };
 
 // Compiles the cartridge's Lua to C (p8c) and writes a META firmware project

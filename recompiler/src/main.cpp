@@ -1226,9 +1226,8 @@ static int m0recomp_run(int argc, char* argv[]) {
         return 0;
     }
     if (source.id == m0boy::SystemId::pico8) {
-        if (disasm_only || meta_thumb || g_meta_pack || !coverage_paths.empty() || meta_precise ||
-            specific_bank > 0) {
-            std::cerr << "Error: unsupported PICO-8 option; a cartridge is compiled to C, use --target and --meta-compiler\n";
+        if (disasm_only || meta_thumb || g_meta_pack || !coverage_paths.empty() || specific_bank > 0) {
+            std::cerr << "Error: unsupported PICO-8 option; use --target, --meta-precise and --meta-compiler\n";
             return 1;
         }
         if (!source.supports(*m0boy::parse_target(target))) {
@@ -1244,6 +1243,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.output = output_dir.empty() ? fs::path(options.name + "_pico8_" + target) : fs::path(output_dir);
         options.meta_templates = resolve_meta_dir(argv[0], meta_dir);
         options.compiler = meta_compiler;
+        options.precise = meta_precise;
         options.sd_name = g_sd_name;
         std::string error;
         if (!m0boy::pico8::generate(rom_path, options, error)) {
