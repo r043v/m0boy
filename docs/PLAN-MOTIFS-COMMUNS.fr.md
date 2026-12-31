@@ -15,34 +15,44 @@ remplissage) dans un recompilateur ou un runtime de m0boy, et le mettre à jour 
 - **Tests de l'étape seulement** (section 6) ; la suite complète à la fin d'un lot de migration.
 - Toute divergence se traque avec `deepeel desync`, et ce que la traque fait à la main doit ensuite entrer dans desync.
 
-## 1. Problème
+## 1. Problème et but
 
 Chaque recompilateur a ses propres détecteurs. Une amélioration faite pour une console ne profite pas aux autres, et
 chaque copie a ses trous : le cœur SM83 reconnaît les temporisations à compteur 8 et 16 bits, le 6502 NES ne
-reconnaît que l'attente sur `$2002`, le 68000 trois formes de test.
+reconnaît que l'attente sur `$2002`, le 68000 cinq instructions sur adresse absolue.
+
+**But : qu'un motif écrit une fois serve à toutes les plateformes qui savent le justifier.** Migrer à comportement
+égal n'est que le moyen ; chaque cible migrée est suivie d'une étape de gain (section 7).
+
+Hors champ : les raccourcis de compatibilité qui reproduisent un émulateur de référence (le `CPUShutdown` de snes9x),
+les HLE de BIOS, les instructions de bloc (section 3.4), PICO-8 (du Lua, pas de boucle machine).
 
 ## 2. Inventaire de départ (relevé le 31/12/2026)
 
 | Cible | Où (`recompiler/src/`) | Reconnaît | Effet |
 |---|---|---|---|
 | GB, GBC | `codegen/meta_emitter.cpp` `detect_spin_loops`, `spin_effects` | attente avec sorties ; temporisation à compteur DEC 8/16 bits ; au plus une lecture qui varie avec le temps ; rien d'autre porté d'un tour à l'autre | tours comptés d'un coup (mode non précis) |
-| Z80 (SG, SMS, GG, MSX, NGP son, MD son) | `cpu/z80/translate.cpp` `detect_port_waits` | attente sur `IN` ou RAM surveillée ; boucle courte sans écriture par pointeur ; exclut les boucles purement registres | portage : saut à l'évènement suivant |
+| Z80 (SG, SMS, GG, MSX, NGP son, MD son) | `cpu/z80/translate.cpp` `detect_port_waits`, `poll_skip` | attente sur `IN` ou RAM surveillée ; `BIT`/`CP (HL)` + `JR` ; boucle courte sans écriture par pointeur ; les boucles sur registres seuls sont des temporisations (`delay_cycles`) | portage : saut à l'évènement suivant ; la temporisation garde sa durée |
 | NES | `system/nes/emitter.cpp` `detect_waits` | branche arrière, lecture et test seulement, doit lire `$2002` ; `JMP` sur soi | portage |
 | PC Engine | `system/pce/emitter.cpp` `detect_waits`, `poll_head`, `poll_bytes` ; repris à l'exécution dans `targets/pce/runtime/huc6280.c` | lecture zp/abs sans écriture ; `JMP` sur soi | portage |
 | SNES | `system/snes/emitter.cpp` `port_wait_loop` puis remplacement par expression régulière ; `spx_emitter.cpp` (SPC700, `s9x_idle_skip`) | lecture et test seulement | `SNES_PORT_WAIT()` |
 | WonderSwan | `system/wonderswan/emitter.cpp` `detect_wait_loops` | liste d'opcodes x86 idempotents (conditions redondantes et contradictoires sur `08-0B` et `20-23`, à éclaircir) | période comptée |
 | DOS | `system/dos/emitter.cpp` `detect_waits`, `emit_wait_skip` | corps sans effet ; l'égalité des registres entre deux tours est vérifiée à l'exécution | tours sautés dans le bloc audio |
-| 68000 (MD, Neo Geo, son Saturn) | `targets/m68k/runtime/m68k_time.h` `m68k_idle_loop`, `m68k_wait.h` `m68k_wait_decode` ; options dans `cpu/m68k/emitter.cpp` | `TST`, `BTST #n`, `CMPI` sur adresse absolue ; compteurs `ADDQ` et `CLR` à l'exécution | tours comptés, deux tours de marge |
+| 68000 (MD, Neo Geo, son Saturn) | `targets/m68k/runtime/m68k_time.h` `m68k_idle_loop`, `m68k_wait.h` `m68k_wait_decode` ; options dans `cpu/m68k/emitter.cpp` | `TST`, `BTST #n`, `CMPI` sur adresse absolue, sorties au milieu ; compteurs `ADDQ` et `CLR` à l'exécution | tours comptés, deux tours de marge |
 | NGP (TLCS-900) | `system/ngp/emitter.cpp`, `ngp_rt_idle` | décidé à l'exécution sur les sauts arrière | retour à la boucle de trame |
 | Saturn (SH-2) | `saturn_port.h` `idle_loop`, `delay_loop`, `wait_loop`, `wait_loops` | **graphe de blocs** (jusqu'à 32), temporisations, flot de données sur les registres, catégorie selon le registre matériel lu ; boucles « qui peuvent attendre » | attente jusqu'à un évènement extérieur ; inventaire `port_waits.txt` |
 | GBA | `system/gba_aot.cpp` `thumb_poll`, `arm_poll` | boucle de lecture ARM/Thumb, invariante ou itérée | évènement suivant, ou boucle en C avec soupape |
 | GP32 | `system/gp32_aot.cpp` (`port_spins`) | pas de motif : soupape au bout de 4096 tours | rend la main |
-| M0+ | `system/m0plus/generator.cpp` | `ldr ; cmp #n ; bcond` sur un mot de RAM | `idle_spin` |
+| M0+ | `system/m0plus/generator.cpp` | `ldr ; cmp #n ; bcond` ; et toute boucle d'au plus 40 octets sans écriture | `idle_spin`, `loop_spin` |
 | Vectrex (6809) | `system/vectrex/emitter.cpp` | lecture possible de l'IFR du VIA ; comparaison des registres à l'exécution | tours sautés |
 | SG-1000 | `system/sg1000/emitter.cpp` `polled_ram` | fournit seulement la zone RAM surveillée au Z80 | — |
 
-Déjà commun, en aval seulement : `targets/common/runtime/m0_idle.h` (compte des tours), `m0_copy`, `m0_divide`.
-Aucun détecteur de boucle de copie ou de remplissage n'a été trouvé (recherche par mots-clés, à confirmer en E0).
+Déjà commun, en aval seulement : `targets/common/runtime/m0_idle.h` (compte des tours), `m0_divide`. (`m0_copy.h`
+copie des blocs de taille fixe, ce n'est pas un motif.)
+
+Copies et remplissages : les **instructions de bloc** sont déjà traitées (`LDIR`/`LDDR`/`OTIR` en boucles C hors mode
+précis, `TII` et famille, `REP`). Aucune reconnaissance d'une boucle **écrite en logiciel** n'a été trouvée (mots-clés,
+à confirmer en E0).
 
 ### 2.1 Reconnaissances à l'exécution (en C, hors recompilateur)
 
@@ -51,15 +61,18 @@ L'interpréteur et le code généré doivent s'accorder : un raccourci changé d
 
 | Où (`targets/`) | Quoi |
 |---|---|
-| `meta/runtime/gbl_core.c`, `gbl_cpu.c` | `gbl_spin`, `gbl_spin_n`, `gbl_spin_kind` ; versions assembleur dans `gbl_core_asm.S` |
-| `common/runtime/z80_region.h`, `sg1000/runtime/z80_fast.h` | `SG_IDLE`, `z80_idle` |
+| `meta/runtime/gbl_core.c`, `gbl_cpu.c`, `gbl_core_asm.S` | `gbl_spin`, `gbl_spin_kind` ; temporisation `DEC A ; JR NZ` (`gbl_spin_n`) ; désactivées en couverture et en trace |
+| `common/runtime/z80_region.h`, `sg1000/runtime/z80_fast.h` | `SG_IDLE` (saut sur soi) ; `z80_idle` : `HALT`, `DJNZ $`, attentes courtes |
+| `pce/runtime/huc6280.c` | `BBR`/`BBS` sur soi ; `LDA`/`CMP` + `BEQ`/`BNE` sur mémoire ; `JMP`/`BRA` sur soi |
+| `nes/runtime/6502.c` | portage : avance ligne par ligne jusqu'à un changement de `$2002` ou une interruption |
+| `ngp/runtime/ngp.c` | `idle_scan` (boucle fermée par `JR`, RAM de travail), un tour vérifié, minuteries et Z80 entrelacés |
+| `m68k/runtime/m68k_wait.h`, `m68k_interp.h` | décodage à l'exécution partagé par l'interpréteur et le code généré |
+| `saturn/runtime/sh2.c` | `wait_loop`, dont dépend aussi le code généré (`saturn_blocks.h`) |
 | `dos/runtime/dos_x86.c` | détecteur dynamique complet (bus intercepté, mémoire des boucles qui travaillent) |
-| `saturn/runtime/sh2.c` | `wait_loop`, `idle` de l'interpréteur |
-| `snes/runtime/snes_cpu.c`, `snes_smp.c` | compteur d'attente (`cpu_wait_addr`, `s9x_idle_skip`) |
-| `m68k/runtime/m68k_wait.h`, `m68k_interp.h` | partagé par l'interpréteur et le code généré |
-| `pce/runtime/huc6280.c`, `nes/runtime/6502.c`, `ngp/runtime/ngp.c` | à décrire en E0 |
+| `snes/runtime/snes_cpu.c`, `snes_smp.c` | compatibilité snes9x : hors champ |
 
-L'analyseur est en C++ dans le recompilateur : il ne remplace pas ces reconnaissances. Pour chacune, E0 décide
+L'analyseur est en C++ dans le recompilateur : **il ne remplace pas ces reconnaissances**. Côté exécution, le commun
+se limite au compte des tours et à la règle d'horizon ; chaque décodeur reste celui de son CPU. Pour chacune, E0 décide
 « table produite à la génération et lue par le runtime », « petit cœur C partagé » ou « reste dynamique ».
 `tools/meta-compiler/` lance `m0recomp` et ne contient pas de détecteur.
 
@@ -75,26 +88,27 @@ les absorber, et un motif propre n'est pas un défaut à résorber.
   motif commun (effet de bord, registre particulier).
 - Un motif propre qui se révèle utile à une deuxième plateforme monte dans la base, avec ses tests.
 
-Trois pièces, dans `recompiler/` pour l'analyse et `targets/common/` pour l'exécution.
+**Tout n'est pas générique.** La forme d'une boucle l'est ; la nature d'une adresse, le prochain évènement, le coût
+en cycles, les effets d'une lecture et le code émis ne le sont pas.
+
+Pièces : l'analyse dans `recompiler/src/patterns/`, le peu de commun à l'exécution dans `targets/common/runtime/`.
 
 ### 3.0 API haut niveau
 
-Le générique dit ce que fait la boucle, la plateforme dit comment l'obtenir. Esquisse, à fixer en E1 :
+L'analyseur dit ce que fait la boucle, la plateforme dit ce qu'elle en fait. Esquisse, à fixer en E1 :
 
 ```cpp
-struct PlatformPatterns {                                            // recompiler, one per platform
-    virtual Nature nature(const MemAccess&) const = 0;
+struct PlatformPatterns {                                 // recompiler, one per platform
+    virtual Nature nature(const MemAccess&) const = 0;    // unknown: no proved shortcut
     virtual std::optional<Motif> own(const Loop&) const { return {}; }   // tried first
-    virtual std::string lower(const Motif&) const;                      // default: the calls below
+    virtual bool accept(const Motif&) const { return true; }             // veto
+    virtual std::string lower(const Motif&) const = 0;    // empty: keep the translated code
 };
 ```
 
-```c
-m0_wait(&cond);  m0_delay(count, cycles);  m0_copy(dst, src, len);  m0_fill(dst, value, len);
-```
-
-Chaque plateforme implémente ces appels dans son runtime (saut à l'évènement, synchro de l'hôte en portage, DMA ou HLE
-quand elle a mieux). Qui ne sait pas répondre garde le code traduit normal.
+L'émission reste à la plateforme : elle seule connaît ses noms de registres, ses compteurs de cycles, sa façon de
+quitter une région. La base peut fournir des aides (compte des tours, mise à jour des compteurs portés), pas un appel
+unique du type `m0_wait()` qui cacherait ces différences.
 
 ### 3.1 Description neutre d'une instruction
 
@@ -107,7 +121,7 @@ struct PatternIns {
     uint64_t reg_read, reg_write;         // registers and flags, one bit per part written alone (x86 AH/AL), per ISA
     MemAccess mem[2];                     // read/write, width, address (constant or register form), nature
     // a block instruction (REP, LDIR, TII, MOVEM) lists more through `effect`
-    uint16_t cycles, cycles_taken;        // ignored by port mode
+    uint16_t cycles, cycles_taken;        // port mode uses them for delays only
     Effect effect;                        // none, interrupt mask, port I/O, bank switch, stack, unknown
 };
 ```
@@ -137,28 +151,33 @@ est porté d'un tour à l'autre. Limites à écrire et à compter : boucle à ch
 | `wait_timed` | idem avec une seule lecture `device_timed` | lecture, position dans le tour |
 | `delay` | un compteur seul porté, sans lecture variable | compteur, largeur, pas |
 | `wait_counted` | `wait_event` avec des compteurs que rien d'autre ne lit | compteurs |
-| `fill` | une écriture à pointeur qui avance, valeur invariante, compteur | destination, longueur, largeur |
+| `fill` | boucle logicielle : écriture à pointeur qui avance, valeur invariante, compteur | destination, longueur, largeur |
 | `copy` | lecture puis écriture, deux pointeurs, compteur | source, destination, longueur, sens |
 | `may_wait` | **portage seulement**, pas une preuve : boucle courte sans écriture par pointeur, appels et écritures à adresse fixe tolérés (`port_spin` du Z80, `unknown` de Saturn, soupape GP32) | soupape |
 
 Il dit aussi **pourquoi** il refuse (comme `wait_loop` sur Saturn), pour le rapport.
 
-### 3.3 Raccourcis à l'exécution
+### 3.3 Règles des raccourcis
 
-Dans `targets/common/runtime/m0_pattern.h`, construits sur `m0_idle.h` et `m0_copy` :
-
-- `wait_*` : tours entiers jusqu'à l'évènement suivant ; la machine fournit l'horizon et la valeur stable. L'horizon
-  compte les interruptions armées, pas seulement la vidéo ;
-- `delay` : en comptage de cycles, cycles et compteur d'un coup, bornés par l'horizon ; en portage, **la temporisation
-  garde sa durée** (règle actuelle du Z80 et de `delay_loop` sur Saturn) ;
+- `wait_*` : tours entiers jusqu'à l'évènement suivant (`m0_idle.h`) ; la machine fournit l'horizon et la valeur
+  stable. L'horizon compte les interruptions armées, les minuteries et l'autre processeur, pas seulement la vidéo ;
+- `delay` : **la temporisation garde sa durée**, dans les deux modes qui raccourcissent (cycles et compteur d'un coup,
+  bornés par l'horizon) ;
 - `fill`, `copy` : boucle C native si source et destination sont entièrement `ram`/`rom`, sans recouvrement ni
-  franchissement de banque, et sans interruption à prendre avant la fin ; sinon l'exécution normale.
+  franchissement de banque, et sans interruption à prendre avant la fin ; les écritures gardent leur effet sur le
+  code traduit (invalidation de la RAM exécutée) ; sinon l'exécution normale ;
+- le dernier tour reste exécuté instruction par instruction : le raccourci ne met à jour que ce qui est porté d'un
+  tour à l'autre, et les drapeaux de sortie viennent de ce dernier tour ;
+- un raccourci est **coupé** dans les constructions de couverture, de trace et de profil (règle actuelle du SM83 et
+  du Z80) : elles doivent voir chaque tour.
 
 Contraintes des cibles embarquées : aucune division (M0+), RAM et flash dans le rapport du firmware, versions
 assembleur comparées à la version C.
 
-Le premier tour et le tour de sortie restent exécutés instruction par instruction : les drapeaux et registres de
-sortie sont alors justes sans les recalculer.
+### 3.4 Ce qui n'est pas un motif
+
+Une instruction de bloc (`LDIR`, `TII`, `REP`, `MOVEM`) se traduit par l'émetteur du CPU ; la partager relève du CPU,
+pas de l'analyseur de boucles.
 
 ## 4. Ce qui reste propre à chaque machine
 
@@ -205,32 +224,41 @@ Par cible migrée, avec les ROMs de fixtures et les bancs locaux (hors dépôt) 
    pour les reconnaissances du runtime ; cet interrupteur n'existe pas encore, il fait partie de E0.
 4. **Pas plus lent** : instructions par trame non augmentées (`docs/PERFORMANCES.fr.md`) ; firmwares mesurés avec
    `m0bench`, taille RAM/flash comparée.
+5. `ctest` de la cible, dont les tests d'attente existants (`saturn_wait`, `test_z80_msx_wait`, `z80_flag_wait`) ;
+   les règles de `AGENTS.md` de la cible restent valables (MSX : firmware SG-1000 identique).
 6. **Compteurs** : si un raccourci change un nombre d'instructions ou un relevé que lit `desync`, le dire et adapter
    desync dans la même étape.
-5. `ctest` de la cible, dont les tests d'attente existants (`saturn_wait_test`, `test_z80_msx_wait`,
-   `z80_flag_wait`) ; les règles de `AGENTS.md` de la cible restent valables (MSX : firmware SG-1000 identique).
+7. **Rejeu** : là où la cible a un film TAS ou un enregistrement de commandes, il se rejoue jusqu'au même point
+   qu'avant ; un état sauvé avant la migration se recharge.
 
 Tests unitaires de l'analyseur : `tests/test_patterns.cpp`, suites de `PatternIns` écrites à la main, au moins un cas
 accepté et un cas refusé par condition du tableau 3.2.
 
 ## 7. Étapes
 
+Chaque étape de cible se fait en deux commits : **a** migration à comportement égal (preuves de la section 6), puis
+**b** gain : activer les motifs de la base que la cible n'avait pas, un type à la fois, mesuré (couverture des
+attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec la raison écrite de son absence.
+
 - [ ] **E0 — Relevés**, une sous-étape par cible (Z80 d'abord). Option commune d'inventaire : `patterns.txt`
       (adresse, type ou raison du refus) à partir des détecteurs **actuels**, sans changer le code généré ; corpus ;
       interrupteur `--no-pattern` ; sort de chaque reconnaissance du runtime (2.1) ; lignes incertaines confirmées.
-- [ ] **E1 — Analyseur.** `patterns/` avec `PatternIns`, motifs `wait_forever`, `wait_event`, `wait_timed`, `delay`,
-      tests unitaires, `may_wait`, garde `runtime`. Base : le graphe de blocs de `saturn_port.h` et les conditions
-      de `detect_spin_loops`.
+- [ ] **E1 — Analyseur.** `patterns/` avec `PatternIns`, `PlatformPatterns`, motifs `wait_forever`, `wait_event`,
+      `wait_timed`, `delay`, `wait_counted`, `may_wait`, garde `runtime`, tests unitaires. Base : le graphe de blocs
+      de `saturn_port.h` et les conditions de `detect_spin_loops`.
 - [ ] **E2 — Z80** (premier client : le plus de consoles). Adaptateur, comparaison des relevés, retrait de
-      `detect_port_waits`.
-- [ ] **E3 — 6502** (NES, PC Engine) puis retrait des deux détecteurs et de `poll_bytes` si le runtime peut lire la
+      `detect_port_waits` et `poll_skip`.
+- [ ] **E3 — 6502** (NES, PC Engine) : retrait des deux détecteurs, et de `poll_bytes` si le runtime peut lire la
       table générée.
+- [ ] **Bilan.** Après E3 : deux familles de CPU migrées. Mesurer lignes retirées, lignes ajoutées et gains obtenus ;
+      si la base coûte plus qu'elle ne rend, s'arrêter là et l'écrire.
 - [ ] **E4 — SM83** (GB, GBC) : retrait de `detect_spin_loops`.
 - [ ] **E5 — 65816 et SPC700** (SNES) : remplace le passage par expression régulière. Coordonner avec le plan son.
 - [ ] **E6 — 68000** : l'analyse statique donne les formes, `m68k_wait.h` garde la vérification à l'exécution.
 - [ ] **E7 — ARM** (GBA, GP32, M0+) ; GP32 gagne des motifs au lieu de sa seule soupape.
 - [ ] **E8 — SH-2, x86, V30MZ, TLCS-900, 6809.**
-- [ ] **E9 — `fill` et `copy`** dans l'analyseur et `m0_pattern.h`, activés cible par cible avec mesure.
+- [ ] **E9 — `fill` et `copy`** logiciels : d'abord compter en E0 ce que les jeux du corpus en font ; sans gain
+      mesurable, l'étape est abandonnée.
 - [ ] **E10 — Bouclage.** Plus de copie propre d'un motif générique dans une cible ; les motifs propres restent, rangés
       et déclarés par leur plateforme ; rapport commun « motifs reconnus / refusés », avec leur origine (commun ou
       plateforme) ; `AGENTS.md` : un motif générique s'ajoute à la base, un motif propre à sa plateforme.
@@ -238,7 +266,7 @@ accepté et un cas refusé par condition du tableau 3.2.
 Coordination : avant E5 (SPC700), E6 (68000) et E7 (ARM), vérifier qu'aucun autre agent ne travaille sur les mêmes
 fichiers (`git log`, journaux des plans de ces cibles) ; sinon passer à l'étape suivante.
 
-Abandon : si une cible ne peut pas tenir les preuves 2 à 4 après extension de l'analyseur, laisser la cible hors de la
+Abandon d'une cible : si elle ne peut pas tenir les preuves après extension de l'analyseur, la laisser hors de la
 base, écrire la raison technique ici et continuer.
 
 Quand le détecteur actuel d'une cible reconnaît un cas que la base n'exprime pas : s'il est générique, la base
@@ -259,3 +287,7 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   `port_spin` et la soupape GP32 n'avaient pas de motif) ; trois comportements et non deux (SM83 précis sans
   détecteur) ; interrupteur de bissection, corpus, contraintes embarquées, code en RAM, coordination, abandon.
 - 31/12/2026 — précision de l'utilisateur : base commune pour le générique, motifs propres conservés par plateforme.
+- 31/12/2026 — réaudit : reconnaissances à l'exécution lues (PCE, NES, NGP, 68000, GB) ; corrigés : copies (les
+  instructions de bloc sont traitées), seconde règle M0+, temporisations Z80 et `poll_skip`, API (l'émission reste à
+  la plateforme), cycles des temporisations en portage, coupure en couverture et trace, rejeu et états, étapes de
+  gain (le plan ne faisait que migrer), bilan après E3, numérotation des preuves.
