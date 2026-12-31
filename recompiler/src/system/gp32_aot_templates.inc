@@ -192,17 +192,9 @@ static Arm920tStep interpret(Arm920t *cpu, Arm920tAot *run)
    compares every word when it is due. It holds until cpu->effects moves. */
 typedef struct { const uint8_t *bytes; uint32_t effects; } Near;
 
-static inline const uint8_t *near_line(Arm920t *cpu, uint32_t at)
-{
 #if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    if (cpu->write_count || (cpu->control & 128) || M0_OBSERVER(cpu->config.access)) return 0;
-    if (!(cpu->control & 0x1001)) { /* neither translated nor cached: the memory itself */
-        const S3c2400Bus *bus = cpu->config.bus;
-        uint32_t offset = (at & ~31u) - S3C2400_SDRAM_BASE;
-        if (offset >= S3C2400_BANK_SIZE || (size_t)offset + 32 > bus->ram_size || !bus->ram ||
-            M0_OBSERVER(bus->hooks.access)) return 0;
-        return (const uint8_t *)GP32_RAM(bus->ram, offset);
-    }
+static NOINLINE const uint8_t *near_cached(Arm920t *cpu, uint32_t at)
+{
     uint32_t mva = modified_address(cpu, at);
     const Arm920tReadPage *page = &cpu->read_pages[0][(mva >> 10) & 63];
     if (page->page != (mva & ~0x3ffu) || page->generation != cpu->tlb_generation ||
@@ -211,8 +203,25 @@ static inline const uint8_t *near_line(Arm920t *cpu, uint32_t at)
     const Arm920tCacheLine *line = &cpu->cache[0]
         .lines[(mva >> 5) & 7][cpu->way_hint[0][(mva >> 5) & 1023]];
     if (line->valid && line->tag == (mva & ~31u)) return (const uint8_t *)line->words;
-#endif
     return 0;
+}
+#endif
+
+static inline const uint8_t *near_line(Arm920t *cpu, uint32_t at)
+{
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (cpu->write_count || M0_OBSERVER(cpu->config.access)) return 0;
+    /* Keep the untranslated SDRAM path free of cache lookup state. */
+    if (cpu->control & 0x1081)
+        return (cpu->control & 128) ? 0 : near_cached(cpu, at);
+    const S3c2400Bus *bus = cpu->config.bus;
+    uint32_t offset = (at & ~31u) - S3C2400_SDRAM_BASE;
+    if (offset >= S3C2400_BANK_SIZE || offset + 32u > bus->ram_size || !bus->ram ||
+        M0_OBSERVER(bus->hooks.access)) return 0;
+    return (const uint8_t *)GP32_RAM(bus->ram, offset);
+#else
+    return 0;
+#endif
 }
 
 static inline bool near_word(const Arm920t *cpu, const Near *near, uint32_t at,
