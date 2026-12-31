@@ -35,6 +35,8 @@ typedef struct {
     uint8_t keyboard_data, keyboard_control;
     bool keyboard_full, keyboard_irq;
     bool real_mode;          /* MZ/COM: IVT and paragraph services */
+    uint16_t dta_segment, dta_offset;
+    struct { uint16_t segment, paragraphs; } blocks[32]; /* real-mode arena, one MCB paragraph apart */
 } DosServices;
 
 bool dos_services_start(DosServices *services, DosX86 *cpu, uint8_t *ram, uint32_t ram_size, const DosLeEntry *entry, const char *path);

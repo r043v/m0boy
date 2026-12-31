@@ -353,6 +353,15 @@ static bool asset_name(const DosX86Bus *bus, const DosX86 *cpu, char name[13]) {
     uint32_t offset = cpu->reg[X86_EDX];
     const DosX86Segment *ds = &cpu->seg[X86_DS];
     if (!ds->selector || offset > ds->limit) return false;
+    const DosServices *services = bus->device;
+    if (services->real_mode) { /* C:, root and ./ prefixes name the program directory */
+        if ((bus->read(bus->context, ds->base + offset) | 32) == 'c' &&
+            bus->read(bus->context, ds->base + offset + 1) == ':') offset += 2;
+        if (bus->read(bus->context, ds->base + offset) == '\\') ++offset;
+        if (bus->read(bus->context, ds->base + offset) == '.' &&
+            bus->read(bus->context, ds->base + offset + 1) == '\\') offset += 2;
+        if (offset > ds->limit) return false;
+    }
     for (unsigned i = 0; i < 13 && i <= ds->limit - offset; ++i) {
         uint8_t ch = bus->read(bus->context, ds->base + offset + i);
         name[i] = ch;
@@ -493,6 +502,109 @@ static bool mouse_bios(DosServices *services, DosX86 *cpu) {
 
 /* The DOS calls that differ without an extender.  Memory is a single
  * upward allocator: freed blocks are not reused. */
+static bool asset_name(const DosX86Bus *bus, const DosX86 *cpu, char name[13]);
+
+/* Real-mode arena: blocks keep one paragraph between them for the MCB. */
+static unsigned block_capacity(const DosServices *services, unsigned segment) {
+    unsigned end = DOS_MZ_END;
+    for (unsigned i = 0; i < 32; ++i) {
+        const unsigned next = services->blocks[i].segment;
+        if (next > segment && next <= end) end = next - 1;
+    }
+    return end - segment;
+}
+
+static bool real_memory(DosServices *services, DosX86 *cpu, unsigned function) {
+    const unsigned request = cpu->reg[X86_EBX] & 0xffff;
+    if (function == 0x48) {
+        unsigned largest = 0, selected = DOS_MZ_END, free_slot = 32;
+        for (unsigned i = 0; i < 32; ++i) {
+            if (!services->blocks[i].segment) {
+                if (free_slot == 32) free_slot = i;
+                continue;
+            }
+            const unsigned start = services->blocks[i].segment + services->blocks[i].paragraphs + 1u;
+            if (start >= DOS_MZ_END) continue;
+            unsigned capacity = block_capacity(services, start - 1);
+            if (!capacity) continue;
+            --capacity;
+            if (capacity > largest) largest = capacity;
+            if (capacity >= request && start < selected) selected = start;
+        }
+        if (free_slot == 32 || selected == DOS_MZ_END) {
+            set_word(cpu, X86_EBX, (uint16_t)(free_slot < 32 ? largest : 0));
+            return dos_result(cpu, 8);
+        }
+        services->blocks[free_slot].segment = (uint16_t)selected;
+        services->blocks[free_slot].paragraphs = (uint16_t)request;
+        set_word(cpu, X86_EAX, (uint16_t)selected);
+        cpu->eflags &= ~1u;
+        return true;
+    }
+    const unsigned segment = cpu->seg[X86_ES].selector;
+    unsigned i = 0;
+    while (i < 32 && (!services->blocks[i].segment || services->blocks[i].segment != segment)) ++i;
+    if (i == 32 || (function == 0x49 && segment == DOS_MZ_PSP)) return dos_result(cpu, 9);
+    if (function == 0x49) {
+        services->blocks[i].segment = services->blocks[i].paragraphs = 0;
+    } else {
+        const unsigned capacity = block_capacity(services, segment);
+        if (request > capacity) {
+            set_word(cpu, X86_EBX, (uint16_t)capacity);
+            return dos_result(cpu, 8);
+        }
+        services->blocks[i].paragraphs = (uint16_t)request;
+    }
+    cpu->eflags &= ~1u;
+    return true;
+}
+
+static bool fcb_character(uint8_t c) {
+    return c > ' ' && !strchr("\"/\\[]:;|=,+<>.", c);
+}
+
+/* INT 21h AH=29h: parse DS:SI into the FCB at ES:DI. */
+static uint8_t parse_fcb(const DosX86Bus *bus, DosX86 *cpu, uint8_t options) {
+    const uint32_t ds = cpu->seg[X86_DS].base, es = cpu->seg[X86_ES].base;
+    const uint16_t di = (uint16_t)cpu->reg[X86_EDI];
+    uint16_t si = (uint16_t)cpu->reg[X86_ESI];
+#define FCB_IN(at) bus->read(bus->context, ds + (uint16_t)(at))
+#define FCB_OUT(at, v) bus->write(bus->context, es + (uint16_t)(at), (uint8_t)(v))
+    uint8_t c = FCB_IN(si), status = 0;
+    if ((options & 1) && c && strchr(":.;,=+", c)) c = FCB_IN(++si);
+    for (unsigned i = 0; i <= UINT16_MAX && (c == ' ' || c == '\t'); ++i) c = FCB_IN(++si);
+    int drive = 0;
+    if (fcb_character(c) && FCB_IN(si + 1) == ':') {
+        drive = (c >= 'a' && c <= 'z' ? c - 32 : c) - 'A' + 1;
+        if (drive != 3) status = 0xff;
+        si += 2;
+        c = FCB_IN(si);
+    }
+    if (drive || !(options & 2)) FCB_OUT(di, drive);
+    for (unsigned field = 0; field < 2; ++field) {
+        const unsigned width = field ? 3 : 8;
+        unsigned cursor = 0;
+        uint8_t name[8];
+        memset(name, ' ', sizeof name);
+        for (unsigned i = 0; i <= UINT16_MAX && fcb_character(c); ++i) {
+            if (c == '?') status |= 1;
+            if (c == '*') {
+                status |= 1;
+                while (cursor < width) name[cursor++] = '?';
+            } else if (cursor < width) name[cursor++] = (uint8_t)(c >= 'a' && c <= 'z' ? c - 32 : c);
+            c = FCB_IN(++si);
+        }
+        if (cursor || !(options & (4u << field)))
+            for (unsigned i = 0; i < width; ++i) FCB_OUT(di + 1 + field * 8 + i, name[i]);
+        if (!field && c == '.') c = FCB_IN(++si);
+    }
+    for (unsigned i = 12; i < 16; ++i) FCB_OUT(di + i, 0);
+#undef FCB_IN
+#undef FCB_OUT
+    set_word(cpu, X86_ESI, si);
+    return status;
+}
+
 static bool real_dos(const DosX86Bus *bus, DosX86 *cpu, bool *handled) {
     DosServices *services = bus->device;
     const unsigned function = (cpu->reg[X86_EAX] >> 8) & 255, number = cpu->reg[X86_EAX] & 255;
@@ -522,27 +634,50 @@ static bool real_dos(const DosX86Bus *bus, DosX86 *cpu, bool *handled) {
         set_word(cpu, X86_EBX, offset);
         return true;
     }
-    case 0x48: {
-        const uint32_t start = (services->conventional_start + 15) >> 4, want = cpu->reg[X86_EBX] & 0xffff;
-        if (start + want > DOS_MZ_END) {
-            set_word(cpu, X86_EBX, (uint16_t)(start < DOS_MZ_END ? DOS_MZ_END - start : 0));
-            return dos_result(cpu, 8);
+    case 0x1a:
+        services->dta_segment = cpu->seg[X86_DS].selector;
+        services->dta_offset = (uint16_t)cpu->reg[X86_EDX];
+        return true;
+    case 0x29:
+        set_word(cpu, X86_EAX, (uint16_t)((cpu->reg[X86_EAX] & 0xff00u) | parse_fcb(bus, cpu, (uint8_t)number)));
+        return true;
+    case 0x2f:
+        if (dos_x86_load_segment(cpu, bus, X86_ES, services->dta_segment) != DOS_X86_OK) return false;
+        set_word(cpu, X86_EBX, services->dta_offset);
+        return true;
+    case 0x43: {
+        char name[13] = {0};
+        if (number) {
+            *handled = false;
+            return false;
         }
-        services->conventional_start = (start + want) << 4;
-        set_word(cpu, X86_EAX, (uint16_t)start);
-        return dos_result(cpu, 0);
+        if (!bus->program_path || !asset_name(bus, cpu, name) ||
+            dos_asset_read(bus->program_path, name, 0, NULL, 0) < 0) return dos_result(cpu, 2);
+        set_word(cpu, X86_ECX, 0x20);
+        cpu->eflags &= ~1u;
+        return true;
     }
-    case 0x49:
-        return dos_result(cpu, 0);
-    case 0x4a: {
-        const uint32_t start = cpu->seg[X86_ES].selector, want = cpu->reg[X86_EBX] & 0xffff;
-        if (start + want > DOS_MZ_END) {
-            set_word(cpu, X86_EBX, (uint16_t)(start < DOS_MZ_END ? DOS_MZ_END - start : 0));
-            return dos_result(cpu, 8);
+    case 0x44: {
+        const unsigned index = (cpu->reg[X86_EBX] & 0xffff) - 5u;
+        if (number || index >= DOS_FILES || !services->files[index].name[0]) {
+            *handled = false;
+            return false;
         }
-        if (start == DOS_MZ_PSP) services->conventional_start = (start + want) << 4;
-        return dos_result(cpu, 0);
+        set_word(cpu, X86_EDX, 2); /* disk file on C: */
+        cpu->eflags &= ~1u;
+        set_word(cpu, X86_EAX, 2);
+        return true;
     }
+    case 0x47: {
+        const unsigned drive = cpu->reg[X86_EDX] & 255;
+        if (drive && drive != 3) return dos_result(cpu, 15);
+        bus->write(bus->context, cpu->seg[X86_DS].base + (cpu->reg[X86_ESI] & 0xffff), 0);
+        cpu->eflags &= ~1u;
+        set_word(cpu, X86_EAX, 0x0100);
+        return true;
+    }
+    case 0x48: case 0x49: case 0x4a:
+        return real_memory(services, cpu, function);
     default:
         *handled = false;
         return false;
@@ -559,6 +694,10 @@ void dos_services_start_real(DosServices *services, DosX86 *cpu, uint8_t *ram, c
     services->real_mode = true;
     services->video_mode = 3;
     services->conventional_start = (uint32_t)entry->end << 4;
+    services->blocks[0].segment = DOS_MZ_PSP;
+    services->blocks[0].paragraphs = (uint16_t)(entry->end - DOS_MZ_PSP);
+    services->dta_segment = DOS_MZ_PSP;
+    services->dta_offset = 0x80;
     dos_x86_init(cpu, entry->cs, entry->ip, entry->ss, entry->sp, DOS_MZ_PSP);
     uint8_t *psp = ram + (DOS_MZ_PSP << 4), *env = ram + ((DOS_MZ_PSP - 0x20) << 4);
     psp[0] = 0xcd;

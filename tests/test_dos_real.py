@@ -58,11 +58,27 @@ def program(org: int, mz: bool):
     emit("00060206 e2")
     code.append((again - len(code) - 1) & 0xFF)
     emit("b86025 ba3412 cd21 b86035 cd21 891e0406 8cc0 a30606")
+    emit("8cc8 8ec0")                            # es = cs
+    emit("b448 bb0800 cd21 a32006 8ec0 b449 cd21")   # allocate, free
+    emit("b448 bb0400 cd21 a32206")               # the freed segment comes back
+    emit("8cc8 8ec0")
+    emit("b41a ba4006 cd21 b42f cd21 891e2406 8cc8 8ec0")
+    name = len(code) + 1
+    emit("be0000 bf6006 b80129 cd21 a22606 89362806")   # parse the FCB
+    path = len(code) + 1
+    emit("ba0000 b80043 cd21 890e2a06")           # attributes of a prefixed path
+    emit("b8003d cd21 a32c06 89c3 b90200 ba3006 b43f cd21")  # open, read "MZ"/first bytes
+    emit("b80044 cd21 89162e06 b43e cd21")
     emit("b8004c cd21")
     sub = len(code)
     emit("89e5 8b5e02 011e0806 4b 7501 43 c3")
     struct.pack_into("<h", code, call, sub - (call + 2))
     struct.pack_into("<H", code, patch, org + immediate)
+    text = b"c:\\.\\REAL." + (b"EXE" if mz else b"COM") + b"\0"
+    at = len(code)
+    code += text
+    struct.pack_into("<H", code, path, org + at)
+    struct.pack_into("<H", code, name, org + at)
     return bytes(code), reloc
 
 
@@ -95,6 +111,7 @@ def main():
             root.mkdir()
             exe = root / name
             exe.write_bytes(data)
+            os.chdir(root)   # the generated host opens assets next to the program name
             _, plain = build(cli, root / "plain", exe)
             cov = root / "real.cov"
             full = summary(run(plain, "--steps", 100000, env=dict(ENV, M0_COVERAGE=str(cov))))
@@ -117,9 +134,14 @@ def main():
             ram = (root / "i100000.ram").read_bytes()
             base = 0x10100 if name.endswith("EXE") else 0x10000
             assert ram[base + 0x604:base + 0x606] == b"\x34\x12", "vector read back"
+            word = lambda at: struct.unpack_from("<H", ram, base + at)[0]
+            assert word(0x620) == word(0x622) and word(0x624) == 0x640, "arena, DTA"
+            assert (word(0x62a), word(0x62c), word(0x62e)) == (0x20, 5, 2), ("file calls", word(0x620), word(0x624), word(0x626), word(0x628), word(0x62a), word(0x62c), word(0x62e))
+            assert ram[base + 0x630:base + 0x632] == exe.read_bytes()[:2], "file read"
             assert ram[base + 0x602] == 35, ram[base + 0x602]     # five patched additions of 7
             print(f"{name}: ok ({m.group(1)} translated, {full[0]} steps, {rest}/{heads} heads interpreted)")
     finally:
+        os.chdir("/")
         shutil.rmtree(work, ignore_errors=True)
     print("dos real: ok")
 
