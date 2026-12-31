@@ -291,7 +291,7 @@ attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec
       `may_wait`, garde `runtime`, tests unitaires et différentiels contre les détecteurs actuels. Base : le graphe de
       blocs de `saturn_port.h` et les conditions de `detect_spin_loops`.
 - [ ] **E2 — 6502** (NES puis PC Engine, séparément, chacun avec son gain mesuré) : retrait des deux détecteurs, et de `poll_bytes` si le runtime peut lire la
-      table générée.
+      table générée. NES terminée, PC Engine à vérifier.
 - [ ] **E3 — Z80** (le plus de consoles). Adaptateur, comparaison des relevés, retrait de `detect_port_waits` et
       `poll_skip`.
 - [ ] **Bilan.** Après E3 : deux familles de CPU migrées. Mesurer lignes retirées, lignes ajoutées et gains obtenus ;
@@ -318,8 +318,11 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
+- **E2 NES terminée**. Prochaine action après la pause, E2 PC Engine, vérifier les contextes
+  MPR et la possibilité de remplacer `poll_bytes` par la table générée.
+
 - **E7 migrée** depuis `1f34a81c`. Empreintes conservées sur cinq jeux, avec un correctif de
-  compilation commun aux deux exécutions M0+. Prochaine action après la pause, E2 NES.
+  compilation commun aux deux exécutions M0+. E2 NES terminée depuis (voir journal).
   Relire les notes avec `rg -n 'NMI|AND A|mesure E3' docs/PLAN-MOTIFS-COMMUNS.fr.md`.
 
 - **E6 implémentée** sur la base de `0ae3061f`. Relevés et exécution du portage Mega Drive
@@ -595,3 +598,24 @@ hôte ni les parties au-delà des écrans de démarrage. Aucun gain de temps dé
   Aucune conclusion de gain ni de parité du portage avec l’interpréteur.
 - Sept tests ciblés réussis sur le binaire final :
   `ctest --test-dir build -R '^(patterns|md_port_end_to_end|megadrive_m68k_end_to_end|m68k_runtime|ng_wake|m68k_forms_md|m68k_forms_ng)$' --output-on-failure`.
+
+### 31/12/2026 — E2 NES, référence `b3afde9a`
+
+Les attentes RAM et PPU utilisaient déjà la base commune. Pour le balayage fermé par
+`JMP`, `m6502tr::idle_lap` décrit les instructions et `patterns::idle_scan` vérifie les
+dépendances, branches et écritures constantes à adresse fixe. La NES garde les banques,
+les plages mémoire et la soupape progressive contre les NMI imbriquées, inchangée.
+
+Corpus E0 hors dépôt, `m0recomp ROM --system nes --target desktop --coverage r.cov --nes-port --output-prefix game -o SORTIE`,
+hôtes Clang Release `-O1`, `game_host --frames 9000` sans commandes. Comparaison exacte des
+répertoires `src`, de `nes_waits.txt` et de `port_waits.txt` réussie. Six paires par jeu,
+ordre alterné, médianes murales avant et après.
+
+| Jeu | Attentes avant et après | run_hash commun | Avant | Après |
+|---|---:|---|---:|---:|
+| DuckTales | 6 | `66ac1699` | 1,779 s | 1,798 s |
+| Super Mario Bros. | 7 | `f9cccde2` | 1,773 s | 1,815 s |
+
+Aucun gain de vitesse établi sur cette migration, les plages de temps se recouvrent.
+Les deux compteurs de divergence restent nuls. Tests ciblés réussis avec
+`ctest --test-dir build -R '^(patterns|nes_port_io|nes_port_end_to_end)$' --output-on-failure`.

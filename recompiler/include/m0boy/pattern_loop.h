@@ -66,6 +66,41 @@ struct Loop {
     bool register_wait = false; /* an interrupt can end a memory-free wait */
 };
 
+/* A scheduler scan ending in a jump to its head. The adapter supplies
+ * deterministic instructions and classifies the entire indexed range.
+ * No live-in registers, only fixed stores of constants. Forward branches
+ * must exit, so the first pass cannot skip a definition. */
+inline bool idle_scan(const Loop& loop) {
+    if (loop.body.size() < 2) return false;
+    const auto& end = loop.body.back();
+    if (end.flow != Flow::jump || end.target != loop.body.front().at) return false;
+    uint64_t defined = 0, constant = 0;
+    uint32_t next = end.target;
+    for (const auto& i : loop.body) {
+        if (i.at != next || i.effect != Effect::none || (i.reg_read & ~defined)) return false;
+        if (&i != &end) {
+            if (i.next <= i.at || i.next > end.at) return false;
+            if (i.flow == Flow::cond) {
+                if (i.target <= end.at && (i.target < end.target || i.target >= i.at)) return false;
+            } else if (i.flow != Flow::seq) return false;
+        }
+        next = i.next;
+        bool load = false;
+        for (const auto& a : i.mem) {
+            if (a.read && a.nature != Nature::ram && a.nature != Nature::rom) return false;
+            if (a.write && (a.nature != Nature::ram || a.address_regs || a.read ||
+                            !i.reg_read || (i.reg_read & ~constant))) return false;
+            load |= a.read;
+        }
+        const bool fixed = i.alu == Alu::copy && !load &&
+                           (i.has_imm || (i.reg_read && !(i.reg_read & ~constant)));
+        defined |= i.reg_write;
+        constant &= ~i.reg_write;
+        if (fixed) constant |= i.reg_write & ~loop.flags;
+    }
+    return true;
+}
+
 /* A platform's own pattern: pass leaves the loop to the common analyser,
  * refuse forbids every common pattern. */
 enum class Decision : uint8_t { pass, take, refuse };

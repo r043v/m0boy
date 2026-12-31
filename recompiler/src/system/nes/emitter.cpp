@@ -192,7 +192,6 @@ private:
     std::vector<std::string> wait_rows_;
 
     void detect_waits();
-    bool idle_lap(const Ins& jump) const;
 
     bool banked() const { return opt_.wide || opt_.mmc1 || opt_.mmc3 || opt_.prg_size > 0x8000u; }
     /* the lowest address whose bytes no mapper write can change */
@@ -275,69 +274,6 @@ std::string NesPlatform::host_call_to(const Ins& jsr) const {
     return m0::host_call(c);
 }
 
-/* Recognise simple polling loops such as `LDA $2002 / BPL loop` (a backward
- * conditional branch whose straight-line body only reads and tests, $2002
- * among them, and writes nothing) and the JMP to itself. */
-/* A loop `head: ... JMP head` whose every lap leaves the machine as the one
- * before did: each register and flag it reads it has set first, it stores only
- * immediate values at fixed RAM addresses, and it reads nothing but RAM and
- * ROM.  Such a lap can only change after an interrupt wrote RAM, so the port
- * may wait there (a task scheduler scanning its slots).  Forward branches must
- * leave the loop and backward ones stay inside it, so that address order is
- * the order registers are set in. */
-bool NesPlatform::idle_lap(const Ins& jump) const {
-    enum : unsigned { A = 1, X = 2, Y = 4, NZ = 8, C = 16 };
-    unsigned set = 0, imm = 0; /* defined in this lap; holding an immediate */
-    if (jump.addr - jump.target > 48u) return false;
-    for (uint16_t at = jump.target; at != jump.addr;) {
-        const auto it = view_->ins.find(Key{at, ctx_to(at, jump.bank)});
-        if (it == view_->ins.end() || it->second.next <= at || it->second.next > jump.addr) return false;
-        const Ins& in = it->second;
-        at = in.next;
-        const Mode mode = in.info.mode;
-        const unsigned w = in.o[0] | (in.o[1] << 8);
-        unsigned need = 0, make = 0, constant = 0;
-        if (mode == Mode::zpx || mode == Mode::absx) need |= X;
-        if (mode == Mode::zpy || mode == Mode::absy) need |= Y;
-        const bool direct = mode == Mode::zp || (mode == Mode::abs && w < 0x2000u);
-        const bool reads = mode == Mode::imm || direct || mode == Mode::zpx || mode == Mode::zpy ||
-                           (mode == Mode::abs && w >= 0x8000u) ||
-                           ((mode == Mode::absx || mode == Mode::absy) && (w + 0xFFu < 0x2000u || w >= 0x8000u));
-        const unsigned load = mode == Mode::imm ? 1u : 0u;
-        switch (in.info.op) {
-        case Op::lda: if (!reads) return false; make = A | NZ; constant = load ? A : 0; break;
-        case Op::ldx: if (!reads) return false; make = X | NZ; constant = load ? X : 0; break;
-        case Op::ldy: if (!reads) return false; make = Y | NZ; constant = load ? Y : 0; break;
-        case Op::sta: if (!direct || !(imm & A)) return false; break;
-        case Op::stx: if (!direct || !(imm & X)) return false; break;
-        case Op::sty: if (!direct || !(imm & Y)) return false; break;
-        case Op::cmp: if (!reads) return false; need |= A; make = NZ | C; break;
-        case Op::cpx: if (!reads) return false; need |= X; make = NZ | C; break;
-        case Op::cpy: if (!reads) return false; need |= Y; make = NZ | C; break;
-        case Op::and_: case Op::ora: case Op::eor: if (!reads) return false; need |= A; make = A | NZ; break;
-        case Op::inx: case Op::dex: need |= X; make = X | NZ; break;
-        case Op::iny: case Op::dey: need |= Y; make = Y | NZ; break;
-        case Op::tax: need |= A; make = X | NZ; constant = imm & A ? X : 0; break;
-        case Op::tay: need |= A; make = Y | NZ; constant = imm & A ? Y : 0; break;
-        case Op::txa: need |= X; make = A | NZ; constant = imm & X ? A : 0; break;
-        case Op::tya: need |= Y; make = A | NZ; constant = imm & Y ? A : 0; break;
-        case Op::clc: case Op::sec: make = C; break;
-        case Op::bpl: case Op::bmi: case Op::bne: case Op::beq: case Op::bcc: case Op::bcs: {
-            const bool carry = in.info.op == Op::bcc || in.info.op == Op::bcs;
-            need |= carry ? C : NZ;
-            const bool inside = in.target >= jump.target && in.target < in.addr;
-            if (!inside && in.target <= jump.addr) return false;
-            break;
-        }
-        default: return false;
-        }
-        if ((need & set) != need) return false;
-        set |= make;
-        imm = (imm & ~make) | constant;
-    }
-    return true;
-}
-
 void NesPlatform::detect_waits() {
     waits_.clear();
     wait_rows_.clear();
@@ -382,9 +318,15 @@ void NesPlatform::detect_waits() {
             row(br, polls ? "poll $2002" : "poll ram");
         }
     }
+    const NatureOf scan_memory = [](const Ins& in, uint16_t at) {
+        const bool indexed = in.info.mode == Mode::absx || in.info.mode == Mode::absy;
+        if (at + (indexed ? 255u : 0u) < 0x2000u) return mp::Nature::ram;
+        // A ROM index wrapping through zero still reads internal RAM.
+        return at >= 0x8000u ? mp::Nature::rom : mp::Nature::unknown;
+    };
     for (const auto& [k, jump] : view_->ins)
-        if (jump.info.op == Op::jmp && jump.info.mode == Mode::abs && jump.has_target && jump.target < jump.addr &&
-            m0::pattern_on("wait_event") && idle_lap(jump)) {
+        if (jump.info.op == Op::jmp && m0::pattern_on("wait_event") &&
+            idle_lap(*view_, jump, [&](uint16_t at) { return ctx_to(at, jump.bank); }, scan_memory)) {
             waits_.insert(k);
             row(jump, "idle scan");
         }

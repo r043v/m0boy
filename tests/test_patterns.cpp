@@ -80,6 +80,30 @@ static void arm_polls() {
 }
 
 int main() {
+    {
+        Ins imm = plain(0, 0, A);
+        imm.alu = Alu::copy;
+        imm.has_imm = true;
+        Ins end = plain(4, 0, 0);
+        end.flow = Flow::jump;
+        Loop scan = loop({imm, store(1), load(2, Nature::ram), branch(3, 5), end});
+        CHECK(idle_scan(scan));
+        scan.body[3].target = 2;
+        CHECK(idle_scan(scan));
+        scan.body[3].target = 4;
+        CHECK(!idle_scan(scan));
+        scan.body[3].target = 5;
+        scan.body[2].mem[0].nature = Nature::device_effect;
+        CHECK(!idle_scan(scan));
+        scan.body[2] = load(2, Nature::rom, X);
+        CHECK(!idle_scan(scan));
+        scan.body[2] = load(2, Nature::rom);
+        scan.body[0] = load(0, Nature::ram);
+        CHECK(!idle_scan(scan));
+        scan.body[0] = imm;
+        scan.body[1] = store(1, A);
+        CHECK(!idle_scan(scan));
+    }
     arm_polls();
     {
         using namespace m0boy::m68k;

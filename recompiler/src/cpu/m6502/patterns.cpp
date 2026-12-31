@@ -177,6 +177,36 @@ mp::Ins describe(const Ins& in, const NatureOf& nature) {
 
 }  // namespace
 
+bool idle_lap(const View& view, const Ins& jump, const std::function<uint64_t(uint16_t)>& context,
+              const NatureOf& nature) {
+    if (jump.info.op != Op::jmp || jump.info.mode != Mode::abs || !jump.has_target ||
+        jump.target >= jump.addr || jump.addr - jump.target > 48) return false;
+    mp::Loop loop;
+    loop.flags = rN | rZ | rC | rV;
+    for (uint16_t at = jump.target; at != jump.addr;) {
+        const auto it = view.ins.find(Key{at, context(at)});
+        if (it == view.ins.end()) return false;
+        const Ins& in = it->second;
+        if (in.next <= at || in.next > jump.addr) return false;
+        switch (in.info.op) {
+        case Op::lda: case Op::ldx: case Op::ldy: case Op::sta: case Op::stx: case Op::sty:
+        case Op::cmp: case Op::cpx: case Op::cpy: case Op::and_: case Op::ora: case Op::eor:
+        case Op::inx: case Op::dex: case Op::iny: case Op::dey:
+        case Op::tax: case Op::tay: case Op::txa: case Op::tya: case Op::clc: case Op::sec:
+        case Op::bpl: case Op::bmi: case Op::bne: case Op::beq: case Op::bcc: case Op::bcs:
+            break;
+        default: return false;
+        }
+        auto d = describe(in, nature);
+        if (d.flow == mp::Flow::cond && !in.has_target) return false;
+        if (in.info.mode == Mode::imm) d.has_imm = true;
+        loop.body.push_back(d);
+        at = in.next;
+    }
+    loop.body.push_back(describe(jump, nature));
+    return mp::idle_scan(loop);
+}
+
 bool loop_of(const View& view, const Ins& branch, uint64_t head_ctx, const NatureOf& nature, m0::patterns::Loop& out) {
     out.body.clear();
     out.flags = rN | rZ | rC | rV;
