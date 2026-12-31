@@ -40,6 +40,7 @@ void snes_dma_run(uint32_t deadline, int immediate);
 void snes_dma_prefetch(void);
 void snes_hdma_line(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
+void snes_smp_coro_grant(void);
 
 snes_t machine; /* one machine per firmware, as the other runtimes' own */
 int snes_quiet;
@@ -322,6 +323,8 @@ static uint8_t io_read_raw(uint16_t at) {
         } else {
             snes_apu_sync_access(0);
         }
+        snes_smp_coro_grant();   /* the driver answers before the read samples
+                                    (self-gates: no-op without the portage build) */
         {
             FILE *tf = snes_apu_trace_file();
             if (tf) fprintf(tf, "R c=%u d=%u l=%u f=%u p=%u v=%02x apu=%u spc=%llu cred=%d deb=%lld\n",
@@ -426,6 +429,7 @@ static void io_write(uint16_t at, uint8_t v) {
     if (at >= 0x2140 && at <= 0x217f) {
         if (!machine.s9x_idle_skip) snes_apu_sync_access(1);
         snes_smp_port_write(at & 3, v);
+        snes_smp_coro_grant();   /* the driver consumes the byte right here */
         {
             FILE *tf = snes_apu_trace_file();
             if (tf) fprintf(tf, "W c=%u d=%u l=%u f=%u p=%u v=%02x apu=%u spc=%llu cred=%d deb=%lld\n",

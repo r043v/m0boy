@@ -1637,17 +1637,16 @@ static void snes_gen_virt_begin(void) {
     snes_cur_bus_master = snes_gen_accesses * 6u;
     snes_virt_active = 1;
 }
-/* A port counts no time between two accesses, and the transfers to the sound
- * processor rely on it: without a cost here the next byte is written before the
- * SPC700 has read the last one. 36 master clocks is measured, not derived. */
-static inline void snes_gen_port_time(uint32_t at) {
-    if (snes_gen_portage && (at & 0x40FFFCu) == 0x2140u) machine.cpu.slow += 36u;
-}
+/* A port access counts no fake time any more (plan étape 3): measured on
+ * Actraiser, the wall-paced S-SMP consumes every exchange to the byte
+ * without it — the +36 had become pure over-compensation once étape 2's
+ * yield marks and cycle lengths were exact.  The wake machinery behind
+ * DEEPEEL_SNES_SPC_PARK keeps the no-outrun property for the drivers that
+ * park on a port (snes_smp.c). */
 uint8_t snes_gen_io_read(uint32_t at) {
     snes_gen_virt_begin();
     const uint8_t v = direct_read(&machine.cpu, at, snes_gen_fetches);
     snes_virt_active = 0;
-    snes_gen_port_time(at);
     ++snes_gen_accesses;
     return v;
 }
@@ -1655,7 +1654,6 @@ void snes_gen_io_write(uint32_t at, uint8_t v) {
     snes_gen_virt_begin();
     timed_write(&machine.cpu, at, v);
     snes_virt_active = 0;
-    snes_gen_port_time(at);
     ++snes_gen_accesses;
 }
 

@@ -93,6 +93,66 @@ static void smp_port_yield_check(unsigned pos2, unsigned den) {
     }
 }
 
+/* ---- the wait-loop recognition (plan étape 3, the port mode only) ----
+ * A poll that reads the same value at the same instruction twice in a row
+ * is a parked wait; its loop period is measured from the two reads' clocks.
+ * smp_park_mode 2 — a 65816 port access's consumption window — ends on the
+ * park: the wait is the return.  Between windows the loops keep running at
+ * the fidèle's own per-instruction pace (measured: replaying them in bulk
+ * drops the body's unnoted instructions and reorders the driver).  The
+ * fidèle runs mode 0: it never parks. */
+#ifdef SNES_NATIVE
+extern const int snes_gen_portage;   /* snes_gen.h's --snes-port flag */
+/* The wake at the port access is OFF by default: measured on Actraiser
+ * (étape 3), consuming the driver's work up front — on writes or on reads —
+ * reorders ~0.07% of its port-read sequence and shifts the audio: a
+ * timer-scheduled driver never parks on the port, so the wake runs its
+ * whole scheduler pass ahead of the fidèle's pace.  The fidèle's own
+ * wall-paced consumption passes the oracle to the byte.  The machinery
+ * stays for the drivers that do park on a port (IPL, handshakes) and for
+ * the block model of étapes 4-6: DEEPEEL_SNES_SPC_PARK=1 turns it on. */
+static int smp_park_env = -1;
+#define SMP_PARK (snes_gen_portage && (smp_park_env == -1 ? \
+            (smp_park_env = getenv("DEEPEEL_SNES_SPC_PARK") ? \
+             atoi(getenv("DEEPEEL_SNES_SPC_PARK")) : 0) : smp_park_env))
+#else
+#define SMP_PARK 0
+#endif
+int smp_park_mode;                   /* 0 off, 1 advance, 2 stop at the wait */
+static uint16_t smp_park_pc;         /* the poll's instruction */
+static uint8_t smp_park_at, smp_park_val;
+static int smp_park_fresh;
+
+static void smp_park_note(uint16_t at, uint8_t v) {
+    if (!SMP_PARK || machine.s9x_idle_skip) return;
+    if (smp_park_pc == smp_op_pc && smp_park_at == (uint8_t)at && smp_park_val == v)
+        smp_park_fresh = 1;   /* the same poll read the same value twice: parked */
+    else {
+        smp_park_pc = smp_op_pc;
+        smp_park_at = (uint8_t)at;
+        smp_park_val = v;
+        smp_park_fresh = 0;
+    }
+}
+
+/* DEEPEEL_SNES_SPC_PORTREADS=path: one byte per read of $F4-$F7 the driver
+ * makes — the sequence « aucune valeur perdue » compares (doublons
+ * excluded at the comparison, both engines read at their own pace). */
+static FILE *smp_portread_file;
+static int smp_portread_tried;
+static void smp_portread_note(uint16_t at, uint8_t v) {
+    if (!smp_portread_tried) {
+        smp_portread_tried = 1;
+        const char *p = getenv("DEEPEEL_SNES_SPC_PORTREADS");
+        if (p) smp_portread_file = fopen(p, "wb");
+    }
+    /* four bytes per read: comm port, value sampled, and the reader's pc */
+    if (smp_portread_file) {
+        fputc(at & 3, smp_portread_file); fputc(v, smp_portread_file);
+        fputc(smp_op_pc & 0xff, smp_portread_file); fputc(smp_op_pc >> 8, smp_portread_file);
+    }
+}
+
 /* the registers ($00F0-$00FF) and the IPL window */
 uint8_t smp_read_special(uint16_t at) {
     switch (at & 0xFFF0u) {
@@ -114,7 +174,12 @@ uint8_t smp_read_special(uint16_t at) {
                 machine.smp_wait_addr2 = machine.smp_wait_addr1;
                 machine.smp_wait_addr1 = smp_op_pc;
             }
-            return machine.smp.ports_in[at & 3];
+            {
+                const uint8_t pv = machine.smp.ports_in[at & 3];
+                smp_park_note(at, pv);
+                smp_portread_note(at, pv);
+                return pv;
+            }
         case 0xD: case 0xE: case 0xF: { /* 4-bit counter, cleared by the read */
             if (machine.s9x_idle_skip) {
                 machine.smp_wait_addr2 = machine.smp_wait_addr1;
@@ -128,6 +193,7 @@ uint8_t smp_read_special(uint16_t at) {
                 : &machine.smp.timer_out[(at & 0xF) - 0xD];
             const uint8_t v = (uint8_t)(*o & 0xF);
             *o = 0;
+            smp_park_note(at, v);
             return v;
         }
         case 0: return 0; /* TEST */
@@ -234,9 +300,24 @@ static unsigned smp_stat_ops, smp_stat_wakes, smp_stat_freezes;
 static unsigned smp_stat_guard, smp_stat_starve, smp_stat_cost;
 static int smp_stat_mincredit;
 static uint64_t smp_stat_ticks;
+/* the port mode's counters (étape 3): consumption windows and park stops */
+static unsigned smp_stat_grants, smp_stat_parkstops;
 void snes_smp_frame_stats(unsigned frame) {
     static int on = -1;
     if (on == -1) on = getenv("DEEPEEL_SNES_SPC_STATS") != NULL;
+    {   /* diagnosis only: A-RAM snapshot (the last frame's state wins) */
+        static FILE *rf;
+        if (!rf) {
+            const char *rp = getenv("DEEPEEL_SNES_SPC_RAM_DUMP");
+            if (rp) rf = fopen(rp, "wb");
+        }
+        if (rf) { fseek(rf, 0, SEEK_SET); fwrite(machine.smp.ram, 1, 0x10000, rf); }
+    }
+    if (on && !machine.s9x_idle_skip)
+        fprintf(stderr, "SPCCORO f=%u grants=%u parks=%u spc=%llu tick=%llu ops=%u\n",
+                frame, smp_stat_grants, smp_stat_parkstops,
+                (unsigned long long)machine.smp.spc_cycles,
+                (unsigned long long)smp_stat_ticks, smp_stat_ops);
     if (on && (machine.s9x_idle_skip)) {
         fprintf(stderr, "SPCSTAT f=%u ops=%u wakes=%u freezes=%u pc=%04x halt=%u ctrl=%02x frozen=%u tick=%llu wait=%u skip=%u\n",
                 frame, smp_stat_ops, smp_stat_wakes, smp_stat_freezes,
@@ -1165,6 +1246,9 @@ static void smp_run_master(uint32_t master_clocks) {
     const int64_t target_debt = s->debt + (int64_t)master_clocks * (int64_t)spc_hz;
     smp_den = den;
     smp_den_half = (int64_t)(den / 2u);
+    /* 1: the slices' parked waits advance the wall clock.  A grant's call
+     * (master_clocks == 0) keeps its own mode 2 consumption window. */
+    if (master_clocks) smp_park_mode = SMP_PARK;
     if (target_debt > 0 && s->pout_pending_mask) {
         for (unsigned p = 0; p < 4; p++)
             if (s->pout_pending_mask & (1u << p))
@@ -1190,6 +1274,15 @@ static void smp_run_master(uint32_t master_clocks) {
         const uint16_t pc = s->pc;
         const uint8_t op = smp_in_ipl(s)
             ? snes_smp_ipl_rom[pc - 0xFFC0] : s->ram[pc];
+        /* The parked wait (étape 3): inside a port access's consumption
+         * window (mode 2) the wait is the return.  Outside a window the
+         * loops keep the fidèle's own per-instruction pace — replaying
+         * them in bulk drops the body's unnoted instructions and reorders
+         * the driver (measured on Actraiser, cf. the park gate above). */
+        if (smp_park_mode == 2 && smp_park_fresh) {
+            smp_stat_parkstops++;
+            break;
+        }
         if (!tracing && op == 0x78 && s->debt > 5 * (int64_t)den) {
             const uint32_t skipped = smp_skip_port_poll(s, &s->debt, (int64_t)den);
             if (skipped) { done += skipped; smp_stat_ticks += skipped; continue; }
@@ -1284,6 +1377,28 @@ static void smp_run_master(uint32_t master_clocks) {
         while (s->dsp_acc >= 32) { s->dsp_acc -= 32; snes_dsp_sample(); }
     }
     s->credit = (int16_t)(s->debt / (int64_t)den);
+}
+
+/* The port mode's consumption window (étape 3, DEEPEEL_SNES_SPC_PARK=1):
+ * the 65816 just latched a write (or asks for an answer) — run the driver
+ * until it parks on its next wait, so the byte is consumed before the next
+ * write can land.  The window invents no time: the driver spends the wall
+ * debt its syncs already gave it, and whatever is left stays for the
+ * slices.  Measured (Actraiser): off by default, see the park gate. */
+void snes_smp_coro_grant(void) {
+    snes_smp_t *s = &machine.smp;
+    if (!SMP_PARK || machine.s9x_idle_skip || s->halted || machine.smp_frozen) return;
+    smp_stat_grants++;
+    smp_park_fresh = 0;          /* at least one poll runs, the note revalidates */
+    smp_park_mode = 2;
+    smp_run_master(0);           /* the driver runs against its wall debt until it parks */
+    smp_park_mode = 1;
+    /* mode 2 only breaks out of the loop with debt left at a fresh park;
+     * debt exhausted means the window ran on budget, not on a wait */
+    if (s->debt > 0) smp_stat_parkstops++;
+    /* No invented budget: the grant only decides WHEN the driver consumes,
+     * never HOW MUCH time it gets.  The leftover wall debt stays for the
+     * slices, which run the fidèle's own per-instruction pace. */
 }
 
 void snes_apu_run_master(uint32_t master_clocks) { smp_run_master(master_clocks); }
