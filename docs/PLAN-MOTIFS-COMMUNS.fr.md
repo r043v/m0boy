@@ -422,4 +422,7 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 **31 décembre 2026 — régions identiques fusionnées (6502/HuC6280).** Le pilote commun compile une seule fois les
 régions dont le corps C est identique (même routine vue sous plusieurs contextes), les autres sont des `#define`. Bonk
 III : 4 860 régions, 1 393 fusionnées ; code généré −15 %, exécutable −8 %, construction 61 → 54 s, même `run_hash` sur
-3 600 trames. Les copies qui ne diffèrent que par l'indice de successeur (`ni = …`) restent : piste non traitée.
+3 600 trames. Les copies qui ne diffèrent que par l'indice de successeur (`ni = …`) restent. Essai abandonné le même jour : fusionner aussi ces copies en retirant `ni` des seules régions jumelles
+(2 572 régions, exécutable −15 % au total) change le `run_hash` dès 2 400 trames, alors que retirer `ni` partout sans
+fusion ne le change pas et que les alias sont textuellement équivalents. Cause non trouvée : ne pas repartir de cette
+piste sans l'expliquer. La fusion exacte, elle, garde l'empreinte à 2 400, 3 600, 10 000 et 30 000 trames.
