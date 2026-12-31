@@ -1635,14 +1635,17 @@ void Emitter::emit_region(std::ostream& out, int r) {
                 continue;
             }
         }
-        if (i + 2 < keys.size() && sound_ack(in.addr, in.ctx)) {
+        if (i + 1 < keys.size() && sound_ack(in.addr, in.ctx)) {
             const Ins& br = ins_.at(keys[i + 1]);
-            const Ins& next = ins_.at(keys[i + 2]);
+            const bool last = i + 2 == keys.size();
             /* Keep independent branch entries and DMA boundaries intact. */
             if (!br.label && br.addr == in.addr + 3 && br.ctx == in.ctx &&
-                next.addr == br.next && next.ctx == in.ctx) {
+                (last || (ins_.at(keys[i + 2]).addr == br.next && ins_.at(keys[i + 2]).ctx == in.ctx))) {
+                const bool cross = ctx_e(in.ctx) && ((br.next ^ in.addr) & 0xff00u);
                 o << "    SNES_SOUND_ACK(" << hex24(in.addr) << "u, "
-                  << hex24((uint32_t(ctx_dbr(in.ctx)) << 16) | 0x2140) << "u);\n";
+                  << hex24((uint32_t(ctx_dbr(in.ctx)) << 16) | 0x2140) << "u, "
+                  << max_cost(in) / 6 << ", " << max_cost(br) / 6 << ", " << (cross ? 4 : 3) << ");\n";
+                if (last) o << "    " << go(br, br.next) << "\n";
                 ++i;
                 continue;
             }

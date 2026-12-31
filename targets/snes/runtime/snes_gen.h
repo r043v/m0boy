@@ -69,15 +69,17 @@ uint8_t snes_gen_sound_access(uint32_t at, int send, uint8_t value, uint32_t *sl
 #define snes_gen_sound_send snes_gen_port_wr_s
 #define SNES_SOUND_READ(at) SNES_RD(at)
 #endif
-/* Fuse the poll with its backward branch. The failed poll resumes at
- * the comparison, never at the send. Keep both instruction fetches. */
-#define SNES_SOUND_ACK(pc, at) do { \
+/* Recheck the mailbox at CPU speed. Yielding the whole window after
+ * every failed poll compounds the delay over a long upload. */
+#define SNES_SOUND_ACK(pc, at, cmp_limit, br_limit, taken) do { \
+    if (budget <= (cmp_limit)) { snes_port_step_pending = 1; pc_ = (uint16_t)(pc); goto out; } \
     machine.cpu.mdr = 0x21; SNES_FETCH_IO(pc, 3u); SNES_NOW(); \
-    SNES_CMP8(a_, SNES_SOUND_READ(at)); \
+    SNES_CMP8(a_, SNES_SOUND_READ(at)); budget -= 4; \
     if (machine.mdma_mask) { pc_ = (uint16_t)((pc) + 3); goto out; } \
+    if (budget <= (br_limit)) { snes_port_step_pending = 1; pc_ = (uint16_t)((pc) + 3); goto out; } \
     machine.cpu.mdr = 0xfb; SNES_FETCH((pc) + 3, 2u); \
-    if (!(p_ & SNES_P_Z)) { SNES_PORT_WAIT(); pc_ = (uint16_t)(pc); goto out; } \
-} while (0)
+    budget -= (p_ & SNES_P_Z) ? 2 : (taken); \
+} while (!(p_ & SNES_P_Z))
 /* no cycle counting: a proven wait gives the slice back, and a turn count
  * keeps an unrecognised poll from never returning */
 #define SNES_PORT_WAIT() (snes_port_wait_pending = 1, snes_port_turns = 0x10000u)
