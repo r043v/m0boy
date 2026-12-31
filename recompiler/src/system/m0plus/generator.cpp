@@ -1,3 +1,5 @@
+#include "../../cpu/armv4t/poll.h"
+#include "m0boy/patterns.h"
 #include "m0boy/console_project.h"
 #include "m0boy/m0plus_generator.h"
 #include "m0boy/deepeel_cov.h"
@@ -362,6 +364,7 @@ bool write_native_pages(const fs::path& source,
                 if (const auto copied = ram.find(e.pc); copied != ram.end())
                     line << " if (!m0_native_same(m, 0x" << e.pc << "u, 0x" << value_at(copied->second, e.size)
                          << "u, " << e.size << ")) { m->r[15] = 0x" << e.pc << "u; goto out_norm; }\n";
+                if (info.kind == 3) line << " int blocal = 0; (void)blocal;";
                 line << " uint32_t cyc = 1; int br = 0; uint32_t bt = 0; (void)bt; (void)br;\n"
                      << e.body << "\nc += cyc;\n";
                 if (info.kind) {
@@ -781,15 +784,20 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                         const unsigned kind = ld & 0xf800u;
                         if ((kind == 0x6800u || kind == 0x7800u || kind == 0x8800u) &&
                             (cmp & 0xf800u) == 0x2800u && ((cmp >> 8) & 7u) == (ld & 7u) &&
-                            (ld & 7u) != ((ld >> 3) & 7u)) {
+                            m0::pattern_on("wait_event")) {
                             const unsigned imm5 = (ld >> 6) & 31u, scale = kind == 0x6800u ? 4u : kind == 0x8800u ? 2u : 1u;
+                            arm::Poll poll;
+                            poll.load(to, (ld >> 3) & 7u, ld & 7u, scale);
+                            poll.instruction(to + 2, arm::Poll::reg(ld & 7u), arm::Poll::nzcv);
+                            poll.branch(pc, to);
                             std::ostringstream address;
                             address << "idle_spin(0x" << std::hex << pc << "u, regs[" << std::dec << ((ld >> 3) & 7u)
                                     << "] + " << imm5 * scale << "u); ";
-                            spin = address.str();
+                            if (poll.stable()) spin = address.str();
                         }
                     }
-                    if (spin.empty() && to >= base && to < pc && pc - to <= 40u && !ram_heads.count(pc)) {
+                    if (spin.empty() && to >= base && m0::patterns::short_back_edge(pc, to, 40u) &&
+                        m0::pattern_on("may_wait") && !ram_heads.count(pc)) {
                         /* a short loop with no store of its own (calls aside) */
                         bool stores = false;
                         for (uint32_t at = to; at < pc; at += 2) {

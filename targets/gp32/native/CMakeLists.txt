@@ -19,8 +19,8 @@ set(aot "${CMAKE_CURRENT_BINARY_DIR}/aot/app_aot.c")
 # configure again to recompile.
 file(GLOB emitter_headers CONFIGURE_DEPENDS "${gen}/src/cpu/armv4t/*.h")
 set(inputs "${app}/app.code" "${app}/app.image.bin"
-    "${driver}" "${gen}/src/system/gp32_aot.cpp" "${gen}/src/system/gp32_aot_templates.inc"
-    ${emitter_headers} "${gen}/include/m0boy/gp32_aot.h"
+    "${driver}" "${gen}/src/system/gp32_aot.cpp" "${gen}/src/patterns/loop.cpp" "${gen}/src/system/gp32_aot_templates.inc"
+    ${emitter_headers} "${gen}/include/m0boy/gp32_aot.h" "${gen}/include/m0boy/pattern_loop.h" "${gen}/include/m0boy/patterns.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/common/runtime/armv4t_arm.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/common/runtime/armv4t_thumb.h")
 set(stale FALSE)
@@ -33,7 +33,7 @@ if(stale)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/aot")
     unset(result CACHE)
     try_run(result compiled "${CMAKE_CURRENT_BINARY_DIR}/generator"
-        SOURCES "${driver}" "${gen}/src/system/gp32_aot.cpp"
+        SOURCES "${driver}" "${gen}/src/system/gp32_aot.cpp" "${gen}/src/patterns/loop.cpp"
         CMAKE_FLAGS "-DINCLUDE_DIRECTORIES:STRING=${gen}/src;${gen}/include;${CMAKE_CURRENT_SOURCE_DIR}/common/runtime"
         CXX_STANDARD 17 COMPILE_OUTPUT_VARIABLE diagnostics RUN_OUTPUT_VARIABLE output
         ARGS "${app}/app.code" "${app}/app.image.bin" "${aot}" ${port_arg})

@@ -2,6 +2,7 @@
  * and one refused case per condition of the plan's table. */
 #include "m0boy/pattern_loop.h"
 #include "../recompiler/src/cpu/m68k/patterns.h"
+#include "../recompiler/src/cpu/armv4t/patterns.h"
 #include "m0boy/patterns.h"
 
 #include <map>
@@ -51,7 +52,35 @@ static bool refused(const Loop& l, const char* why) {
     return m.kind == Kind::none && m.refusal && !std::strcmp(m.refusal, why);
 }
 
+static void arm_polls() {
+    using namespace m0boy::armv4t;
+    PollInputs poll;
+    poll.load(0, 1, 0, 4);
+    poll.observe(4, armv4t_arm(0xe3500000)); // cmp r0, #0
+    poll.branch(8, 0);
+    CHECK(poll.invariant());
+    auto moving = poll;
+    moving.loop.body.front().reg_write |= 1u << 1;
+    CHECK(!moving.invariant());
+    auto carried = poll;
+    carried.loop.body.pop_back();
+    carried.observe(8, armv4t_arm(0xe2822001)); // add r2, r2, #1
+    carried.branch(12, 0);
+    CHECK(!carried.invariant());
+    PollInputs partial;
+    partial.load(0, 1, 0, 4);
+    partial.observe(4, armv4t_arm(0xe3100001)); // tst preserves V
+    partial.branch(8, 0);
+    CHECK(!partial.invariant());
+    poll.loop.body.back().target = 16;
+    poll.branch(12, 0, false);
+    CHECK(poll.invariant());
+    poll.loop.body[2].target = 4;
+    CHECK(!poll.invariant());
+}
+
 int main() {
+    arm_polls();
     {
         using namespace m0boy::m68k;
         CHECK(self_jump(4, 4));

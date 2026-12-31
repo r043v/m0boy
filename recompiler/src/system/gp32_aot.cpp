@@ -3,7 +3,7 @@
  * @brief GP32 static recompiler: page layout and dispatch for the shared ARMv4T emitter.
  */
 #include "m0boy/gp32_aot.h"
-#include "../cpu/armv4t/emitter.h"
+#include "../cpu/armv4t/patterns.h"
 #include "../cpu/armv4t/regions.h"
 #include "../cpu/armv4t/functions.h"
 
@@ -419,20 +419,21 @@ std::string paired_poll(const Instructions& code, uint32_t pc, bool port) {
         auto op = armv4t_arm(word);
         if (i % 3 == 0) {
             if ((word & 0xfff00fff) != 0xe5900000 || op.rd >= 15 || op.rn >= 15) return {};
-            inputs.live |= 1u << op.rn;
+            inputs.load(at, op.rn, op.rd, 4);
             local.regs[op.rd] = i ? "second" : "first";
         } else if (i % 3 == 1) {
             if (op.op != A4_CMP || !op.flags || op.rd != A4_NONE) return {};
-            inputs.observe(local, op);
+            inputs.observe(at, op);
             body += local.emit(op, at);
         } else {
             if (op.op != A4_B || op.cond >= 14 || !direct_target(ARM, at, word, target) ||
                 (i == 5 && target != pc)) return {};
+            inputs.branch(at, target);
             body += fmt("            bool pass%u = armv4t_pass(%u, %s);\n",
                         i, unsigned(op.cond), local.status().c_str());
         }
     }
-    if (!inputs.invariant(local)) return {};
+    if (!inputs.invariant()) return {};
     for (unsigned i = 0; i < 6;) {
         const unsigned offset = (pc + 4 * i) & 31;
         std::string data = fmt("0x%xu", words[i++]);
@@ -500,6 +501,7 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
     LocalAlu local;
     local.regs[load.rd] = "sample";
     PollInputs inputs;
+    inputs.load(pc, load.rn, load.rd, 4);
     std::string body;
     std::vector<uint32_t> words = {word};
     for (size_t i = first + 1; i < addresses.size(); ++i) {
@@ -538,10 +540,13 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
                 check += fmt(" && !memcmp(%s + %u, (const uint32_t[]){%s}, %u)",
                              check.empty() ? "near.bytes" : "next_line", offset, data.c_str(), bytes);
             }
-            waits.sites[{ARM, at}] = inputs.invariant(local) ? "stable" : "iterated";
-            if (exits && !inputs.invariant(local)) break;
+            inputs.branch(at, target);
+            if (exits) inputs.branch(at + 4, pc, false);
+            const bool stable = inputs.invariant();
+            if (exits && !stable) break;
+            waits.sites[{ARM, exits ? at + 4 : at}] = stable ? "stable" : "iterated";
             std::string skip;
-            if (inputs.invariant(local))
+            if (stable)
                 skip = fmt(R"(                // The last load may precede the edge by just one clock.
 #ifdef M0_ARM_EVENT_WAIT
                 unsigned window = span - 1 < *run->budget ? span - 1 : *run->budget;
@@ -674,7 +679,7 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
         }
         Armv4tArm op;
         if (!LocalAlu::decode(false, opcode, op) || op.rd == load.rn) break;
-        inputs.observe(local, op);
+        inputs.observe(at, op);
         body += local.emit(op, at);
     }
     return {};

@@ -48,7 +48,7 @@ def emitter():
         subprocess.run([*shlex.split(os.environ.get("CXX", "c++")), "-std=c++17",
                         "-I", compiler / "src", "-I", compiler / "include",
                         "-I", root / "common/runtime", compiler / "src/system/gp32_aot.cpp",
-                        runtime / "emit_handlers.cpp", "-o", emitter.binary], check=True)
+                        compiler / "src/patterns/loop.cpp", runtime / "emit_handlers.cpp", "-o", emitter.binary], check=True)
     return emitter.binary
 
 

@@ -3,6 +3,11 @@
 # dependencies; embed_targets.cmake refuses an include that leaves it.
 set(M0BOY_GP32_SOURCES
     "recompiler/src/cpu/armv4t/emitter.h"
+    "recompiler/src/cpu/armv4t/patterns.h"
+    "recompiler/src/cpu/armv4t/poll.h"
+    "recompiler/src/patterns/loop.cpp"
+    "recompiler/include/m0boy/pattern_loop.h"
+    "recompiler/include/m0boy/patterns.h"
     "recompiler/src/cpu/armv4t/functions.h"
     "recompiler/src/cpu/armv4t/regions.h"
     "recompiler/src/system/gp32_aot.cpp"

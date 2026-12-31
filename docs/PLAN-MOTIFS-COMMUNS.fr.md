@@ -44,7 +44,7 @@ les HLE de BIOS, les instructions de bloc (section 3.4), PICO-8 (du Lua, pas de 
 | NGP (TLCS-900) | `system/ngp/emitter.cpp`, `ngp_rt_idle` | décidé à l'exécution sur les sauts arrière | retour à la boucle de trame |
 | Saturn (SH-2) | `saturn_port.h` `idle_loop`, `delay_loop`, `wait_loop`, `wait_loops` | **graphe de blocs** (jusqu'à 32), temporisations, flot de données sur les registres, catégorie selon le registre matériel lu ; boucles « qui peuvent attendre » | attente jusqu'à un évènement extérieur ; inventaire `port_waits.txt` |
 | GBA | `system/gba_aot.cpp` `thumb_poll`, `arm_poll` | boucle de lecture ARM/Thumb, invariante ou itérée | évènement suivant, ou boucle en C avec soupape |
-| GP32 | `system/gp32_aot.cpp` (`port_spins`) | pas de motif : soupape au bout de 4096 tours | rend la main |
+| GP32 | `system/gp32_aot.cpp` `poll_loop`, `paired_poll` | lecture simple ou double, sortie conditionnelle possible | évènement ou itération, soupape à 4096 tours |
 | M0+ | `system/m0plus/generator.cpp` | `ldr ; cmp #n ; bcond` ; et toute boucle d'au plus 40 octets sans écriture | `idle_spin`, `loop_spin` |
 | Vectrex (6809) | `system/vectrex/emitter.cpp` | lecture possible de l'IFR du VIA ; comparaison des registres à l'exécution | tours sautés |
 | SG-1000 | `system/sg1000/emitter.cpp` `polled_ram` | fournit seulement la zone RAM surveillée au Z80 | — |
@@ -299,7 +299,7 @@ attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec
 - [x] **E4 — SM83** (GB, GBC) : retrait de `detect_spin_loops`.
 - [x] **E5 — 65816 et SPC700** (SNES) : remplace le passage par expression régulière. Coordonner avec le plan son.
 - [x] **E6 — 68000** : l'analyse statique donne les formes, `m68k_wait.h` garde la vérification à l'exécution.
-- [ ] **E7 — ARM** (GBA, GP32, M0+) ; GP32 gagne des motifs au lieu de sa seule soupape.
+- [x] **E7 — ARM** (GBA, GP32, M0+). Les motifs GP32 existaient déjà. Mesure des gains après E10.
 - [x] **E8 — SH-2, x86, V30MZ, TLCS-900, 6809.**
 - [x] **E9 — `fill` et `copy`** logiciels : d'abord compter en E0 ce que les jeux du corpus en font ; sans gain
       mesurable, l'étape est abandonnée.
@@ -318,10 +318,13 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
+- **E7 migrée** depuis `1f34a81c`. Empreintes conservées sur cinq jeux, avec un correctif de
+  compilation commun aux deux exécutions M0+. Prochaine action après la pause, E2 NES.
+  Relire les notes avec `rg -n 'NMI|AND A|mesure E3' docs/PLAN-MOTIFS-COMMUNS.fr.md`.
+
 - **E6 implémentée** sur la base de `0ae3061f`. Relevés et exécution du portage Mega Drive
   stables sur Sonic. La validation sur jeux Neo Geo et Saturn et les mesures de coût restent
-  ouvertes. Prochaine étape après la pause : E7, commencer par
-  `rg -n 'wait|spin|delay' recompiler/src/cpu/{armv4t,m0plus}`.
+  ouvertes.
   Suite demandée : E2 (NES puis PC Engine), E3, E0c, E10, puis mesures et traitement de la
   boucle la plus coûteuse de chaque portage. La coordination ne bloque plus ces étapes.
 
@@ -392,6 +395,30 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   les plans qui apportent une fonction. Les portages mesurés passent leur temps dans le rendu, pas dans les attentes.
 
 ## 9. Journal
+
+- 31/12/2026 — E7. `cpu/armv4t/poll.h` décrit les lectures indirectes, les registres et les
+  branches pour `patterns::analyse`. ARMv4T conserve le veto sur les dépendances à la retenue,
+  les instructions conditionnelles et les drapeaux incomplets. Les machines gardent leurs
+  gardes mémoire, leurs échéances et leurs soupapes. Le projet autonome GP32 embarque et
+  recompile aussi l’analyseur. Aucun nouveau raccourci activé à ce stade. Le gain et les
+  boucles résiduelles seront mesurés après E10 dans l’ordre demandé.
+  - GBA, profils `--code` puis `--gba-port`, 120 trames chacun sur A Link to the Past,
+    Super Mario Advance 2 et Fushigi no Boushi. Mêmes pas, état, images et son avant/après.
+    Sur 36, 68 et 40 retours, respectivement 0, 1 et 0 attentes stables. Le relevé omettait
+    le portage. La seule différence du C produit est un commentaire sur Mario.
+    `--no-pattern=wait_event` fait passer ce site en mode itéré.
+  - GP32, Pinball Dreams, carte locale `native-pinball/pinball.code`, `--gp32-port`,
+    `m0_gp32_bench --hle 50000000 --exec`. Même état après 48 trames, 7 sites stables sur
+    392 retours. Seul changement du C produit, une annotation déplacée de la sortie au retour.
+  - M0+, Celeste sur META, profil interprété de 60 trames puis 10 654 entrées recompilées.
+    Sources identiques avant correction de compilation. Le générateur omettait `blocal`
+    pour `MOV pc, r3` hors chemin générique. Ajout de cette seule déclaration au témoin
+    temporaire et vérification de l’identité des sources. Sur 60 trames, mêmes empreintes
+    exécution, image et audio, 31 938 074 cycles sautés, 2 sites `idle_spin` et 121
+    `loop_spin`. Pokitto couvert uniquement par le test synthétique.
+  - Tests ciblés réussis, `patterns`, `m0plus_cpu_core`, `m0plus_native_end_to_end`,
+    `gba_native_end_to_end`, `gp32_native_end_to_end`. Les tests des motifs et du projet
+    M0+ ont été rejoués après ajout des cas ARM et de la régression de compilation.
 
 - 31/12/2026 — inventaire des détecteurs (section 2), à partir de la lecture du code ; aucun code modifié. Les lignes
   GP32 et SG-1000 viennent d'une recherche par mots-clés et sont à confirmer en E0.

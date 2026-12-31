@@ -3,7 +3,7 @@
  * @brief GBA static recompiler: instruction timing and dispatch around the shared ARMv4T emitter.
  */
 #include "m0boy/gba_aot.h"
-#include "../cpu/armv4t/emitter.h"
+#include "../cpu/armv4t/patterns.h"
 #include "../cpu/armv4t/regions.h"
 #include "../cpu/armv4t/functions.h"
 
@@ -198,6 +198,7 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc,
     const auto load = armv4t_thumb(static_cast<uint16_t>(code.at(pc)));
     if (load.op != T4_LDRH || load.rm != T4_NONE || load.rd == load.rn) return {};
     PollInputs inputs;
+    inputs.load(pc, load.rn, load.rd, 2);
     LocalAlu local;
     local.regs[load.rd] = "sample";
     std::string body;
@@ -208,7 +209,9 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc,
         const auto t = armv4t_thumb(static_cast<uint16_t>(word));
         if (t.op == T4_BRANCH) {
             if (n < 3 || at + 4 + uint32_t(t.imm) != pc || t.cond >= 14) break;
-            const bool stable = inputs.invariant(local);
+            inputs.branch(at, pc);
+            const bool stable = inputs.invariant();
+            waits.sites[{THUMB, at}] = stable ? "stable" : "iterated";
             if (port) {
                 if (stable) {
                     // No per-lap fetch or counter arithmetic: a stable wait
@@ -253,7 +256,6 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc,
             uint32_t sample;
             unsigned cost = gba_poll_cost(g, 0x%08xu, cpu->r[%u] + %uu, %u, &sample);
 )", pc, unsigned(load.rn), unsigned(load.imm), n);
-            waits.sites[{THUMB, at}] = stable ? "stable" : "iterated";
             if (!stable) out += R"(#ifdef M0_ARM_PORT_CLOCK
             // The sample and fetch cost are stable until the event. Keep the
             // register dependency between laps and charge only taken branches.
@@ -297,7 +299,7 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc,
         }
         Armv4tArm op;
         if (!thumb_local(word, op) || op.rd == load.rn) break;
-        inputs.observe(local, op);
+        inputs.observe(at, op);
         body += local.emit(op, at);
     }
     return {};
@@ -317,6 +319,7 @@ std::string arm_poll(WaitReport& waits, const Instructions& code, uint32_t pc, b
         return {};
     const uint32_t address = load.imm;
     PollInputs inputs;
+    inputs.load(pc, load.rn, load.rd, width);
     LocalAlu local;
     local.regs[load.rd] = "sample";
     std::string body;
@@ -327,7 +330,9 @@ std::string arm_poll(WaitReport& waits, const Instructions& code, uint32_t pc, b
         const auto t = armv4t_arm(word);
         if (t.op == A4_B) {
             if (n < 3 || t.cond >= 14 || at + 8 + t.imm != pc) break;
-            const bool stable = inputs.invariant(local);
+            inputs.branch(at, pc);
+            const bool stable = inputs.invariant();
+            waits.sites[{ARM, at}] = stable ? "stable" : "iterated";
             std::string out;
             if (stable) {
                 out = fmt(R"(        {
@@ -365,7 +370,7 @@ std::string arm_poll(WaitReport& waits, const Instructions& code, uint32_t pc, b
         }
         Armv4tArm op;
         if (!LocalAlu::decode(false, word, op) || op.rd == load.rn) break;
-        inputs.observe(local, op);
+        inputs.observe(at, op);
         body += local.emit(op, at);
     }
     return {};
