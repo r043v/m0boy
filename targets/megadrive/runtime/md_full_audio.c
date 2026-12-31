@@ -417,6 +417,11 @@ static uint8_t zread(void *user, uint16_t addr) {
         if (a >= 0xff0000u) return m->ram[a & 0xffffu];
         return 0xff;
     }
+#if MD_PORT
+    /* the writes are taken at once: the driver does not wait on the chip
+     * (the 68000 keeps the flag, its waits pace the game) */
+    if (addr >= 0x4000u && addr < 0x6000u) return (uint8_t)(sound_load(m, addr, z80_time(m)) & 0x7fu);
+#endif
     return sound_load(m, addr, z80_time(m));
 }
 static void zwrite(void *user, uint16_t addr, uint8_t value) {
