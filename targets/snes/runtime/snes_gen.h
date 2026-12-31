@@ -56,6 +56,7 @@ void snes_gen_io_write(uint32_t at, uint8_t v);
 
 /* set by a port's region, taken by snes_run */
 extern int snes_port_wait_pending;
+extern int snes_port_step_pending;
 extern unsigned snes_port_turns;
 
 #ifdef SNES_PORT

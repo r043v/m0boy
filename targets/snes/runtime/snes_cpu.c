@@ -1828,6 +1828,7 @@ uint32_t snes_gen_calls, snes_gen_steps, snes_gen_ram_steps; /* the harness prin
 #endif
 
 int snes_port_wait_pending;
+int snes_port_step_pending;
 unsigned snes_port_turns = 0x10000u;
 
 void snes_run(snes_cpu_t *cpu, uint32_t until) {
@@ -1916,7 +1917,10 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
                         cov_last = 0;
 #endif
                         if (machine.mdma_mask) break;
-                        continue;
+                        /* A timed port instruction too close to a bus event
+                         * needs one interpreter step, not a spin or wait. */
+                        if (!snes_port_step_pending) continue;
+                        snes_port_step_pending = 0;
                     }
                 }
 #ifdef M0_COV_AVAILABLE

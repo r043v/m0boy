@@ -1606,6 +1606,35 @@ void Emitter::emit_region(std::ostream& out, int r) {
             if (!opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.addr) << "; goto out; }";
             o << "\n";
         }
+        /* A full WRAM clear can span several frames. Keep the faithful
+         * debits for this loop, including the final untaken branch. */
+        if (opt_.port && in.code == 0x9e && !in.o[0] && !in.o[1] &&
+            !ctx_m(in.ctx) && !ctx_x(in.ctx) && (ctx_dbr(in.ctx) & 0xfe) == 0x7e &&
+            i + 3 < keys.size()) {
+            const Ins& a = ins_.at(keys[i + 1]);
+            const Ins& b = ins_.at(keys[i + 2]);
+            const Ins& br = ins_.at(keys[i + 3]);
+            if (a.ctx == in.ctx && b.ctx == in.ctx && br.ctx == in.ctx &&
+                a.addr == in.next && b.addr == a.next && br.addr == b.next &&
+                a.code == 0xe8 && b.code == 0xe8 && br.code == 0xd0 &&
+                !br.dynamic && br.target == in.addr && in.label) {
+                out << port_text(o.str());
+                o.str("");
+                opt_.port = false;
+                for (const Ins* step : {&in, &a, &b, &br}) {
+                    if (step != &in && step->label)
+                        out << "L_" << hex(step->addr, 6) << ":\n";
+                    out << "    if (budget <= " << max_cost(*step) / 6
+                        << ") { snes_port_step_pending = 1; pc_ = "
+                        << hex(step->addr & 0xffff) << "; goto out; }\n";
+                    emit_ins(out, *step);
+                }
+                opt_.port = true;
+                i += 3;
+                if (i + 1 == keys.size()) o << "    " << go(br, br.next) << "\n";
+                continue;
+            }
+        }
         if (i + 2 < keys.size() && sound_ack(in.addr, in.ctx)) {
             const Ins& br = ins_.at(keys[i + 1]);
             const Ins& next = ins_.at(keys[i + 2]);
