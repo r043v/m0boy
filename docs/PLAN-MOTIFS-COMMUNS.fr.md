@@ -6,17 +6,16 @@ remplissage) dans un recompilateur ou un runtime de m0boy, et le mettre à jour 
 ## 0. Règles de conduite
 
 - **Une étape à la fois.** Une étape = une case de la section 7. À la fin de chaque étape, même partielle ou bloquée :
-  mettre à jour l'état (section 8) et le journal (section 9), puis **faire une pause** : la session peut s'arrêter là
-  et être vidée, la suivante reprend avec ce seul fichier.
+  mettre à jour l'état (section 8) et le journal (section 9), de sorte que la session puisse être vidée à tout moment
+  et que la suivante reprenne avec ce seul fichier.
 - **Plan tenu à jour.** Une découverte qui contredit le plan corrige le plan avant le code. L'état et la « prochaine
   action » doivent toujours être vérifiables par une commande.
 - **Commit et push à chaque avancée majeure** (étape finie, cible migrée, divergence comprise), avec la
   documentation dans le même commit. Seulement les fichiers de l'étape, jamais de ROM ni de sortie de jeu.
 - **Tests de l'étape seulement** (section 6) ; la suite complète à la fin d'un lot de migration.
 - Toute divergence se traque avec `deepeel desync`, et ce que la traque fait à la main doit ensuite entrer dans desync.
-- **Décision de l'utilisateur (31/12/2026) : pas de pause** (elle ne vaut que pour GPT). Commit, état noté, puis
-  étape suivante. Priorité à ce qui s'implémente vite ; vérifications ciblées de quelques minutes, pas de suite longue
-  entre deux étapes.
+- **Décision de l'utilisateur (31/12/2026) : pas de pause** (la pause ne vaut que pour GPT). Priorité à ce qui
+  s'implémente vite ; vérifications ciblées de quelques minutes, pas de suite longue entre deux étapes.
 
 ## 1. Problème et but
 
