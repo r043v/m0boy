@@ -76,15 +76,33 @@ static inline int m0_wav_finish(FILE *f, uint32_t samples) {
     return error;
 }
 
-/* --input "frame:mask:frames,...": buttons held from frame for frames */
+/* --input "frame:mask:frames,...": buttons held from frame for frames.  The
+ * script is parsed once: films hold thousands of entries. */
 static inline unsigned m0_scripted(const char *script, unsigned frame) {
+    static const char *parsed;
+    static unsigned (*entry)[3], count;
     unsigned keys = 0;
-    for (const char *p = script; p && *p;) {
-        unsigned at = 0, mask = 0, len = 0;
-        if (sscanf(p, "%u:%u:%u", &at, &mask, &len) == 3 && frame >= at && frame < at + len) keys |= mask;
-        p = strchr(p, ',');
-        if (p) p++;
+    if (!script) return 0;
+    if (script != parsed) {
+        unsigned cap = 0;
+        count = 0;
+        parsed = script;
+        for (const char *p = script; p && *p;) {
+            unsigned e[3];
+            if (sscanf(p, "%u:%u:%u", &e[0], &e[1], &e[2]) == 3) {
+                if (count == cap) {
+                    unsigned (*grown)[3] = (unsigned (*)[3])realloc(entry, (cap = cap * 2 + 64) * sizeof *entry);
+                    if (!grown) { perror("--input"); exit(1); }
+                    entry = grown;
+                }
+                memcpy(entry[count++], e, sizeof e);
+            }
+            p = strchr(p, ',');
+            if (p) p++;
+        }
     }
+    for (unsigned i = 0; i < count; i++)
+        if (frame - entry[i][0] < entry[i][2]) keys |= entry[i][1];
     return keys;
 }
 

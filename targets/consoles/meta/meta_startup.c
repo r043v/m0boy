@@ -40,7 +40,8 @@ extern volatile uint8_t meta_usb_bootloader_request __attribute__((weak));
 
 void gbl_dbg_tables_check(uint32_t where) __attribute__((weak));
 
-void meta_fault_c(uint32_t *frame) {
+/* used: only reached from assembly, which link-time optimisation cannot see */
+__attribute__((used)) void meta_fault_c(uint32_t *frame) {
     for (int i = 0; i < 8; i++) meta_fault.frame[i] = frame[i];
     if (gbl_dbg_tables_check) gbl_dbg_tables_check(1); /* debug builds only */
     uint32_t ipsr;
@@ -118,7 +119,7 @@ __attribute__((naked)) void SysTick_Handler(void) {
     __asm__ volatile("mrs r0, msp\n b SysTick_body\n");
 }
 
-void SysTick_body(uint32_t *frame) {
+__attribute__((used)) void SysTick_body(uint32_t *frame) {
     ticks++;
     if (meta_usb_prof) {
         uint32_t n = meta_usb_prof[0];

@@ -423,7 +423,7 @@ static void poll_exit_controls(void) {
 void USB_Handler(void) { meta_usb_msc_handler(); }
 #endif
 
-void meta_usb_msc_run(uint8_t *sector_buffer) {
+__attribute__((used)) void meta_usb_msc_run(uint8_t *sector_buffer) {
     sector = sector_buffer;
 #if META_USB_SERIAL
     desc = meta_usb_msc_descriptors();
