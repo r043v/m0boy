@@ -100,11 +100,14 @@ L'analyseur dit ce que fait la boucle, la plateforme dit ce qu'elle en fait. Esq
 ```cpp
 struct PlatformPatterns {                                 // recompiler, one per platform
     virtual Nature nature(const MemAccess&) const = 0;    // unknown: no proved shortcut
-    virtual std::optional<Motif> own(const Loop&) const { return {}; }   // tried first
+    virtual Verdict own(const Loop&) const { return pass(); }            // tried first
     virtual bool accept(const Motif&) const { return true; }             // veto
     virtual std::string lower(const Motif&) const = 0;    // empty: keep the translated code
 };
 ```
+
+`Verdict` a trois valeurs, jamais confondues : `pass` (pas mon motif, l'analyseur commun essaie), `take(motif)`,
+`refuse(raison)` (définitif : aucun motif commun ne s'applique).
 
 L'émission reste à la plateforme : elle seule connaît ses noms de registres, ses compteurs de cycles, sa façon de
 quitter une région. La base peut fournir des aides (compte des tours, mise à jour des compteurs portés), pas un appel
@@ -119,6 +122,8 @@ struct PatternIns {
     uint32_t at, next, target;            // keys of the translator, not bus addresses
     Flow flow;                            // seq, jump, cond, call, ret, stop, other
     uint64_t reg_read, reg_write;         // registers and flags, one bit per part written alone (x86 AH/AL), per ISA
+    Alu alu; uint8_t dst, src; int32_t imm; // copy, add, sub, and, cmp, bit, shift, other; on which register
+    Cond cond;                            // of a branch: flag and sense, or decrement-and-branch
     MemAccess mem[2];                     // read/write, width, address (constant or register form), nature
     // a block instruction (REP, LDIR, TII, MOVEM) lists more through `effect`
     uint16_t cycles, cycles_taken;        // port mode uses them for delays only
@@ -133,6 +138,9 @@ CPU.
 `runtime` : l'adresse passe par un registre (`(HL)`, `@Rn`, `[r0]`, `(A0)`). Le motif est accepté **sous garde** : le
 code généré demande la nature de l'adresse à l'entrée de la boucle (comme `gbl_spin_kind`), et le registre d'adresse
 ne doit pas changer dans la boucle. Sans cela, les attentes SM83, SH-2 et ARM actuelles seraient perdues.
+
+Les masques seuls ne distinguent pas une décrémentation d'une autre écriture du même registre : `alu`, l'opérande
+et `cond` sont ce qui prouve un compteur, son pas et sa fin.
 
 **Ce qui n'est pas décrit est `unknown`, et `unknown` interdit tout raccourci prouvé** (la soupape de portage reste
 possible, voir `may_wait`).
@@ -155,6 +163,13 @@ est porté d'un tour à l'autre. Limites à écrire et à compter : boucle à ch
 | `copy` | lecture puis écriture, deux pointeurs, compteur | source, destination, longueur, sens |
 | `may_wait` | **portage seulement**, pas une preuve : boucle courte sans écriture par pointeur, appels et écritures à adresse fixe tolérés (`port_spin` du Z80, `unknown` de Saturn, soupape GP32) | soupape |
 
+Deux preuves à écrire dans l'analyseur, avec leurs tests :
+
+- `delay` : le nombre de tours se calcule dans la largeur du registre (débordement, compteur initial nul qui vaut
+  256 ou 65536, pas différent de 1 qui ne tombe jamais sur zéro, conditions signées) ; sinon refus ;
+- `wait_timed` : il faut un horizon pendant lequel la valeur est prouvée stable. Sans lui, une valeur passagère
+  serait manquée : les lectures intermédiaires sont conservées (refus).
+
 Il dit aussi **pourquoi** il refuse (comme `wait_loop` sur Saturn), pour le rapport.
 
 ### 3.3 Règles des raccourcis
@@ -163,7 +178,11 @@ Il dit aussi **pourquoi** il refuse (comme `wait_loop` sur Saturn), pour le rapp
   stable. L'horizon compte les interruptions armées, les minuteries et l'autre processeur, pas seulement la vidéo ;
 - `delay` : **la temporisation garde sa durée**, dans les deux modes qui raccourcissent (cycles et compteur d'un coup,
   bornés par l'horizon) ;
-- `fill`, `copy` : boucle C native si source et destination sont entièrement `ram`/`rom`, sans recouvrement ni
+- tout raccourci rend l'état architectural (registres, drapeaux, adresse de reprise, compteurs portés) correct à
+  chaque point où l'on peut en sortir, y compris une interruption prise au milieu de la boucle ; le « dernier tour »
+  ne suffit pas pour elle ;
+- `fill`, `copy` : boucle C native si la destination est entièrement de la RAM inscriptible (jamais de la ROM, où
+  une écriture commande souvent un mapper) et la source `ram`/`rom`, sans alias physique (miroirs compris), sans recouvrement ni
   franchissement de banque, et sans interruption à prendre avant la fin ; les écritures gardent leur effet sur le
   code traduit (invalidation de la RAM exécutée) ; sinon l'exécution normale ;
 - le dernier tour reste exécuté instruction par instruction : le raccourci ne met à jour que ce qui est porté d'un
@@ -183,6 +202,8 @@ pas de l'analyseur de boucles.
 
 L'adaptateur de la machine répond : nature d'une adresse, prochain évènement, banques, et pièges :
 
+- banques : une adresse logique stable ne l'est pas forcément physiquement ; le contexte de mapping fait partie des
+  gardes, et un changement de banque les invalide ;
 - Z80 et SM83 : une interruption n'est prise qu'après l'instruction qui suit `EI` ; `HALT` et le bug HALT du SM83 ;
 - NES : la lecture de `$2002` efface le drapeau ; DMA OAM ; sprite 0 à l'intérieur d'une ligne ;
 - SNES : lectures qui acquittent (`$4210`, `$4211`) ; HDMA ; dialogue avec le SPC700 ;
@@ -208,9 +229,25 @@ Trois comportements existent aujourd'hui :
   attente va à l'évènement suivant ; les temporisations font exception. Une boucle non reconnue ne doit jamais tourner
   sans fin : soupape conservée.
 
+La soupape de portage (`m0::port_spin`, 1024 tours d'un saut arrière non reconnu) est **indépendante des motifs** :
+couper un motif pour diagnostiquer ne doit jamais bloquer le jeu.
+
 La migration **ne change le comportement d'aucun mode** ; un gain de reconnaissance est une étape séparée, mesurée.
 
 ## 6. Preuves exigées
+
+Quatre configurations comparées pour chaque cible migrée :
+
+| Configuration | Ce qu'elle prouve |
+|---|---|
+| ancien détecteur | référence de migration |
+| nouveau détecteur sans gain | équivalence stricte |
+| raccourcis coupés, soupape active | contrôle indépendant de fidélité |
+| nouveau détecteur avec gain | bénéfice, validé |
+
+Le relevé porte : CPU, contexte de banque, adresse, cible, type, origine (commun ou plateforme), décision, raison, et
+à l'exécution le nombre d'activations et de tours économisés. Un motif reconnu n'est ni un raccourci exécuté ni un
+gain : les trois se comptent séparément.
 
 Par cible migrée, avec les ROMs de fixtures et les bancs locaux (hors dépôt) :
 
@@ -221,7 +258,7 @@ Par cible migrée, avec les ROMs de fixtures et les bancs locaux (hors dépôt) 
 2. **Aucune perte** : tout ce que l'ancien détecteur reconnaissait l'est encore ; chaque écart est expliqué ici.
 3. **Même résultat** : empreintes, image et son identiques à ceux d'avant la migration, sur le mode migré. Pour
    isoler une divergence, chaque type de motif se désactive à la génération (`--no-pattern=<type>`) et à l'exécution
-   pour les reconnaissances du runtime ; cet interrupteur n'existe pas encore, il fait partie de E0.
+   pour les reconnaissances du runtime ; à la génération il existe (E0a) ; à l'exécution il reste à faire.
 4. **Pas plus lent** : instructions par trame non augmentées (`docs/PERFORMANCES.fr.md`) ; firmwares mesurés avec
    `m0bench`, taille RAM/flash comparée.
 5. `ctest` de la cible, dont les tests d'attente existants (`saturn_wait`, `test_z80_msx_wait`, `z80_flag_wait`) ;
@@ -240,13 +277,17 @@ Chaque étape de cible se fait en deux commits : **a** migration à comportement
 **b** gain : activer les motifs de la base que la cible n'avait pas, un type à la fois, mesuré (couverture des
 attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec la raison écrite de son absence.
 
-- [ ] **E0 — Relevés**, une sous-étape par cible (6502 d'abord : risque faible, gain visible). Option commune d'inventaire : `patterns.txt`
-      (adresse, type ou raison du refus) à partir des détecteurs **actuels**, sans changer le code généré ; corpus ;
-      interrupteur `--no-pattern` ; sort de chaque reconnaissance du runtime (2.1) ; lignes incertaines confirmées.
-- [ ] **E1 — Analyseur.** `patterns/` avec `PatternIns`, `PlatformPatterns`, motifs `wait_forever`, `wait_event`,
-      `wait_timed`, `delay`, `wait_counted`, `may_wait`, garde `runtime`, tests unitaires. Base : le graphe de blocs
-      de `saturn_port.h` et les conditions de `detect_spin_loops`.
-- [ ] **E2 — 6502** (NES, PC Engine) : retrait des deux détecteurs, et de `poll_bytes` si le runtime peut lire la
+- [ ] **E0a — Interrupteurs et soupapes** : `--no-pattern` coupe le raccourci émis et pas seulement sa ligne du
+      relevé ; soupape NES ; contexte de banque dans le relevé ; coupure des reconnaissances du runtime.
+- [ ] **E0b — Faux positifs historiques** : détecteur PC Engine (écritures mémoire, compteurs, pile, `SET`, boucle non
+      refermée) corrigé avant toute référence ; même relecture des autres détecteurs au moment de leur migration.
+- [ ] **E0c — Références** : corpus, relevés et empreintes reproductibles, hors dépôt ; lignes incertaines de la
+      section 2 confirmées ; sort de chaque reconnaissance du runtime (2.1).
+- [ ] **E1a — Contrats** : `PatternIns` (opération, constantes, condition), effets, gardes, `Verdict`.
+- [ ] **E1b — Analyseur** : `patterns/`, motifs `wait_forever`, `wait_event`, `wait_timed`, `delay`, `wait_counted`,
+      `may_wait`, garde `runtime`, tests unitaires et différentiels contre les détecteurs actuels. Base : le graphe de
+      blocs de `saturn_port.h` et les conditions de `detect_spin_loops`.
+- [ ] **E2 — 6502** (NES puis PC Engine, séparément, chacun avec son gain mesuré) : retrait des deux détecteurs, et de `poll_bytes` si le runtime peut lire la
       table générée.
 - [ ] **E3 — Z80** (le plus de consoles). Adaptateur, comparaison des relevés, retrait de `detect_port_waits` et
       `poll_skip`.
@@ -274,12 +315,12 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
-- Plan écrit le 31/12/2026. Aucune étape commencée.
-- **E0, 6502 : en cours.** Relevé avant : `port_waits.txt` (déjà écrit en portage ; les raisons de refus viendront de
-  l'analyseur). Interrupteur `--no-pattern=wait_event|wait_forever` (`m0boy/patterns.h`). Corpus local, hors dépôt :
-  `deepeel-data/patterns-corpus` (2 NES, 5 PC Engine, couverture deepeel à 200 M instructions).
-- **Prochaine action** : générer les sept projets en portage avec et sans motifs, garder `port_waits.txt` et les
-  empreintes comme référence.
+- **E0a, E0b : en cours.** Code écrit, pas encore compilé ni testé : `--no-pattern` appliqué à l'émission (NES,
+  PC Engine), `m0::port_spin` commun et ajouté au NES, banque dans le relevé, faux positifs PC Engine exclus. Reste en
+  E0a : la coupure des reconnaissances de `huc6280.c` et `6502.c`.
+- Corpus local, hors dépôt : `deepeel-data/patterns-corpus` (2 NES, 5 PC Engine, couverture deepeel à 200 M
+  instructions).
+- **Prochaine action** : compiler, `ctest -R 'nes|pce'`, comparer les relevés PC Engine avant et après E0b.
 
 ## 9. Journal
 
@@ -294,3 +335,7 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   instructions de bloc sont traitées), seconde règle M0+, temporisations Z80 et `poll_skip`, API (l'émission reste à
   la plateforme), cycles des temporisations en portage, coupure en couverture et trace, rejeu et états, étapes de
   gain (le plan ne faisait que migrer), bilan après E3, numérotation des preuves.
+- 31/12/2026 — audit par GPT (révision `7b7f2488`), constats vérifiés dans le code et intégrés : interrupteur sans
+  effet sur l'émission, portage NES sans soupape, faux positifs PC Engine, relevé sans banque, contrats manquants
+  (sémantique de `PatternIns`, trois décisions, débordements de `delay`, interruptions, destination de `fill`/`copy`,
+  mapping), protocole à quatre configurations, étapes E0a-c et E1a-b.
