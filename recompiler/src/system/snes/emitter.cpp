@@ -1598,6 +1598,34 @@ static std::string port_text(const std::string& code) {
 void Emitter::emit_region(std::ostream& out, int r) {
     std::ostringstream o;
     const auto& keys = regions_[size_t(r)];
+    /* A variable-length record walk advances a 16-bit pointer with
+     * ADC dp / STA dp / BCC back. Charge the walk even when coverage
+     * starts inside it. Never extend across exits or context changes. */
+    std::vector<bool> timed(keys.size());
+    if (opt_.port) {
+        for (size_t j = 2; j < keys.size(); ++j) {
+            const Ins& br = ins_.at(keys[j]);
+            const Ins& add = ins_.at(keys[j - 2]);
+            const Ins& store = ins_.at(keys[j - 1]);
+            if (br.code != 0x90 || br.dynamic || ctx_m(br.ctx) || br.target > add.addr ||
+                add.code != 0x65 || store.code != 0x85 || add.next != store.addr ||
+                store.next != br.addr) continue;
+            for (size_t pos = j + 1; pos > 0; --pos) {
+                const Ins& step = ins_.at(keys[pos - 1]);
+                if (step.addr < br.target || step.ctx != br.ctx ||
+                    step.breaks || !step.falls || (pos <= j && step.next != keys[pos].pc))
+                    break;
+                /* Keep alternate entries, but only walk back over direct
+                 * page arithmetic, pointer loads and a forward zero exit. */
+                if (pos <= j && step.code != 0x18 && step.code != 0x65 &&
+                    step.code != 0x85 && step.code != 0xa5 && step.code != 0xa7 &&
+                    step.code != 0xc6 && step.code != 0xe6 &&
+                    !(step.code == 0xf0 && step.target > br.addr))
+                    break;
+                timed[pos - 1] = true;
+            }
+        }
+    }
     o << "\nstatic int32_t r_" << r << "(int32_t budget, unsigned entry) {\n"
       << "    SNES_LOAD();\n    int ni;\n    switch (entry) {\n";
     for (const Key& k : keys) {
@@ -1615,6 +1643,18 @@ void Emitter::emit_region(std::ostream& out, int r) {
             o << "L_" << hex(in.addr, 6) << ":";
             if (!opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.addr) << "; goto out; }";
             o << "\n";
+        }
+        if (timed[i]) {
+            out << port_text(o.str());
+            o.str("");
+            out << "    if (budget <= " << max_cost(in) / 6
+                << ") { snes_port_step_pending = 1; pc_ = "
+                << hex(in.addr & 0xffff) << "; goto out; }\n";
+            opt_.port = false;
+            emit_ins(out, in);
+            opt_.port = true;
+            if (i + 1 == keys.size()) o << "    " << go(in, in.next) << "\n";
+            continue;
         }
         /* Long WRAM clears and indexed byte copies can span several frames.
          * Charge the final untaken branch too and respect event boundaries. */
