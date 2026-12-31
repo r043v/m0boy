@@ -388,46 +388,36 @@ void SpxEmitter::emit_body(std::ostream& o, const SpxIns& in) {
         return;
     }
 
-    switch (op) {
-    /* ---- the branches: the whole statement closes here (fetch, condition,
-     * pc update, the taken penalty and the armed shutdown check), leaving
-     * the taken state in bcv_ for the exit after the standard tail — the
-     * interpreter charges the taken penalty inside the instruction, so the
-     * trace and the commit must see it too ---- */
-    case 0x10: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = !(psw_ & PSW_N);\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; smp_shutdown_check(pc_); } }\n"; return;
-    case 0x30: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = psw_ & PSW_N;\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; smp_shutdown_check(pc_); } }\n"; return;
-    case 0x50: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = !(psw_ & PSW_V);\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; } }\n"; return;
-    case 0x70: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = psw_ & PSW_V;\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; } }\n"; return;
-    case 0x90: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = !(psw_ & PSW_C);\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; smp_shutdown_check(pc_); } }\n"; return;
-    case 0xB0: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = psw_ & PSW_C;\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; smp_shutdown_check(pc_); } }\n"; return;
-    case 0xD0: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = !(psw_ & PSW_Z);\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; smp_shutdown_check(pc_); } }\n"; return;
-    case 0xF0: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = psw_ & PSW_Z;\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; smp_shutdown_check(pc_); } }\n"; return;
-    case 0x2E: o << "        { const uint8_t m = SMP_RD(SMP_DP(SMP_P8())); bcv_ = a_ != m;\n"
-                 << "          const int8_t off_ = (int8_t)SMP_P8();\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; smp_shutdown_check(pc_); } }\n"; return;
-    case 0xDE: o << "        { const uint8_t d = SMP_P8(); SMP_IO(); const uint8_t m = SMP_RD(SMP_DP(d + x_)); bcv_ = a_ != m;\n"
-                 << "          const int8_t off_ = (int8_t)SMP_P8();\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; smp_shutdown_check(pc_); } }\n"; return;
-    case 0xFE: o << "        { y_--; const int8_t off_ = (int8_t)SMP_P8(); bcv_ = y_;\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; } }\n"; return;
-    case 0x6E: o << "        { const uint16_t at = SMP_DP(SMP_P8());\n"
-                 << "          const uint8_t v = (uint8_t)(SMP_RD(at) - 1); SMP_WR(at, v); bcv_ = v;\n"
-                 << "          const int8_t off_ = (int8_t)SMP_P8();\n"
-                 << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; } }\n"; return;
-    default: break;
-    }
-    if ((op & 0x0F) == 0x03) {
-        o << "        { const unsigned set = (SMP_RD(SMP_DP(SMP_P8())) >> " << (op >> 5) << "u) & 1u; bcv_ = " << (op & 0x10 ? "!set" : "set") << ";\n"
-          << "          const int8_t off_ = (int8_t)SMP_P8();\n"
-          << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2; } }\n";
+    // Shutdown is an S9x bus rule, including forward branches. The live
+    // displacement and the two most recent port/timer reads decide it.
+    bool shutdown;
+    if (branch_kind(op, shutdown)) {
+        switch (op) {
+        case 0x10: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = !(psw_ & PSW_N);\n"; break;
+        case 0x30: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = psw_ & PSW_N;\n"; break;
+        case 0x50: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = !(psw_ & PSW_V);\n"; break;
+        case 0x70: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = psw_ & PSW_V;\n"; break;
+        case 0x90: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = !(psw_ & PSW_C);\n"; break;
+        case 0xB0: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = psw_ & PSW_C;\n"; break;
+        case 0xD0: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = !(psw_ & PSW_Z);\n"; break;
+        case 0xF0: o << "        { const int8_t off_ = (int8_t)SMP_P8(); bcv_ = psw_ & PSW_Z;\n"; break;
+        case 0x2E: o << "        { const uint8_t m = SMP_RD(SMP_DP(SMP_P8())); bcv_ = a_ != m;\n"
+                     << "          const int8_t off_ = (int8_t)SMP_P8();\n"; break;
+        case 0xDE: o << "        { const uint8_t d = SMP_P8(); SMP_IO(); const uint8_t m = SMP_RD(SMP_DP(d + x_)); bcv_ = a_ != m;\n"
+                     << "          const int8_t off_ = (int8_t)SMP_P8();\n"; break;
+        case 0xFE: o << "        { y_--; const int8_t off_ = (int8_t)SMP_P8(); bcv_ = y_;\n"; break;
+        case 0x6E: o << "        { const uint16_t at = SMP_DP(SMP_P8());\n"
+                     << "          const uint8_t v = (uint8_t)(SMP_RD(at) - 1); SMP_WR(at, v); bcv_ = v;\n"
+                     << "          const int8_t off_ = (int8_t)SMP_P8();\n"; break;
+        default: // BBS/BBC
+            o << "        { const unsigned set = (SMP_RD(SMP_DP(SMP_P8())) >> " << (op >> 5)
+              << "u) & 1u; bcv_ = " << (op & 0x10 ? "!set" : "set") << ";\n"
+              << "          const int8_t off_ = (int8_t)SMP_P8();\n";
+            break;
+        }
+        o << "          if (bcv_) { pc_ = (uint16_t)(pc_ + off_); cyc += 2;";
+        if (shutdown) o << " smp_shutdown_check(pc_);";
+        o << " } }\n";
         return;
     }
 

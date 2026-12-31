@@ -38,7 +38,7 @@
 #include <deque>
 #include <map>
 #include <optional>
-#include <regex>
+#include "m0boy/pattern_loop.h"
 #include <sstream>
 
 namespace m0boy::snes {
@@ -759,6 +759,7 @@ std::string Emitter::operand(const Ins& in, std::string& pre) const {
  * one cycle when the 8-bit index crosses the page, one always in 16-bit
  * index mode */
 std::string Emitter::cross(const Ins& in, const char* base, const char* idx) const {
+    if (opt_.port) return {};
     if (!ctx_x(in.ctx)) return "budget -= 1;";
     return std::string("budget -= ((") + base + " & 0xFFu) + " + idx + " > 0xFFu) ? 1 : 0;";
 }
@@ -1055,6 +1056,15 @@ unsigned Emitter::max_cost(const Ins& in) const {
 }
 
 void Emitter::emit_ins(std::ostream& o, const Ins& in) {
+    auto debit = [&](unsigned n) -> std::string {
+        if (opt_.port || !n) return {};
+        return " budget -= " + std::to_string(n) + ";";
+    };
+    auto spin = [&](unsigned bytes) {
+        if (opt_.port) o << "    SNES_PORT_WAIT();";
+        else o << "    budget = SNES_SPIN(budget, snes_speed_extra(" << hex24(in.addr)
+               << "u) * " << bytes << "u);";
+    };
     const Op op = in.info.op;
     const Mode m = in.info.mode;
     const bool mf = ctx_m(in.ctx), xf = ctx_x(in.ctx), ef = ctx_e(in.ctx);
@@ -1284,25 +1294,25 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
           << hex24(uint32_t(in.o[1]) << 16) << "u | x_));"
           << " x_ = SNES_XF ? (uint8_t)(x_" << step << ") : (uint16_t)(x_" << step << ");"
           << " y_ = SNES_XF ? (uint8_t)(y_" << step << ") : (uint16_t)(y_" << step << ");"
-          << " budget -= 7; pc_ = --a_ == 0xFFFF ? " << hex(in.next & 0xFFFF)
+          << debit(7) << " pc_ = --a_ == 0xFFFF ? " << hex(in.next & 0xFFFF)
           << " : " << hex(in.addr & 0xFFFF) << "; goto out; }\n";
         return;
     }
     case Shape::wai:
         /* the sleep spends the rest of the slice with pc past it, as the
          * interpreter; the frame's NMI lands at the dispatcher's boundary */
-        o << "    { machine.cpu.waiting = 1; pc_ = " << hex(in.next & 0xFFFF) << "; budget -= 3; goto out; }\n";
+        o << "    { machine.cpu.waiting = 1; pc_ = " << hex(in.next & 0xFFFF) << ";" << debit(3) << " goto out; }\n";
         return;
     case Shape::stp:
-        o << "    { machine.cpu.halted = 1; pc_ = " << hex(in.next & 0xFFFF) << "; budget -= 3; goto out; }\n";
+        o << "    { machine.cpu.halted = 1; pc_ = " << hex(in.next & 0xFFFF) << ";" << debit(3) << " goto out; }\n";
         return;
     case Shape::flow:
         if (is_branch(op, m)) {
             if (in.code == 0x80 && in.target == in.addr) {
                 /* BRA to itself: the interpreter's idle spin (snes_spin, 2
                  * cycles per lap), left with pc on the branch */
-                o << "    budget = SNES_SPIN(budget, snes_speed_extra(" << hex24(in.addr)
-                  << "u) * 2u); { pc_ = " << hex(in.addr & 0xFFFF) << "; goto out; }\n";
+                spin(2);
+                o << " { pc_ = " << hex(in.addr & 0xFFFF) << "; goto out; }\n";
                 return;
             }
             static const char* cond[] = { "1", "!(p_ & SNES_P_N)", "(p_ & SNES_P_N)", "!(p_ & SNES_P_V)",
@@ -1325,15 +1335,15 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
                 o << "SNES_PORT_TURN(" << hex(in.target & 0xFFFF) << "); " << back << " }\n";
                 return;
             }
-            o << "    if (" << cond[c] << ") { budget -= " << taken << ";";
-            if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
+            o << "    if (" << cond[c] << ") {" << debit(taken);
+            if (opt_.precise && !opt_.port) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
             std::string tail;
             if (port_tail(in, in.target, tail))
                 o << " " << tail << " }\n";
             else
                 o << " " << go(in, in.target) << " }\n";
-            o << "    budget -= 2;";
-            if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
+            o << debit(2);
+            if (opt_.precise && !opt_.port) o << " if (budget <= 0) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
             o << "\n";
             return;
         }
@@ -1342,12 +1352,12 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
                 /* the idle loop the other runtimes spend at once
                  * (m0_idle.h): left with pc on it, as the interpreter;
                  * the MDR carries the fetch store's target high byte */
-                o << "    budget = SNES_SPIN(budget, snes_speed_extra(" << hex24(in.addr)
-                  << "u) * 3u); { pc_ = " << hex(in.addr & 0xFFFF) << "; goto out; }\n";
+                spin(3);
+                o << " { pc_ = " << hex(in.addr & 0xFFFF) << "; goto out; }\n";
                 return;
             }
-            o << "    budget -= 3;";
-            if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
+            o << debit(3);
+            if (opt_.precise && !opt_.port) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
             if (opt_.port && (in.target & 0xFFFFu) < (in.addr & 0xFFFFu))
                 o << " SNES_PORT_TURN(" << hex(in.target & 0xFFFF) << ");";
             {
@@ -1358,8 +1368,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             return;
         }
         if (op == Op::jmp && m == Mode::rell) { /* BRL */
-            o << "    budget -= 4;";
-            if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
+            o << debit(4);
+            if (opt_.precise && !opt_.port) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
             {
                 std::string tail;
                 if (port_tail(in, in.target, tail)) { o << "    { " << tail << " }\n"; return; }
@@ -1371,7 +1381,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             /* the pointer sits in bank 0, not the program bank; 6502 page-wrap */
             o << "    { const uint16_t ptr_ = " << hex(in.o[0] | in.o[1] << 8) << ";"
               << " pc_ = (uint16_t)(SNES_RD(ptr_) |"
-              << " SNES_RD((uint16_t)((ptr_ & 0xFF00u) | ((ptr_ + 1u) & 0xFFu))) << 8); } budget -= 5;\n"
+              << " SNES_RD((uint16_t)((ptr_ & 0xFF00u) | ((ptr_ + 1u) & 0xFFu))) << 8); }" << debit(5) << "\n"
               << "    goto dyn;\n";
             return;
         }
@@ -1380,7 +1390,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
               << (xf ? "(x_ & 0xFF)" : "x_") << ");"
               << " pc_ = (uint16_t)(SNES_RD((uint32_t)" << hex((uint32_t)ctx_k(in.ctx) << 16) << "u | ptr_) |"
               << " SNES_RD((uint32_t)" << hex((uint32_t)ctx_k(in.ctx) << 16)
-              << "u | (uint16_t)(ptr_ + 1u)) << 8); } budget -= 6;\n"
+              << "u | (uint16_t)(ptr_ + 1u)) << 8); }" << debit(6) << "\n"
               << "    goto dyn;\n";
             return;
         }
@@ -1388,14 +1398,14 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             /* the 24-bit pointer also sits in bank 0 */
             o << "    { const uint16_t ptr_ = " << hex(in.o[0] | in.o[1] << 8) << ";"
               << " const unsigned lo_ = SNES_RD(ptr_), hi_ = SNES_RD((uint16_t)(ptr_ + 1));"
-              << " k_ = SNES_RD((uint16_t)(ptr_ + 2)); pc_ = (uint16_t)(lo_ | hi_ << 8); } budget -= 6;\n"
+              << " k_ = SNES_RD((uint16_t)(ptr_ + 2)); pc_ = (uint16_t)(lo_ | hi_ << 8); }" << debit(6) << "\n"
               << "    goto dyn;\n";
             return;
         }
         if (op == Op::jml) {
             const bool far = (in.target >> 16) != ctx_k(in.ctx);
-            o << "    budget -= " << (op == Op::jml ? 4 : 6) << ";";
-            if (opt_.precise)
+            o << debit(4);
+            if (opt_.precise && !opt_.port)
                 o << " if (budget <= 0) " << (far ? "{ k_ = " + hex(in.target >> 16, 2) + "; pc_ = " +
                                                        hex(in.target & 0xFFFF) + "; goto out; }"
                                                   : "{ pc_ = " + hex(in.target & 0xFFFF) + "; goto out; }");
@@ -1409,8 +1419,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         if (op == Op::jsr && m == Mode::abs) {
             const unsigned ret = unsigned(in.addr & 0xFFFF) + 2;
             /* the pushes update the open-bus MDR, the low return byte last */
-            o << "    SNES_PUSH16(" << hex(ret) << "u); budget -= 6;";
-            if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
+            o << "    SNES_PUSH16(" << hex(ret) << "u);" << debit(6);
+            if (opt_.precise && !opt_.port) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
             auto ti = ins_.find(Key{in.target, in.ctx});
             auto bi = ins_.find(Key{in.next, in.ctx});
             if (ti != ins_.end() && ti->second.label && ti->second.region != in.region &&
@@ -1433,8 +1443,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         if (op == Op::jsl) {
             const unsigned ret = unsigned(in.addr & 0xFFFF) + 3;
             const bool far = (in.target >> 16) != ctx_k(in.ctx);
-            o << "    SNES_PUSH(k_); SNES_PUSH16(" << hex(ret) << "u); budget -= 8;";
-            if (opt_.precise)
+            o << "    SNES_PUSH(k_); SNES_PUSH16(" << hex(ret) << "u);" << debit(8);
+            if (opt_.precise && !opt_.port)
                 o << " if (budget <= 0) " << (far ? "{ k_ = " + hex(in.target >> 16, 2) + "; pc_ = " +
                                                        hex(in.target & 0xFFFF) + "; goto out; }"
                                                   : "{ pc_ = " + hex(in.target & 0xFFFF) + "; goto out; }");
@@ -1467,18 +1477,18 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
               << " const unsigned lo_ = SNES_RD((uint32_t)" << hex((uint32_t)ctx_k(in.ctx) << 16) << "u | ptr_);"
               << " SNES_PUSH16(" << hex(unsigned(in.addr & 0xFFFF) + 2) << "u);"
               << " pc_ = (uint16_t)(lo_ | SNES_RD((uint32_t)" << hex((uint32_t)ctx_k(in.ctx) << 16)
-              << "u | (uint16_t)(ptr_ + 1u)) << 8); } budget -= 8;\n"
+              << "u | (uint16_t)(ptr_ + 1u)) << 8); }" << debit(8) << "\n"
               << "    goto dyn;\n";
             return;
         }
         if (op == Op::rts) {
             if (opt_.port) o << "    /* direct return */";
-            o << "    { const unsigned w_ = SNES_POP16(); pc_ = (uint16_t)(w_ + 1u); } budget -= 6;\n"
+            o << "    { const unsigned w_ = SNES_POP16(); pc_ = (uint16_t)(w_ + 1u); }" << debit(6) << "\n"
               << "    goto dyn;\n";
             return;
         }
         if (op == Op::rtl) {
-            o << "    { const unsigned w_ = SNES_POP16(); k_ = SNES_POP(); pc_ = (uint16_t)(w_ + 1u); } budget -= 6;\n"
+            o << "    { const unsigned w_ = SNES_POP16(); k_ = SNES_POP(); pc_ = (uint16_t)(w_ + 1u); }" << debit(6) << "\n"
               << "    goto dyn;\n";
             return;
         }
@@ -1486,7 +1496,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             o << "    { const uint8_t v_ = SNES_POP(); p_ = e_ ? (uint8_t)(v_ | 0x30u) : v_;"
               << " if (SNES_XF) { x_ &= 0xFF; y_ &= 0xFF; }"
               << " const unsigned w_ = SNES_POP16(); pc_ = (uint16_t)w_;"
-              << " if (!e_) k_ = SNES_POP(); } budget -= " << (ef ? 6 : 7) << ";\n"
+              << " if (!e_) k_ = SNES_POP(); }" << debit(ef ? 6 : 7) << "\n"
               << "    goto dyn;\n";
             return;
         }
@@ -1498,7 +1508,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
               << " k_ = 0;"
               << " if (e_) s_ = (uint16_t)(0x0100u | (s_ & 0xFF));"
               << " pc_ = (uint16_t)(SNES_RD(" << hex(vector) << "u) | SNES_RD(" << hex(vector + 1) << "u) << 8); }"
-              << " budget -= " << (ef ? 7 : 8) << ";\n"
+              << debit(ef ? 7 : 8) << "\n"
               << "    goto dyn;\n";
             return;
         }
@@ -1514,14 +1524,14 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     if ((in.info.pen & P_CROSS_Y) && m == Mode::indy)
         body += " " + cross(in, "w_", "y_");
     o << "    { " << pre << body;
-    if (cyc) o << " budget -= " << cyc << ";";
+    o << debit(cyc);
     o << " }";
     if (in.info.pen & P_CROSS_X) o << " " << cross(in, hex(in.o[0] | in.o[1] << 8).c_str(), "x_");
     else if ((in.info.pen & P_CROSS_Y) && m != Mode::indy)
         o << " " << cross(in, hex(in.o[0] | in.o[1] << 8).c_str(), "y_");
     if (io)
         o << " if (machine.mdma_mask) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
-    if (opt_.precise) {
+    if (opt_.precise && !opt_.port) {
         o << " if (budget <= 0) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
         if (io) {
             /* the dispatcher has only the interrupt lines to look at: a
@@ -1540,33 +1550,64 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     o << "\n";
 }
 
-/* A backward branch over a body that only reads and tests: nothing in the
- * loop can change what it sees, so the port gives the slice back. */
+// Keep the sound mailbox, read-to-clear status and indirect I/O on the
+// live bus. A RAM poll may yield; an unknown address uses SNES_PORT_TURN.
 bool Emitter::port_wait_loop(const Ins& br) const {
+    namespace pat = m0::patterns;
+    constexpr unsigned A = 1, X = 2, Y = 4;
+    pat::Loop loop;
+    loop.register_wait = true;
     uint32_t at = br.target;
-    for (int n = 0; n < 16; n++) {
-        if (at == br.addr) return true;
+    while (at != br.addr) {
+        if (loop.body.size() >= 15) return false;
         auto p = ins_.find(Key{at, br.ctx});
         if (p == ins_.end()) return false;
         const Ins& in = p->second;
+        if (!in.falls || in.breaks || (in.dynamic && at != br.target)) return false;
+        pat::Ins d;
+        d.at = at;
         const Op op = in.info.op;
-        if (!in.falls || in.breaks ||
-            !(op == Op::lda || op == Op::ldx || op == Op::ldy || op == Op::and_ || op == Op::ora ||
-              op == Op::eor || op == Op::cmp || op == Op::cpx || op == Op::cpy || op == Op::bit))
-            return false;
+        const bool index = op == Op::ldx || op == Op::ldy || op == Op::cpx || op == Op::cpy;
+        switch (op) {
+        case Op::lda: case Op::ldx: case Op::ldy:
+            d.reg_write = op == Op::lda ? A : op == Op::ldx ? X : Y;
+            d.alu = pat::Alu::copy;
+            break;
+        case Op::and_: case Op::ora: case Op::eor:
+            d.reg_read = d.reg_write = A;
+            d.alu = op == Op::eor ? pat::Alu::other : pat::Alu::logic;
+            break;
+        case Op::cmp: case Op::cpx: case Op::cpy: case Op::bit:
+            d.reg_read = op == Op::cpx ? X : op == Op::cpy ? Y : A;
+            d.alu = pat::Alu::compare;
+            break;
+        default: return false;
+        }
+        if (in.info.mode != Mode::imm) {
+            auto& m = d.mem[0];
+            m.read = true;
+            m.width = (index ? ctx_x(in.ctx) : ctx_m(in.ctx)) ? 1 : 2;
+            switch (in.info.mode) {
+            case Mode::dp: m.address = (ctx_d(in.ctx) + in.o[0]) & 0xffff; break;
+            case Mode::abs: m.address = ctx_dbr(in.ctx) << 16 | in.o[0] | in.o[1] << 8; break;
+            case Mode::long_: m.address = in.o[0] | in.o[1] << 8 | in.o[2] << 16; break;
+            default: return false;
+            }
+            const unsigned last = m.address + m.width - 1;
+            if ((m.address >= 0x7e0000 && last <= 0x7fffff) ||
+                (!(m.address & 0x400000) && (m.address & 0xffff) + m.width <= 0x2000))
+                m.nature = pat::Nature::ram;
+            else return false;
+        }
+        loop.body.push_back(d);
         at = (at & 0xFF0000u) | (in.next & 0xFFFFu);
     }
-    return false;
-}
-
-/* The port counts no cycles: drop the debits and the budget checks from a
- * region's text, and turn the idle spins into waits. */
-static std::string port_text(const std::string& code) {
-    static const std::regex spin("budget = SNES_SPIN\\([^;]*;");
-    static const std::regex check(" ?if \\(budget <= 0\\) (\\{[^{}]*\\}|goto out;)");
-    static const std::regex debit(" ?budget -= [^;]*;");
-    return std::regex_replace(
-        std::regex_replace(std::regex_replace(code, spin, "SNES_PORT_WAIT();"), check, ""), debit, "");
+    pat::Ins end;
+    end.at = br.addr;
+    end.target = br.target;
+    end.flow = br.code == 0x80 ? pat::Flow::jump : pat::Flow::cond;
+    loop.body.push_back(end);
+    return pat::analyse(loop).kind == pat::Kind::wait_event;
 }
 
 void Emitter::emit_region(std::ostream& out, int r) {
@@ -1587,7 +1628,7 @@ void Emitter::emit_region(std::ostream& out, int r) {
         const Ins& in = ins_.at(keys[i]);
         if (in.label) {
             o << "L_" << hex(in.addr, 6) << ":";
-            if (!opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.addr) << "; goto out; }";
+            if (!opt_.precise && !opt_.port) o << " if (budget <= 0) { pc_ = " << hex(in.addr) << "; goto out; }";
             o << "\n";
         }
         emit_ins(o, in);
@@ -1606,7 +1647,7 @@ void Emitter::emit_region(std::ostream& out, int r) {
     o << "out:\n    SNES_SAVE(); machine.cpu.pc = pc_; return budget;\n"
       << "chain:\n    SNES_SAVE(); machine.cpu.pc = pc_; snes_gen_next = ni; return budget;\n"
       << "dyn:\n    SNES_SAVE(); machine.cpu.pc = pc_; return budget;\n}\n";
-    out << (opt_.port ? port_text(o.str()) : o.str());
+    out << o.str();
 }
 
 std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& stats) {
@@ -1641,6 +1682,12 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
                 stats.waits++;
                 char row[80];
                 std::snprintf(row, sizeof row, "%06x -> %06x self-branch", in.addr, in.target);
+                stats.wait_rows.emplace_back(row);
+            } else if (is_branch(in.info.op, in.info.mode) && in.has_target &&
+                       in.target < in.addr && port_wait_loop(in)) {
+                stats.waits++;
+                char row[80];
+                std::snprintf(row, sizeof row, "%06x -> %06x wait_event", in.addr, in.target);
                 stats.wait_rows.emplace_back(row);
             } else if (in.info.op == Op::jmp && in.info.mode == Mode::abs &&
                        in.has_target && (in.target & 0xFFFFu) == (in.addr & 0xFFFFu)) {

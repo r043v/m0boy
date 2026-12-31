@@ -318,6 +318,41 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
+### Pause de reprise après E8 et pendant E5
+
+- Travail dans `/home/m/dev/m0boy-wt/e4sm83`, HEAD détachée depuis `714ac8b1`.
+  E8 enregistrée dans `14cacdfd`. La première série CTest a rencontré des hôtes
+  absents et une réédition de liens concurrente. Après relance, cinq tests passent
+  (ci-dessous). Vérifier la fin de `tests/test_ws_e2e.py` dans `build/ws.log`
+  avec la copie stable `build/bin/m0e8`.
+- **E5 en cours.** Le 65816 émet les débits, contrôles et attentes selon le mode,
+  sans réécriture du C par expression régulière. L’analyse commune examine les opérations
+  sur registres et les lectures directes de WRAM, largeur comprise. Les lectures indirectes,
+  indexées ou matérielles restent sur le chemin ordinaire avec la soupape du portage.
+  Le relevé inclut les boucles `wait_event`. Le SPC700 partage la fin de branche et
+  la décision d’appeler `smp_shutdown_check` selon son opcode. Les adresses de lecture
+  des ports et temporisateurs, les opérandes vivants et la cadence restent au moteur son.
+- Coordination avec `docs/platform/snes/PLAN-PORTAGE-SON.fr.md` en lecture seule.
+  La branche locale `main` à `e54f240c` comporte onze commits absents du point de départ,
+  dont les attentes d’écho et les transferts directs. Vérification d’application du diff
+  SNES à un contexte de ligne réussie (`git diff -U1`, `git apply --check -C1`).
+  Aucun essai intégré de ces deux historiques. Ne pas écraser le travail local.
+- **Résultats au point de pause.** Compilation et `snes_audio` réussis. Génération
+  vérifiée séparément pour RAM, $4210, $2140 et EOR porté entre tours. Seule la RAM
+  produit une attente dans ces quatre cas. Reprendre par les journaux `build/e5.log`
+  (CTest initial), `build/e5quick.log` (test de portage actualisé, sans LTO, O0)
+  et `build/spx.log` (Dr. Mario Japon NP, 600 trames, pilote complet puis deux
+  couvertures partielles, `/tmp/spx_results/drmario.spx`). Ces derniers résultats
+  restent à confirmer. Reconstruire `m0recomp` avant la validation finale, puis
+  relancer `ctest --test-dir build -R '^(snes_port_end_to_end|snes_audio)$' --output-on-failure`.
+- **E9 reste ouverte.** Aucun décompte validé ni raccourci ajouté. Après E5, compter
+  les sites et leur activité sur les sept jeux de `/run/media/m/Windows/deepeel-data/patterns-corpus`.
+  Brouillon de mesure hors dépôt `/tmp/e9m0measure/count.py`, non exécuté, limité aux
+  formes indexées courtes. Produire les couvertures de jeu avec compteurs et vérifier
+  les contextes de banque avant toute conclusion. Sans gain mesurable, documenter
+  l’abandon. Ne pas entreprendre E2, E3 ni E10.
+
+
 - **E8, base 714ac8b1.** DOS et V30MZ partagent le parcours des régions contiguës.
   DOS garde la comparaison dynamique des registres. Sur WonderSwan les groupes AND/OR
   08–0B et 20–23 exigent ModRM registre, comme le résultat effectif des anciens tests.
@@ -335,7 +370,7 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 - **E4 faite** (GB et GBC). Les quatre relevés et le C généré sont identiques à la référence.
   Vérification : `ctest --test-dir build -R '^(patterns|gb_port_end_to_end)$' --output-on-failure`.
-  Prochaine étape dans l’ordre du plan : E5, après coordination avec le plan son.
+
 
 - **E0a et E0b faits** (6502) : `--no-pattern` appliqué à l'émission (NES, PC Engine), `m0::port_spin` commun et
   ajouté au NES, banque dans le relevé, faux positifs PC Engine exclus (tests de portage NES et PCE réussis). Sur le

@@ -86,7 +86,21 @@ def wait_loop(cli, root):
     cov = root / 'wait.cov'
     run(sb / 'seed_host', rom, '--frames', '40', '--interp', '--coverage', cov)
     pp, hp, report = build(cli, root, 'port', rom, cov, ['--snes-port'])
+    assert 'wait_event' in (pp / 'snes_waits.txt').read_text()
     assert 'SNES_PORT_WAIT' in (pp / 'src' / 'snes_gen.c').read_text(), 'wait loop not recognised'
+    for tag, body in [('ram', [0xad, 0x10, 0x00]), ('status', [0xad, 0x10, 0x42]),
+                      ('mailbox', [0xad, 0x40, 0x21]), ('toggle', [0x49, 1])]:
+        data = bytearray(rom.read_bytes())
+        data[:len(body) + 2] = bytes(body + [0xf0, 254 - len(body)])
+        variant = root / (tag + '.sfc')
+        variant.write_bytes(data)
+        heads = root / (tag + '.cov')
+        heads.write_text(cov.read_text().splitlines()[0] + '\n' + ''.join(
+            f'00 {i:04x} 21 5 @{0x8000+i:06x} ~300000000\n' for i in [0, len(body)]))
+        project = root / tag
+        run(cli, '--system', 'snes', variant, '--target', 'desktop', '--snes-port',
+            '--coverage', heads, '-o', project)
+        assert ('wait_event' in (project / 'snes_waits.txt').read_text()) == (tag == 'ram')
     run(sb / 'seed_host', rom, '--frames', '40', '--interp', '--capture', root / 'interp.ppm')
     run(hp, rom, '--frames', '40', '--capture', root / 'port.ppm')
     a, b = (root / 'interp.ppm').read_bytes(), (root / 'port.ppm').read_bytes()
