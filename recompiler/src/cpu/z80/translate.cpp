@@ -47,6 +47,7 @@ struct Ins {
     bool sync_forced = false;        ///< ... where flags are live: they are kept
     bool port_wait = false;          ///< branch closing an I/O/status polling loop (port)
     bool port_spin = false;          ///< backward branch of a loop that may wait for the machine (port)
+    unsigned delay_cycles = 0;       ///< one lap of a pure delay loop, closed by this branch (port)
     unsigned sync_run = 0;           ///< T-states since a sync on the forward jumps here
     uint8_t live_in = 0, live_out = 0;
     uint16_t next() const { return static_cast<uint16_t>(addr + d.length); }
@@ -95,6 +96,17 @@ std::string port_spin(uint16_t target) {
     char text[120];
     std::snprintf(text, sizeof text, "if (++spin_ >= 1024u) { spin_ = 0; if (sg_gen_port_wait(0x%04x)) return; }", target);
     return text;
+}
+
+/* Registers only: no memory, no port, no interrupt control. */
+bool register_only(const z80_decoded_t& d) {
+    if (d.group != 0 || d.index) return false;
+    const unsigned op = d.opcode, x = op >> 6, y = (op >> 3) & 7, z = op & 7;
+    if (x == 1) return y != 6 && z != 6;
+    if (x == 2) return z != 6;
+    if (x == 3) return z == 6; /* ALU A,n */
+    if (op == 0x00 || z == 3 || z == 7 || (op & 0xCF) == 0x09 || (op & 0xCF) == 0x01) return true;
+    return (z == 4 || z == 5 || z == 6) && y != 6;
 }
 
 std::string cond_expr(unsigned cc) {
@@ -947,6 +959,8 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (opt_.port && in.port_wait)
             o << "        if (sg_gen_line_wait(" << hex(in.target) << ")) return;\n";
         if (in.port_spin) o << "        " << port_spin(in.target) << "\n";
+        if (in.delay_cycles)
+            o << "        if (sg_gen_port_delay(" << in.delay_cycles << "u, " << hex(in.target) << ")) return;\n";
         o << poll_skip(in);
         transfer(o, in, in.target, in.target_dest);
         o << "    }\n";
@@ -1248,11 +1262,30 @@ void Emitter::detect_port_waits() {
             const unsigned op = cur->d.opcode;
             const bool fixed = (cur->d.group == 0 && (op == 0x22 || op == 0x32)) ||   /* LD (nn),HL / A */
                                (cur->d.group == 2 && (op & 0xCF) == 0x43);            /* LD (nn),rr */
-            if (cur->writes && !fixed) break;
-            if (cur->flow != Flow::Seq && cur->flow != Flow::JumpCond && cur->flow != Flow::Ei) break;
+            /* a call only pushes its return address: a loop may wait around one */
+            const bool call = cur->flow == Flow::Call || cur->flow == Flow::CallCond;
+            if (cur->writes && !fixed && !call) break;
+            if (!call && cur->flow != Flow::Seq && cur->flow != Flow::JumpCond && cur->flow != Flow::Ei) break;
             cur = find(cur->next_dest.loc);
         }
         if (ok) br.port_spin = true;
+    }
+    /* A loop on registers only is a delay the game means: it lasts as long as
+     * on the machine, without spinning's jumps to the next event. */
+    for (auto& [a, br] : ins_) {
+        (void)a;
+        if (!br.port_spin || (br.flow != Flow::JumpCond && br.flow != Flow::Djnz)) continue;
+        const Ins* cur = find(br.target_dest.loc);
+        unsigned cycles = 0;
+        for (int n = 0; cur && n < 64 && cur->loc != br.loc; n++) {
+            if (cur->flow != Flow::Seq || !register_only(cur->d)) break;
+            cycles += cur->cycles;
+            cur = find(cur->next_dest.loc);
+        }
+        if (cur && cur->loc == br.loc) {
+            br.delay_cycles = cycles + br.taken;
+            br.port_spin = false;
+        }
     }
     /* self-jump waits are already catalogued by the emitter */
     for (auto& [a, in] : ins_) {

@@ -171,6 +171,16 @@ static inline int sg_gen_line_wait(uint16_t pc)
     return sg_event(pc);
 }
 
+/* One lap of a delay loop: its time passes; nonzero when control left pc. */
+static inline int sg_gen_port_delay(uint32_t cycles, uint16_t pc)
+{
+    Z80_CYC += cycles;
+    if ((int32_t)(Z80_NEXT - Z80_CYC) > 0) return 0;
+    sg_sync();
+    if (machine.stop) return 1;
+    return sg_event(pc);
+}
+
 /* Wait: jump to the next hardware event and let the interrupt entry run;
  * nonzero when control left pc. */
 static inline int sg_gen_port_wait(uint16_t pc)
