@@ -872,6 +872,26 @@ static bool lcd_copy(const S3c2400Bus *bus, const LcdLine *line, uint32_t *words
     return true;
 }
 
+#ifndef M0_GP32_EXTERNAL_RAM
+/* Compare the actual palette on each row, including after state loads or
+   direct HLE writes. No invalidation hooks or machine state are needed. */
+static const uint32_t *lcd_colors(const S3c2400 *s)
+{
+#ifdef M0_GP32_ONE_MACHINE
+    static uint32_t raw[256], argb[256];
+#else
+    static _Thread_local uint32_t raw[256], argb[256];
+#endif
+    /* Every converted entry is opaque, even for an all-zero palette. */
+    if (!argb[0] || memcmp(raw, s->palette, sizeof raw)) {
+        memcpy(raw, s->palette, sizeof raw);
+        for (unsigned i = 0; i < 256; ++i)
+            argb[i] = color(raw[i]);
+    }
+    return argb;
+}
+#endif
+
 static void lcd_scanline(const S3c2400 *s, unsigned y, uint32_t *pixels)
 {
     LcdLine line = lcd_line(s->lcd, y);
@@ -886,8 +906,14 @@ static void lcd_scanline(const S3c2400 *s, unsigned y, uint32_t *pixels)
         const uint8_t *bytes = (const uint8_t *)words;
         unsigned lane = 3 ^ line.lanes;
         if (line.bits == 8) {
+#ifdef M0_GP32_EXTERNAL_RAM
             for (unsigned x = 0; x < line.count; ++x)
                 pixels[x] = color(s->palette[bytes[x ^ lane]]);
+#else
+            const uint32_t *palette = lcd_colors(s);
+            for (unsigned x = 0; x < line.count; ++x)
+                pixels[x] = palette[bytes[x ^ lane]];
+#endif
         } else {
             for (unsigned x = 0; x < line.count; ++x) {
                 unsigned high = (2 * x) ^ lane;

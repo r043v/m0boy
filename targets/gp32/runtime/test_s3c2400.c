@@ -286,6 +286,16 @@ static void test_lcd_capture(S3c2400 *s, Events *events)
     }
     /* Indexed rows share one palette row until the palette changes. */
     write_register(s, 0x14a00000, (11u << 1) | (3u << 5) | 1);
+    /* An unchanged row must reflect palette edits, including a return to black. */
+    memset(s->palette, 0, sizeof s->palette);
+    s3c2400_screen(s, s->pixels);
+    assert(s->pixels[0] == 0xff000000u);
+    for (unsigned i = 0; i < 256; ++i) s->palette[i] = 0xffff;
+    s3c2400_screen(s, s->pixels);
+    assert(s->pixels[0] == 0xffffffffu);
+    memset(s->palette, 0, sizeof s->palette);
+    s3c2400_screen(s, s->pixels);
+    assert(s->pixels[0] == 0xff000000u);
     s->palette[7] = 0x1234;
     uint64_t frame = s->frames;
     for (unsigned step = 0; step < 100 && s->frames < frame + 2; ++step)
