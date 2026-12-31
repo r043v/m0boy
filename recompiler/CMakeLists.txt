@@ -69,6 +69,8 @@ add_library(m0recomp_core STATIC
     src/cpu/z80/ram_code.cpp
     src/system/pico8/generator.cpp
     src/cpu/m6502/translator.cpp
+    src/cpu/m6502/patterns.cpp
+    src/patterns/loop.cpp
     src/system/nes/emitter.cpp
     src/system/nes/generator.cpp
     src/system/pce/generator.cpp

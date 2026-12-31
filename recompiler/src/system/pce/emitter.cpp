@@ -9,6 +9,7 @@
  * target called directly, constant registers as native helpers, waits as
  * exits to the line-event driver, and no cycle accounting. */
 #include "m0boy/patterns.h"
+#include "m0boy/cpu/m6502/patterns.h"
 #include "m0boy/pce_emitter.h"
 #include "m0boy/call.h"
 #include "m0boy/cpu/m6502/translator.h"
@@ -216,26 +217,6 @@ bool PcePlatform::poll_head(const Ins& head) const {
     return (b->second.code == 0xF0 || b->second.code == 0xD0) && b->second.target == head.addr;
 }
 
-/* What makes a loop more than a wait: a write to memory (INC, shifts, the
- * stack, SET turning the next ALU operation into one) or a register that
- * counts the laps (DEX in a delay loop). One lap per event would change it. */
-static bool changes_state(const Ins& in) {
-    switch (in.info.shape) {
-    case Shape::store: case Shape::flow: case Shape::block: case Shape::tam: case Shape::tma:
-    case Shape::stv: case Shape::rmbsmb: case Shape::tsbtrb: case Shape::incdec: case Shape::shift:
-        return true;
-    default: break;
-    }
-    switch (in.info.op) {
-    case Op::inx: case Op::dex: case Op::iny: case Op::dey: case Op::ina: case Op::dea:
-    case Op::pha: case Op::php: case Op::phx: case Op::phy:
-    case Op::pla: case Op::plp: case Op::plx: case Op::ply:
-    case Op::sxy: case Op::sax: case Op::say: case Op::set:
-        return true;
-    default: return false;
-    }
-}
-
 /* Recognise simple polling loops (a backward branch whose straight-line body
  * only reads and tests) and the JMP to itself. */
 void PcePlatform::detect_waits() {
@@ -248,30 +229,32 @@ void PcePlatform::detect_waits() {
                       in.addr, in.target, what);
         wait_rows_.emplace_back(text);
     };
+    namespace mp = m0::patterns;
+    const NatureOf nature = [this](const Ins& in, uint16_t at) {
+        const Win w = win(in.ctx, at);
+        return w == Win::bus ? mp::Nature::device_stable : w == Win::rom ? mp::Nature::rom : mp::Nature::ram;
+    };
     for (const auto& [key, br] : view_->ins) {
         const Op bop = br.info.op;
         if (!is_branch(bop) && bop != Op::bbr && bop != Op::bbs) continue;
         if (!br.has_target || br.target >= br.addr) continue;
-        uint16_t at = br.target;
-        bool ok = true, saw_read = false, closed = false;
-        for (int n = 0; n < 24; n++) {
-            const Ins* in = view_->find(at, br.ctx);
-            if (!in) { ok = false; break; }
-            if (in == &br) { closed = true; break; }
-            /* a dynamic entry is fine: an interrupt return lands on the head */
-            if (!in->falls || in->has_target) { ok = false; break; }
-            if (changes_state(*in)) { ok = false; break; }
-            const Shape sh = in->info.shape;
-            const Mode md = in->info.mode;
-            if ((sh == Shape::load || sh == Shape::cmp || sh == Shape::bit ||
-                 sh == Shape::logic || sh == Shape::arith) &&
-                (md == Mode::zp || md == Mode::abs))
-                saw_read = true;
-            if (in->next <= at) { ok = false; break; }
-            at = in->next;
-            if (at > br.addr) { ok = false; break; }
+        mp::Loop loop;
+        if (!loop_of(*view_, br, br.ctx, nature, loop)) continue;
+        loop.port = true;
+        const mp::Motif m = mp::analyse(loop);
+        /* the PC Engine's own limits: a straight body that stores nothing and
+         * reads a fixed address. may_wait is a wait that churns registers (a
+         * random seed) while its exit still hangs on a watched read. */
+        bool straight = true, stores = false, fixed_read = false;
+        for (size_t i = 0; i + 1 < loop.body.size(); i++) {
+            const mp::Ins& in = loop.body[i];
+            straight &= in.flow == mp::Flow::seq && in.effect == mp::Effect::none;
+            stores |= in.mem[0].write;
+            fixed_read |= in.mem[0].read && !in.mem[0].address_regs && in.mem[0].nature != mp::Nature::runtime;
         }
-        if (ok && closed && saw_read && m0::pattern_on("wait_event")) {
+        const bool proved = (m.kind == mp::Kind::wait_event || m.kind == mp::Kind::wait_timed) && !m.guard;
+        const bool churn = m.kind == mp::Kind::may_wait && m.exit_watched && m0::pattern_on("wait_event");
+        if (straight && !stores && fixed_read && (proved || churn)) {
             waits_.insert(key);
             row(br, "poll io/status");
         }

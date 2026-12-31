@@ -12,6 +12,8 @@
 namespace m0::patterns {
 
 enum class Flow : uint8_t { seq, jump, cond, call, ret, stop, other };
+/* logic: AND and OR only, which reach their fixed point in one lap on stable
+ * memory; XOR is `other` */
 enum class Alu : uint8_t { none, copy, add, sub, logic, compare, bit, shift, other };
 /* dec_nonzero: decrement-and-branch in one instruction (DJNZ, DBRA, LOOP) */
 enum class Cond : uint8_t { none, zero, nonzero, minus, plus, carry, no_carry, overflow, no_overflow, dec_nonzero };
@@ -48,6 +50,8 @@ struct Motif {
     uint64_t counters = 0;     /* registers carried from one lap to the next */
     int32_t step = 0;          /* of the delay counter: +1 or -1 */
     std::vector<size_t> reads; /* body indices of the watched reads */
+    /* every conditional branch is decided by a read of memory, not by a count */
+    bool exit_watched = false;
     const char* refusal = nullptr; /* why there is no proved shortcut */
 };
 

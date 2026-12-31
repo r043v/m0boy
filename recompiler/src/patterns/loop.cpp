@@ -55,8 +55,12 @@ Motif prove(const Loop& l) {
         written |= in.reg_write;
         if (!skippable(l, i)) defined |= in.reg_write;
     }
-    /* what a skipped write leaves is last lap's */
-    const uint64_t carried = live_in & written;
+    /* what a skipped write leaves is last lap's; a register only ANDed and
+     * ORed settles in one lap */
+    uint64_t moving = 0;
+    for (const Ins& in : l.body)
+        if (in.alu != Alu::logic) moving |= in.reg_write;
+    const uint64_t carried = live_in & written & moving;
 
     size_t timed = 0;
     for (size_t i = 0; i < l.body.size(); i++)
@@ -138,6 +142,21 @@ bool may_wait(const Loop& l) {
     return true;
 }
 
+bool exits_watched(const Loop& l) {
+    auto watched = [](const Ins& in) {
+        for (const MemAccess& a : in.mem)
+            if (a.read && a.nature != Nature::rom) return true;
+        return false;
+    };
+    for (size_t b = 0; b < l.body.size(); b++) {
+        if (l.body[b].flow != Flow::cond || watched(l.body[b])) continue;
+        size_t i = b;
+        while (i > 0 && !(l.body[i - 1].reg_write & l.body[b].reg_read & l.flags)) i--;
+        if (i == 0 || !watched(l.body[i - 1])) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 const char* kind_name(Kind kind) {
@@ -148,6 +167,7 @@ const char* kind_name(Kind kind) {
 
 Motif analyse(const Loop& loop) {
     Motif m = prove(loop);
+    m.exit_watched = exits_watched(loop);
     if (m.kind != Kind::none && !pattern_on(kind_name(m.kind))) {
         m.kind = Kind::none;
         m.refusal = "switched off";

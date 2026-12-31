@@ -8,6 +8,7 @@
  * target called directly, constant registers as native helpers, waits as
  * exits to the frame-event driver, and no cycle accounting. */
 #include "m0boy/patterns.h"
+#include "m0boy/cpu/m6502/patterns.h"
 #include "m0boy/nes_emitter.h"
 #include "m0boy/call.h"
 #include "m0boy/cpu/m6502/translator.h"
@@ -271,31 +272,28 @@ void NesPlatform::detect_waits() {
     waits_.clear();
     wait_rows_.clear();
     if (!opt_.port) return;
-    auto reads_only = [](Op op) {
-        return op == Op::lda || op == Op::ldx || op == Op::ldy || op == Op::and_ || op == Op::ora ||
-               op == Op::eor || op == Op::cmp || op == Op::cpx || op == Op::cpy || op == Op::bit;
-    };
     auto row = [&](const Ins& in, const char* what) {
         char text[96];
         std::snprintf(text, sizeof text, "%02x %04x -> %04x %s", unsigned(in.bank), in.addr, in.target, what);
         wait_rows_.emplace_back(text);
     };
+    namespace mp = m0::patterns;
+    const NatureOf nature = [](const Ins&, uint16_t at) {
+        if (at < 0x2000u || (at >= 0x6000u && at < 0x8000u)) return mp::Nature::ram;
+        /* reading $2002 clears the vblank bit, which a spinning poll reads 0 */
+        if (at == 0x2002u) return mp::Nature::device_stable;
+        return at >= 0x8000u ? mp::Nature::rom : mp::Nature::unknown;
+    };
     for (const auto& [k, br] : view_->ins) {
         if (!is_branch(br.info.op) || !br.has_target || br.target >= br.addr) continue;
-        uint16_t at = br.target;
-        const uint8_t bank = ctx_to(at, br.bank);
-        bool ok = false, polls = false;
-        for (int n = 0; n < 32; n++) {
-            const Ins* in = view_->find(at, bank);
-            if (!in) break;
-            if (in == &br) { ok = true; break; }
-            if (!in->falls || !reads_only(in->info.op) || waits_.count(Key{in->addr, in->ctx})) break;
-            /* the PPU status register: VBlank / sprite 0 */
-            if (in->info.mode == Mode::abs && (in->o[0] | (in->o[1] << 8)) == 0x2002) polls = true;
-            at = in->next;
-            if (at > br.addr) break;
-        }
-        if (ok && polls && m0::pattern_on("wait_event")) {
+        mp::Loop loop;
+        if (!loop_of(*view_, br, ctx_to(br.target, br.bank), nature, loop)) continue;
+        const mp::Motif m = mp::analyse(loop);
+        if (m.kind != mp::Kind::wait_event && m.kind != mp::Kind::wait_timed) continue;
+        /* the NES's own limit: the PPU status register, VBlank or sprite 0 */
+        bool polls = false;
+        for (const size_t i : m.reads) polls |= loop.body[i].mem[0].address == 0x2002u;
+        if (polls) {
             waits_.insert(k);
             row(br, "poll $2002");
         }

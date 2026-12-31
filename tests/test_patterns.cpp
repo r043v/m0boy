@@ -75,12 +75,21 @@ int main() {
     /* a counter beside a poll: the poll alone decides */
     CHECK(analyse(loop({count(0, X, Alu::add), load(1, Nature::ram), branch(2, 0)})).kind == Kind::wait_counted);
     CHECK(refused(loop({load(0, Nature::ram), count(1, X, Alu::sub), branch(2, 0)}), "counter decides an exit"));
+    Ins ora = load(0, Nature::ram);
+    ora.reg_read |= A;
+    ora.alu = Alu::logic;
+    CHECK(analyse(loop({ora, branch(1, 0)})).kind == Kind::wait_event);
+    ora.alu = Alu::other; /* XOR: a new value every lap */
+    CHECK(analyse(loop({ora, branch(1, 0)})).kind == Kind::none);
     /* a write skipped by an internal branch is carried */
     CHECK(refused(loop({load(0, Nature::ram), branch(1, 3), plain(2, 0, X), plain(3, X, 0), branch(4, 0)}),
                   "carried value that is not a plain counter"));
 
     CHECK(analyse(loop({load(0, Nature::unknown), branch(1, 0)}, true)).kind == Kind::may_wait);
     CHECK(analyse(loop({load(0, Nature::ram), store(1, X), branch(2, 0)}, true)).kind == Kind::none);
+
+    CHECK(analyse(poll).exit_watched);
+    CHECK(!analyse(loop({load(0, Nature::ram), count(1, X, Alu::sub), branch(2, 0)}, true)).exit_watched);
 
     struct Veto : Platform {
         bool accept(const Motif&) const override { return false; }
