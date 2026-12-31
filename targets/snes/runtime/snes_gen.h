@@ -64,17 +64,22 @@ void snes_gen_port_wait_note(void);
 #ifdef SNES_SMP_NATIVE
 uint8_t snes_gen_sound_access(uint32_t at, int send, uint8_t value, uint32_t *slow);
 #define snes_gen_sound_send(at, v, s) ((void)snes_gen_sound_access(at, 1, v, s))
-#define SNES_SOUND_READ(at) snes_gen_sound_access(at, 0, (uint8_t)a_, &slow_)
+#define SNES_SOUND_READ(at, expected) snes_gen_sound_access(at, 0, (uint8_t)(expected), &slow_)
 #else
 #define snes_gen_sound_send snes_gen_port_wr_s
-#define SNES_SOUND_READ(at) SNES_RD(at)
+#define SNES_SOUND_READ(at, expected) SNES_RD(at)
 #endif
 /* Recheck the mailbox at CPU speed. Yielding the whole window after
  * every failed poll compounds the delay over a long upload. */
-#define SNES_SOUND_ACK(pc, at, cmp_limit, br_limit, taken) do { \
+#define SNES_SOUND_ACK(pc, at, wide, cmp_limit, br_limit, taken) do { \
     if (budget <= (cmp_limit)) { snes_port_step_pending = 1; pc_ = (uint16_t)(pc); goto out; } \
     machine.cpu.mdr = 0x21; SNES_FETCH_IO(pc, 3u); SNES_NOW(); \
-    SNES_CMP8(a_, SNES_SOUND_READ(at)); budget -= 4; \
+    const uint8_t lo_ack_ = SNES_SOUND_READ(at, a_); \
+    if (wide) { \
+        const uint8_t hi_ack_ = SNES_SOUND_READ((at) + 1u, a_ >> 8); \
+        SNES_CMP16(a_, (lo_ack_ | (hi_ack_ << 8))); \
+    } else { SNES_CMP8(a_, lo_ack_); } \
+    budget -= 4 + (wide); \
     if (machine.mdma_mask) { pc_ = (uint16_t)((pc) + 3); goto out; } \
     if (budget <= (br_limit)) { snes_port_step_pending = 1; pc_ = (uint16_t)((pc) + 3); goto out; } \
     machine.cpu.mdr = 0xfb; SNES_FETCH((pc) + 3, 2u); \

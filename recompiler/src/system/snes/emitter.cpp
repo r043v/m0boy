@@ -1546,7 +1546,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
 /* The echo handshake is independent of the command vocabulary. Require
  * an exact CMP A,port0 / BNE back in the same 8-bit context. */
 bool Emitter::sound_ack(uint32_t addr, uint64_t ctx) const {
-    if (!opt_.port || !ctx_m(ctx) || (ctx_dbr(ctx) & 0x40) || (addr & 0xffff) > 0xfffb)
+    if (!opt_.port || (ctx_dbr(ctx) & 0x40) || (addr & 0xffff) > 0xfffb)
         return false;
     auto c = ins_.find(Key{addr, ctx}), b = ins_.find(Key{addr + 3, ctx});
     if (c == ins_.end() || b == ins_.end()) return false;
@@ -1656,7 +1656,7 @@ void Emitter::emit_region(std::ostream& out, int r) {
                 const bool cross = ctx_e(in.ctx) && ((br.next ^ in.addr) & 0xff00u);
                 o << "    SNES_SOUND_ACK(" << hex24(in.addr) << "u, "
                   << hex24((uint32_t(ctx_dbr(in.ctx)) << 16) | 0x2140) << "u, "
-                  << max_cost(in) / 6 << ", " << max_cost(br) / 6 << ", " << (cross ? 4 : 3) << ");\n";
+                  << (ctx_m(in.ctx) ? 0 : 1) << ", " << max_cost(in) / 6 << ", " << max_cost(br) / 6 << ", " << (cross ? 4 : 3) << ");\n";
                 if (last) o << "    " << go(br, br.next) << "\n";
                 ++i;
                 continue;

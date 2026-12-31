@@ -1674,13 +1674,13 @@ uint8_t snes_gen_sound_access(uint32_t at, int send, uint8_t value, uint32_t *sl
     else snes_virt_read_begin(&machine.cpu, at, clocks);
     machine.cpu.slow += clocks - 6u;
     if (send) machine.cpu.mdr = value;
-    const uint8_t reply = snes_sound_exchange(send, value);
+    const uint8_t reply = snes_sound_exchange(at & 1u, send, value);
     if (send) {
-        SNES_SINK(io, 0x2140, value, 1);
+        SNES_SINK(io, (uint16_t)at, value, 1);
         ++snes_sound_sends;
     } else {
         machine.cpu.mdr = reply;
-        SNES_SINK(io, 0x2140, reply, 0);
+        SNES_SINK(io, (uint16_t)at, reply, 0);
         snes_virt_read_end(&machine.cpu, clocks);
         ++snes_sound_polls;
         snes_sound_matches += reply == value;

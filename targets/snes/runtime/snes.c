@@ -235,14 +235,14 @@ static void snes_apu_sync_access(int write) {
 
 #if defined(SNES_PORT) && defined(SNES_SMP_NATIVE)
 /* A synchronous mailbox access never lends the driver extra time. */
-uint8_t snes_sound_exchange(int send, uint8_t value) {
+uint8_t snes_sound_exchange(unsigned port, int send, uint8_t value) {
     snes_apu_sync_access(send);
     if (send) {
-        machine.smp.ports_in[0] = value;
-        snes_sound_command(0, value);
+        machine.smp.ports_in[port] = value;
+        snes_sound_command(port, value);
     }
     snes_smp_coro_grant();
-    return machine.smp.ports_out[0];
+    return machine.smp.ports_out[port];
 }
 #endif
 
