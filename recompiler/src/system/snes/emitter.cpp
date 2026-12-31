@@ -393,10 +393,10 @@ private:
     std::string go(const Ins& from, uint32_t to24) const;
     bool port_tail(const Ins& from, uint32_t to24, std::string& out) const;
     bool port_wait_loop(const Ins& br) const;
-    bool sound_send16(const Ins& in) const {
-        return opt_.port && !ctx_m(in.ctx) && in.info.op == Op::sta &&
+    bool sound_send(const Ins& in) const {
+        return opt_.port && in.info.op == Op::sta &&
                in.info.mode == Mode::abs && !(ctx_dbr(in.ctx) & 0x40) &&
-               in.o[0] == 0x40 && in.o[1] == 0x21;
+               in.o[1] == 0x21 && in.o[0] >= 0x40 && in.o[0] <= (ctx_m(in.ctx) ? 0x43 : 0x42);
     }
     bool sound_ack(uint32_t addr, uint64_t ctx) const;
     std::string ea(const Ins& in, std::string& pre) const;
@@ -556,7 +556,7 @@ void Emitter::plan() {
     }
     for (auto& [key, in] : ins_) {
         /* REP can exit a different width context just before an upload. */
-        if (opt_.precise || in.dynamic || sound_send16(in)) in.label = true;
+        if (opt_.precise || in.dynamic || sound_send(in)) in.label = true;
         if (in.has_target) mark(in.target, [&] {
             uint64_t c = key.ctx;
             if (in.info.op == Op::jml || in.info.op == Op::jsl ||
@@ -1098,14 +1098,13 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         const std::string at = ea(in, pre2);
         if (!pre2.empty()) pre += pre2;
         const bool wide = (op == Op::sta || op == Op::stz) ? !mf : !xf;
-        if (sound_send16(in)) {
-            const uint32_t w = (uint32_t(ctx_dbr(in.ctx)) << 16) | 0x2140u;
+        if (sound_send(in)) {
+            const uint32_t w = (uint32_t(ctx_dbr(in.ctx)) << 16) | 0x2100u | in.o[0];
+            if (!wide) return "snes_gen_sound_send(" + hex24(w) + "u, (uint8_t)a_, &slow_);";
             return "snes_gen_sound_send16(" + hex24(w) + "u, a_, &slow_);";
         }
         if (opt_.port && !wide && in.info.mode == Mode::abs) {
             const uint32_t w = uint32_t(ctx_dbr(in.ctx)) << 16 | (in.o[0] | in.o[1] << 8);
-            if (op == Op::sta && (w & 0xffff) == 0x2140 && sound_ack(in.next, in.ctx))
-                return "snes_gen_sound_send(" + hex24(w) + "u, (uint8_t)a_, &slow_);";
             if ((w & 0x400000u) == 0 && (w & 0xFFFFu) >= 0x2000u && (w & 0xFFFFu) < 0x6000u)
                 return "snes_gen_port_wr_s(" + hex24(w) + "u, (uint8_t)(" + value + "), &slow_);";
         }
@@ -1603,6 +1602,21 @@ void Emitter::emit_region(std::ostream& out, int r) {
      * starts inside it. Never extend across exits or context changes. */
     std::vector<bool> timed(keys.size());
     if (opt_.port) {
+        /* Preserve the time spent setting up mailbox arguments before
+         * the command strobe. Stop at unrelated operations. */
+        for (size_t j = 0; j < keys.size(); ++j) {
+            const Ins& send = ins_.at(keys[j]);
+            if (!sound_send(send) || send.o[0] == 0x40) continue;
+            timed[j] = true;
+            for (size_t k = j; k; --k) {
+                const Ins& step = ins_.at(keys[k - 1]);
+                if (step.ctx != send.ctx || step.next != keys[k].pc ||
+                    step.breaks || !step.falls) break;
+                if (step.code != 0xc8 && step.code != 0xaa && step.code != 0xb7 &&
+                    step.code != 0xe0 && step.code != 0xa9 && step.code != 0x2a) break;
+                timed[k - 1] = true;
+            }
+        }
         for (size_t j = 2; j < keys.size(); ++j) {
             const Ins& br = ins_.at(keys[j]);
             const Ins& add = ins_.at(keys[j - 2]);
@@ -1650,7 +1664,7 @@ void Emitter::emit_region(std::ostream& out, int r) {
             out << "    if (budget <= " << max_cost(in) / 6
                 << ") { snes_port_step_pending = 1; pc_ = "
                 << hex(in.addr & 0xffff) << "; goto out; }\n";
-            opt_.port = false;
+            opt_.port = sound_send(in);
             emit_ins(out, in);
             opt_.port = true;
             if (i + 1 == keys.size()) o << "    " << go(in, in.next) << "\n";
