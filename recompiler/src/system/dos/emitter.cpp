@@ -483,6 +483,9 @@ void Emitter::detect_waits() {
             const int hi = m0::patterns::region_wait(ins_, keys, r, bi, br.target, [](const Ins& b) {
                 return !b.jcc && !b.jmp && !b.call && !b.ret && pure_ins(b);
             });
+            m0::patterns::record("x86", r, keys[bi], br.target,
+                                 hi < 0 ? m0::patterns::Kind::none : m0::patterns::Kind::wait_event,
+                                 "common", "unsafe region or instruction");
             if (hi < 0) continue;
             WaitLoop w;
             w.region = r;

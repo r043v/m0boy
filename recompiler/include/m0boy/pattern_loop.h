@@ -116,6 +116,15 @@ struct Platform {
 };
 
 Motif analyse(const Loop& loop);
+/* One record per decision, including repeated visits in different passes. */
+void record(const char* cpu, uint64_t context, uint32_t from, uint32_t to,
+            Kind kind, const char* origin, const char* refusal = nullptr);
+Motif inspect(const Loop& loop, const char* cpu, uint64_t context = 0);
+bool port_poll(const Loop& loop, const char* cpu, uint64_t context,
+               bool safe, bool fixed, const char* reason);
+/* Some ports require this yield even when optional shortcuts are off. */
+bool self_yield(uint32_t pc, uint32_t target, const char* cpu, uint64_t context);
+bool self_wait(uint32_t pc, uint32_t target, const char* cpu, uint64_t context = 0);
 /* Port policy for a translator that charges register-only laps one at
  * a time. A poll whitelist is a scheduling hint, never a faithful proof. */
 struct PortStep {

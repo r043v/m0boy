@@ -195,6 +195,14 @@ int main() {
     CHECK(analyse(loop({load(0, Nature::ram), store(1, X), branch(2, 0)}, true)).kind == Kind::none);
 
     CHECK(analyse(poll).exit_watched);
+    CHECK(port_poll(poll, "test", 42, true, false, "unsafe"));
+    CHECK(!port_poll(poll, "test", 42, false, true, "unsafe"));
+    CHECK(!self_wait(2, 1, "test"));
+    CHECK(self_wait(2, 2, "test"));
+    m0::patterns_off().insert("wait_forever");
+    CHECK(!self_wait(2, 2, "test"));
+    CHECK(self_yield(2, 2, "test", 0));
+    m0::patterns_off().erase("wait_forever");
     CHECK(!analyse(loop({load(0, Nature::ram), count(1, X, Alu::sub), branch(2, 0)}, true)).exit_watched);
 
     struct Veto : Platform {

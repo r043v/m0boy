@@ -1,6 +1,7 @@
 #include "m0boy/pattern_loop.h"
 
 #include "m0boy/patterns.h"
+#include <cstdlib>
 
 namespace m0::patterns {
 namespace {
@@ -182,6 +183,50 @@ Motif analyse(const Loop& loop) {
     }
     if (m.kind == Kind::none && loop.port && pattern_on("may_wait") && may_wait(loop)) m.kind = Kind::may_wait;
     return m;
+}
+
+void record(const char* cpu, uint64_t context, uint32_t from, uint32_t to,
+            Kind kind, const char* origin, const char* refusal) {
+    static const bool enabled = std::getenv("M0_PATTERN_REPORT") != nullptr;
+    if (!enabled) return;
+    const bool accepted = kind != Kind::none;
+    std::fprintf(stderr, "pattern\t%s\t%llx\t%x\t%x\t%s\t%s\t%s\t%s\n",
+                 cpu, static_cast<unsigned long long>(context), from, to, kind_name(kind), origin,
+                 accepted ? "accepted" : "refused", accepted ? "-" : (refusal ? refusal : "no match"));
+}
+
+Motif inspect(const Loop& loop, const char* cpu, uint64_t context) {
+    Motif m = analyse(loop);
+    if (!loop.body.empty()) {
+        const auto& end = loop.body.back();
+        record(cpu, context, end.at, end.target, m.kind, "common", m.refusal);
+    }
+    return m;
+}
+
+bool port_poll(const Loop& loop, const char* cpu, uint64_t context,
+               bool safe, bool fixed, const char* reason) {
+    const auto m = inspect(loop, cpu, context);
+    const bool proved = (m.kind == Kind::wait_event || m.kind == Kind::wait_timed) && !m.guard;
+    const bool churn = m.kind == Kind::may_wait && m.exit_watched && fixed && pattern_on("wait_event");
+    if (m.kind == Kind::none) return false;
+    const bool take = safe && (proved || churn);
+    const auto& end = loop.body.back();
+    record(cpu, context, end.at, end.target, take ? m.kind : Kind::none, "platform",
+           safe ? "unsupported poll or guard" : reason);
+    return take;
+}
+
+bool self_yield(uint32_t pc, uint32_t target, const char* cpu, uint64_t context) {
+    if (pc != target) return false;
+    record(cpu, context, pc, target, Kind::wait_forever, "common");
+    return true;
+}
+
+bool self_wait(uint32_t pc, uint32_t target, const char* cpu, uint64_t context) {
+    if (pattern_on("wait_forever")) return self_yield(pc, target, cpu, context);
+    if (pc == target) record(cpu, context, pc, target, Kind::none, "common", "switched off");
+    return false;
 }
 
 Motif recognise(const Loop& loop, const Platform& platform) {

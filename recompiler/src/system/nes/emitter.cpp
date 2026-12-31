@@ -24,10 +24,7 @@ namespace m0boy::nes {
 /* The port's spin valve: m0::port_spin, plus telling the runtime that the
  * wait is a guess (nes_gen_port_spin decides how far it may skip). */
 static std::string nes_port_spin(unsigned target) {
-    char text[128];
-    std::snprintf(text, sizeof text,
-                  "if (++spin_ >= 1024u) { spin_ = 0; pc_ = 0x%04X; nes_gen_port_spin(); goto portwait; }", target);
-    return text;
+    return m0::port_spin(target, "nes_gen_port_spin(); ");
 }
 namespace {
 
@@ -295,7 +292,6 @@ void NesPlatform::detect_waits() {
         mp::Loop loop;
         if (!loop_of(*view_, br, ctx_to(br.target, br.bank), nature, loop)) continue;
         loop.port = true;
-        const mp::Motif m = mp::analyse(loop);
         /* The port runtime comes back after every interrupt and every change
          * of $2002, and the loop asks again: a wait on RAM (the NMI's flag or
          * frame counter) is as safe as a poll of $2002. Nothing is skipped
@@ -310,10 +306,8 @@ void NesPlatform::detect_waits() {
             quiet &= in.mem[0].nature == mp::Nature::ram || in.mem[0].nature == mp::Nature::rom ||
                      in.mem[0].address == 0x2002u;
         }
-        const bool proved = (m.kind == mp::Kind::wait_event || m.kind == mp::Kind::wait_timed) && !m.guard;
-        /* an indexed read under churning registers is a search, not a wait */
-        const bool churn = m.kind == mp::Kind::may_wait && m.exit_watched && fixed && m0::pattern_on("wait_event");
-        if (quiet && (polls || watched) && (proved || churn)) {
+        if (mp::port_poll(loop, "6502", br.ctx,
+                          quiet && (polls || watched), fixed, "unsafe NES read or effect")) {
             waits_.insert(k);
             row(br, polls ? "poll $2002" : "poll ram");
         }
@@ -331,8 +325,7 @@ void NesPlatform::detect_waits() {
             row(jump, "idle scan");
         }
     for (const auto& [k, in] : view_->ins)
-        if (in.info.op == Op::jmp && in.info.mode == Mode::abs && in.has_target && in.target == in.addr &&
-            m0::pattern_on("wait_forever"))
+        if (in.info.op == Op::jmp && in.info.mode == Mode::abs && in.has_target && m0::patterns::self_wait(in.addr, in.target, "6502", in.ctx))
             row(in, "self-jmp NMI");
 }
 
@@ -698,7 +691,7 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
         return false;
     }
     case Op::jmp:
-        if (in.has_target && in.target == in.addr && cycles == 3 && m0::pattern_on("wait_forever")) {
+        if (in.has_target && cycles == 3 && m0::patterns::self_wait(in.addr, in.target, "6502", in.ctx)) {
             if (opt_.port) {
                 o << "    pc_ = " << hex(in.addr) << "; goto portwait;\n";
                 return false;

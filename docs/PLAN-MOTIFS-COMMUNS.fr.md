@@ -303,7 +303,7 @@ attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec
 - [x] **E8 — SH-2, x86, V30MZ, TLCS-900, 6809.**
 - [x] **E9 — `fill` et `copy`** logiciels : d'abord compter en E0 ce que les jeux du corpus en font ; sans gain
       mesurable, l'étape est abandonnée.
-- [ ] **E10 — Bouclage.** Plus de copie propre d'un motif générique dans une cible ; les motifs propres restent, rangés
+- [x] **E10 — Bouclage.** Plus de copie propre d'un motif générique dans une cible ; les motifs propres restent, rangés
       et déclarés par leur plateforme ; rapport commun « motifs reconnus / refusés », avec leur origine (commun ou
       plateforme) ; `AGENTS.md` : un motif générique s'ajoute à la base, un motif propre à sa plateforme.
 
@@ -318,8 +318,9 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
-- **E3 migrée** et bilan E2–E3 consigné en fin de journal. Après E0c et la pause,
-  poursuivre par E10 puis les mesures par cible.
+- **E3 migrée** et bilan E2–E3 consigné en fin de journal. E0c et E10 terminées.
+  À la reprise, mesurer les gains par portage et classer les sites de soupape par
+  coût dynamique avant de traiter le premier de chaque cible.
 
 - **E7 migrée** depuis `1f34a81c`. Empreintes conservées sur cinq jeux, avec un correctif de
   compilation commun aux deux exécutions M0+. E2 NES terminée depuis (voir journal).
@@ -716,3 +717,37 @@ Limites du corpus. Aucun fichier pilote SPX du test Dr. Mario retrouvé dans les
 locales examinées pour cette archive. E5 conserve son résultat historique. Les machines
 E8 et les autres variantes sans référence réelle restent à valider lors des mesures
 par cible. Une fixture ne vaut pas validation sur jeu.
+
+### 31/12/2026 — E10, décisions statiques et partage des motifs
+
+Base `22f7648c`. NES et PC Engine partagent maintenant `port_poll` pour la preuve
+sans garde et les sorties qui dépendent d’une lecture malgré les registres modifiés.
+La NES exclut toujours les recherches indexées dans ce second cas. Le contrôle
+des accès à $2002 et celui des pages HuC6280 restent dans leurs adaptateurs.
+Les sauts sur place des 6502 et du 68000 passent par `self_wait`. Le Z80 et le
+65816 conservent leur traitement obligatoire avec `self_yield`. La soupape à
+1 024 tours est émise une fois dans la base, avec les actions de sortie NES, PCE
+et Z80 fournies séparément. Règle de rangement précisée dans `AGENTS.md`.
+
+Activer `M0_PATTERN_REPORT=1` à la génération et filtrer les lignes de stderr qui
+commencent par `pattern` suivi d’une tabulation. Colonnes TSV après ce préfixe
+dans l’ordre CPU, contexte, branche, cible (trois champs hexadécimaux), type,
+origine (`common` ou `platform`), décision (`accepted` ou `refused`), raison.
+Le contexte vaut zéro en l’absence de contexte séparé. Les clés Z80 de l’analyse
+RAM incluent la page. Pour DOS et V30MZ le contexte est la région.
+
+Une ligne décrit une décision du détecteur, avec répétitions possibles entre passes.
+Une acceptation commune peut être suivie d’un veto de plateforme (NES, PCE, SM83).
+Le relevé commence aux candidats soumis aux helpers communs, après décodage.
+Il ne compte ni les instructions écartées avant analyse ni les décisions purement
+dynamiques (VIA, moteur son, contrôles RAM). Les activations et tours économisés
+sont à mesurer séparément. Les fichiers `port_waits.txt` gardent leur format.
+
+Validation ciblée après reconstruction de `m0recomp` et `test_patterns`. Une première
+série a chevauché la réédition de liens du CLI (six erreurs de lancement). Relance
+sur le binaire final, 9/9 réussis avec `patterns`, `saturn_wait`, `dos_end_to_end`
+et les tests `port_end_to_end` NES, PCE, SMS, GB, SNES et NGP.
+Rejeu E0c restreint à `nes1` (9 000 trames), `pce3` et `sms1` (3 600 chacune)
+avec reconstruction et rapport activé. Trois comparaisons identiques, relevé trié,
+sortie hôte, image et audio compris. 988 lignes TSV à neuf champs (321, 561 et 106).
+Ce contrôle d’équivalence ne mesure aucun gain.

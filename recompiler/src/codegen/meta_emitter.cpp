@@ -1489,7 +1489,7 @@ void Generator::plan_waits() {
             }
 
             loop.decrement = cnt_bits;
-            const auto motif = pat::analyse(loop);
+            const auto motif = pat::inspect(loop, "SM83", b.bank);
             if (motif.kind == pat::Kind::none) continue;
 
             /* The runtime can guard just one read, whether its timing is
@@ -1508,6 +1508,8 @@ void Generator::plan_waits() {
                            ? std::string("gbl_spin_kind(") + kPair[fx[j].pair] + ")"
                            : std::to_string(spin_const_kind(fx[j].addr));
             }
+            pat::record("SM83", b.bank, b.addr, b.target, ok ? motif.kind : pat::Kind::none,
+                        "platform", "multiple timed reads");
             if (!ok) continue;
 
             int period = 0, read_ofs = 0;

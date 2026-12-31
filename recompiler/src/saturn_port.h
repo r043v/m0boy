@@ -1023,7 +1023,7 @@ inline bool delay_loop(const Image& image, const std::map<uint32_t, Block>& all,
     bf.flow = m0::patterns::Flow::cond;
     bf.cond = m0::patterns::Cond::nonzero;
     bf.reg_read = loop.flags;
-    if (m0::patterns::analyse(loop).kind != m0::patterns::Kind::delay) return false;
+    if (m0::patterns::inspect(loop, "SH2").kind != m0::patterns::Kind::delay) return false;
     unsigned states = 3;   // the branch taken
     for (unsigned op : ops) states += cost(op);
     out = {n, states};

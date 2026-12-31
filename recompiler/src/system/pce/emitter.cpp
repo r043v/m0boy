@@ -242,7 +242,6 @@ void PcePlatform::detect_waits() {
         mp::Loop loop;
         if (!loop_of(*view_, br, br.ctx, nature, loop)) continue;
         loop.port = true;
-        const mp::Motif m = mp::analyse(loop);
         /* the PC Engine's own limits: a straight body that stores nothing and
          * reads a fixed address. may_wait is a wait that churns registers (a
          * random seed) while its exit still hangs on a watched read. */
@@ -254,15 +253,14 @@ void PcePlatform::detect_waits() {
             stores |= in.mem[0].write;
             fixed_read |= in.mem[0].read && !in.mem[0].address_regs && in.mem[0].nature != mp::Nature::runtime;
         }
-        const bool proved = (m.kind == mp::Kind::wait_event || m.kind == mp::Kind::wait_timed) && !m.guard;
-        const bool churn = m.kind == mp::Kind::may_wait && m.exit_watched && m0::pattern_on("wait_event");
-        if (straight && !stores && fixed_read && (proved || churn)) {
+        if (mp::port_poll(loop, "HuC6280", br.ctx,
+                          straight && !stores && fixed_read, true, "unsafe PCE body or read")) {
             waits_.insert(key);
             row(br, "poll io/status");
         }
     }
     for (const auto& [key, in] : view_->ins) {
-        if (in.info.op != Op::jmp || !in.has_target || in.target != in.addr || !m0::pattern_on("wait_forever"))
+        if (in.info.op != Op::jmp || !in.has_target || !m0::patterns::self_wait(in.addr, in.target, "HuC6280", in.ctx))
             continue;
         waits_.insert(key);
         row(in, "self-jmp");
@@ -752,7 +750,7 @@ bool PcePlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool t_z
             return true;
         }
         if (op == Op::jmp && in.has_target) {
-            if (in.target == in.addr && m0::pattern_on("wait_forever")) {
+            if (m0::patterns::self_wait(in.addr, in.target, "HuC6280", in.ctx)) {
                 if (opt_.port) {
                     o << "   " << t_clear << " { pc_ = " << hex(in.addr) << "; goto portwait; }\n";
                     return true;

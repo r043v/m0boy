@@ -23,10 +23,14 @@ inline bool pattern_on(const char* type) { return !patterns_off().count(type); }
  * for the machine spins forever. It does not depend on any pattern, so that
  * turning one off cannot hang the game. 1024 laps: more than any 8-bit
  * counted loop. The caller declares `static unsigned spin_`. */
-inline std::string port_spin(unsigned target) {
-    char text[96];
-    std::snprintf(text, sizeof text, "if (++spin_ >= 1024u) { spin_ = 0; pc_ = 0x%04X; goto portwait; }", target);
-    return text;
+inline std::string port_spin_action(const std::string& action) {
+    return "if (++spin_ >= 1024u) { spin_ = 0; " + action + " }";
+}
+
+inline std::string port_spin(unsigned target, const char* before_wait = "") {
+    char pc[32];
+    std::snprintf(pc, sizeof pc, "pc_ = 0x%04X; ", target);
+    return port_spin_action(std::string(pc) + before_wait + "goto portwait;");
 }
 
 }  // namespace m0

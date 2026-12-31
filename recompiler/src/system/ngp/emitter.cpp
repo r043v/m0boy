@@ -515,7 +515,7 @@ bool poll_loop(const std::vector<Insn>& code, size_t i) {
     end.flow = br.cc == 8 ? pat::Flow::jump : pat::Flow::cond;
     end.target = br.imm;
     loop.body.push_back(end);
-    return pat::analyse(loop).kind == pat::Kind::wait_event;
+    return pat::inspect(loop, "TLCS900").kind == pat::Kind::wait_event;
 }
 
 class Region {

@@ -35,7 +35,9 @@ ctest --test-dir build --output-on-failure
 - Pattern recognition (waits, delays, copies, fills) in any recompiler or runtime: read
   `docs/PLAN-MOTIFS-COMMUNS.fr.md` first and keep it current. One step at a time, pause at the end of each, commit and
   push every major advance.
-  The common base holds the generic patterns only; each platform includes it and keeps its own.
+  Add generic patterns once in the common base (recompiler/include/m0boy/pattern_loop.h
+  and recompiler/src/patterns/loop.cpp). Keep machine-specific patterns and vetoes in
+  the platform adapter. Report static decisions with m0::patterns::inspect or record.
 
 ## Rules
 

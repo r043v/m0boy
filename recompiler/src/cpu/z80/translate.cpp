@@ -12,6 +12,7 @@
 #include "m0boy/cpu/z80/translate.h"
 #include "z80.h"
 #include "m0boy/pattern_loop.h"
+#include "m0boy/patterns.h"
 #include <algorithm>
 #include <deque>
 #include <iomanip>
@@ -95,8 +96,8 @@ uint8_t cond_flag(unsigned cc) {
  * than any 8-bit counted loop, about a frame of a waiting one. */
 std::string port_spin(uint16_t target) {
     char text[120];
-    std::snprintf(text, sizeof text, "if (++spin_ >= 1024u) { spin_ = 0; if (sg_gen_port_wait(0x%04x)) return; }", target);
-    return text;
+    std::snprintf(text, sizeof text, "if (sg_gen_port_wait(0x%04x)) return;", unsigned(target));
+    return m0::port_spin_action(text);
 }
 
 /* Registers only: no memory, no port, no interrupt control. */
@@ -868,7 +869,7 @@ std::string Emitter::emit_ram_wait(const Ins& back) {
         append(*load, pat::Flow::seq, base | (compare ? acc : 0), flags);
         loop.body.front().mem[0] = {true, false, 1, 0, base, pat::Nature::runtime};
         append(back, pat::Flow::cond, flags, 0);
-        const auto motif = pat::analyse(loop);
+        const auto motif = pat::inspect(loop, "Z80");
         if (motif.kind != pat::Kind::wait_event || !motif.guard) return "";
         const std::string at = !load->d.index ? std::string("Z.hl")
             : "(uint16_t)(Z." + std::string(load->d.index == 1 ? "ix" : "iy") + " + " +
@@ -905,7 +906,7 @@ std::string Emitter::emit_ram_wait(const Ins& back) {
         cycles += branch->cycles + back.cycles;
         refresh += branch->d.refresh;
     } else return "";
-    if (pat::analyse(loop).kind != pat::Kind::wait_event) return "";
+    if (pat::inspect(loop, "Z80").kind != pat::Kind::wait_event) return "";
     stats_->idle++;
     if (opt_.port)
         return "    if (Z.a == " + value + ") { if (sg_gen_line_wait(" + hex(back.target) + ")) return; }\n";
@@ -945,8 +946,9 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         rflush(o);
         o << "    Z.pc = " << hex(in.addr) << "; return;\n";
         return;
-    case Flow::Jump:
-        if (in.target == in.addr && in.loop_head) {
+    case Flow::Jump: {
+        const bool idle = in.loop_head && m0::patterns::self_yield(in.addr, in.target, "Z80", page_of(in.loc));
+        if (idle) {
             /* JR $ / JP $, a game waiting for its interrupt: the loops
              * that run before the next event, all but the last at once
              * (SG_IDLE, sg_gen.h); the last and the label's SYNC as when
@@ -966,11 +968,12 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         flush(o);
         if (track_q_) o << "    Z.q = 0;\n";
         emit_li0(o);
-        if (!(in.target == in.addr && in.loop_head) && track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
+        if (!idle && track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
         if (in.port_spin) o << "    { static unsigned spin_; " << port_spin(in.target) << " }\n";
         o << emit_ram_wait(in);
         transfer(o, in, in.target, in.target_dest);
         return;
+    }
     case Flow::JumpCond: case Flow::Djnz: {
         const bool jpcc = in.flow == Flow::JumpCond && d.group == 0 && (d.opcode >> 6) == 3 && (d.opcode & 7) == 2;
         pend_rf_ += d.refresh;
@@ -1270,6 +1273,7 @@ void Emitter::plan_port_laps() {
         };
         auto lap = pat::port_lap(br, find(br.target_dest.loc), br.flow != Flow::Jump, 32, 64,
                                  [&](const Ins& in) { return find(in.next_dest.loc); }, describe);
+        pat::record("Z80", br.loc >> 16, br.addr, br.target, lap.kind, "common", "unsupported port lap");
         br.delay_cycles = lap.cycles;
         br.port_spin = lap.kind == pat::Kind::may_wait;
         if (lap.kind == pat::Kind::wait_event) {
@@ -1283,7 +1287,7 @@ void Emitter::plan_port_laps() {
     /* self-jump waits are already catalogued by the emitter */
     for (auto& [a, in] : ins_) {
         (void)a;
-        if (in.flow == Flow::Jump && in.target == in.addr && in.loop_head) {
+        if (in.flow == Flow::Jump && in.loop_head && pat::self_yield(in.addr, in.target, "Z80", page_of(in.loc))) {
             stats_->port_waits++;
             char row[80];
             std::snprintf(row, sizeof row, "%04x -> %04x self-jmp", in.addr, in.target);

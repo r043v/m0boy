@@ -666,6 +666,9 @@ void Emitter::detect_wait_loops() {
                        op == 0xa8 || op == 0xa9 || op == 0x24 || op == 0x25 ||
                        op == 0x0c || op == 0x0d || op == 0x90 || op == 0x9b;
             });
+            m0::patterns::record("V30MZ", r, keys[bi], br.target_off,
+                                 hi < 0 ? m0::patterns::Kind::none : m0::patterns::Kind::wait_event,
+                                 "common", "unsafe region or instruction");
             if (hi < 0 || period > 0xffff) continue;
             br.wait_skip = true;
             br.wait_head = hi;

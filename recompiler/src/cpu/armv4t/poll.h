@@ -37,7 +37,7 @@ struct Poll {
     }
 
     bool stable() const {
-        return pat::analyse(loop).kind == pat::Kind::wait_event;
+        return pat::inspect(loop, "ARM").kind == pat::Kind::wait_event;
     }
 };
 } // namespace m0boy::arm

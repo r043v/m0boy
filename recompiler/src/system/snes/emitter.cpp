@@ -1085,8 +1085,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
      * signature included), as the interpreter charges them; a jump to
      * itself charges its laps at once */
     const unsigned bytes = op == Op::brk || op == Op::cop ? 2u : unsigned(in.len);
-    const bool self_jump = (op == Op::jmp && m == Mode::abs && in.target == in.addr) ||
-                           (in.code == 0x80 && in.target == in.addr);
+    const bool self_jump = ((op == Op::jmp && m == Mode::abs) || in.code == 0x80) &&
+                           m0::patterns::self_yield(in.addr, in.target, "65816", in.ctx);
     if (!self_jump) o << "    " << (io ? "SNES_FETCH_IO(" : "SNES_FETCH(")
                       << hex24(in.addr) << "u, " << bytes << "u);\n";
     /* a register access syncs the APU and the coprocessors on the cycle the
@@ -1308,7 +1308,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         return;
     case Shape::flow:
         if (is_branch(op, m)) {
-            if (in.code == 0x80 && in.target == in.addr) {
+            if (self_jump) {
                 /* BRA to itself: the interpreter's idle spin (snes_spin, 2
                  * cycles per lap), left with pc on the branch */
                 spin(2);
@@ -1348,7 +1348,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             return;
         }
         if (op == Op::jmp && m == Mode::abs) {
-            if (in.target == in.addr) {
+            if (self_jump) {
                 /* the idle loop the other runtimes spend at once
                  * (m0_idle.h): left with pc on it, as the interpreter;
                  * the MDR carries the fetch store's target high byte */
@@ -1607,7 +1607,7 @@ bool Emitter::port_wait_loop(const Ins& br) const {
     end.target = br.target;
     end.flow = br.code == 0x80 ? pat::Flow::jump : pat::Flow::cond;
     loop.body.push_back(end);
-    return pat::analyse(loop).kind == pat::Kind::wait_event;
+    return pat::inspect(loop, "65816", br.ctx).kind == pat::Kind::wait_event;
 }
 
 void Emitter::emit_region(std::ostream& out, int r) {

@@ -24,18 +24,11 @@ inline unsigned idle_length(const std::vector<uint8_t>& rom, uint32_t ram, uint3
     branch.target = test.target;
     branch.flow = pat::Flow::cond;
     branch.reg_read = loop.flags;
-    return pat::analyse(loop).kind == pat::Kind::wait_event ? len : 0;
+    return pat::inspect(loop, "68000").kind == pat::Kind::wait_event ? len : 0;
 }
 
 inline bool self_jump(uint32_t pc, uint32_t target) {
-    namespace pat = m0::patterns;
-    pat::Loop loop;
-    pat::Ins jump;
-    jump.at = pc;
-    jump.target = target;
-    jump.flow = pat::Flow::jump;
-    loop.body.push_back(jump);
-    return pat::analyse(loop).kind == pat::Kind::wait_forever;
+    return m0::patterns::self_wait(pc, target, "68000");
 }
 
 } // namespace m0boy::m68k

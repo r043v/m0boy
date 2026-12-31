@@ -204,7 +204,10 @@ bool idle_lap(const View& view, const Ins& jump, const std::function<uint64_t(ui
         at = in.next;
     }
     loop.body.push_back(describe(jump, nature));
-    return mp::idle_scan(loop);
+    const bool take = mp::idle_scan(loop);
+    mp::record("6502", jump.ctx, jump.addr, jump.target, take ? mp::Kind::wait_event : mp::Kind::none,
+               "common", "unsafe idle scan");
+    return take;
 }
 
 bool loop_of(const View& view, const Ins& branch, uint64_t head_ctx, const NatureOf& nature, m0::patterns::Loop& out) {
