@@ -791,14 +791,13 @@ void s3c2400_card_routine(S3c2400 *s, unsigned entry)
     }
 }
 
-static uint32_t color(uint32_t value)
+static inline uint32_t color(uint32_t value)
 {
-    unsigned intensity = value & 1u;
-    unsigned r = ((value >> 10) & 62u) | intensity;
-    unsigned g = ((value >> 5) & 62u) | intensity;
-    unsigned b = (value & 62u) | intensity;
-    return 0xff000000u | ((r << 2 | r >> 4) << 16) |
-           ((g << 2 | g >> 4) << 8) | (b << 2 | b >> 4);
+    /* Spread RGB555 into bytes, then expand all three channels together.
+       The low intensity bit supplies bit 2 of each output channel. */
+    uint32_t rgb = ((value & 0xf800u) << 8) | ((value & 0x07c0u) << 5) |
+                   ((value & 0x003eu) << 2) | ((value & 1u) * 0x040404u);
+    return 0xff000000u | rgb | ((rgb >> 6) & 0x030303u);
 }
 
 typedef struct {
