@@ -297,7 +297,7 @@ attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec
 - [ ] **Bilan.** Après E3 : deux familles de CPU migrées. Mesurer lignes retirées, lignes ajoutées et gains obtenus ;
       si la base coûte plus qu'elle ne rend, s'arrêter là et l'écrire.
 - [x] **E4 — SM83** (GB, GBC) : retrait de `detect_spin_loops`.
-- [ ] **E5 — 65816 et SPC700** (SNES) : remplace le passage par expression régulière. Coordonner avec le plan son.
+- [x] **E5 — 65816 et SPC700** (SNES) : remplace le passage par expression régulière. Coordonner avec le plan son.
 - [ ] **E6 — 68000** : l'analyse statique donne les formes, `m68k_wait.h` garde la vérification à l'exécution.
 - [ ] **E7 — ARM** (GBA, GP32, M0+) ; GP32 gagne des motifs au lieu de sa seule soupape.
 - [x] **E8 — SH-2, x86, V30MZ, TLCS-900, 6809.**
@@ -318,14 +318,7 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
-### Pause de reprise après E8 et pendant E5
-
-- Travail dans `/home/m/dev/m0boy-wt/e4sm83`, HEAD détachée depuis `714ac8b1`.
-  E8 enregistrée dans `14cacdfd`. La première série CTest a rencontré des hôtes
-  absents et une réédition de liens concurrente. Après relance, cinq tests passent
-  (ci-dessous). Vérifier la fin de `tests/test_ws_e2e.py` dans `build/ws.log`
-  avec la copie stable `build/bin/m0e8`.
-- **E5 en cours.** Le 65816 émet les débits, contrôles et attentes selon le mode,
+- **E5, 516ea15a.** Le 65816 émet les débits, contrôles et attentes selon le mode,
   sans réécriture du C par expression régulière. L’analyse commune examine les opérations
   sur registres et les lectures directes de WRAM, largeur comprise. Les lectures indirectes,
   indexées ou matérielles restent sur le chemin ordinaire avec la soupape du portage.
@@ -337,22 +330,6 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   dont les attentes d’écho et les transferts directs. Vérification d’application du diff
   SNES à un contexte de ligne réussie (`git diff -U1`, `git apply --check -C1`).
   Aucun essai intégré de ces deux historiques. Ne pas écraser le travail local.
-- **Résultats au point de pause.** Compilation et `snes_audio` réussis. Génération
-  vérifiée séparément pour RAM, $4210, $2140 et EOR porté entre tours. Seule la RAM
-  produit une attente dans ces quatre cas. Reprendre par les journaux `build/e5.log`
-  (CTest initial), `build/e5quick.log` (test de portage actualisé, sans LTO, O0)
-  et `build/spx.log` (Dr. Mario Japon NP, 600 trames, pilote complet puis deux
-  couvertures partielles, `/tmp/spx_results/drmario.spx`). Ces derniers résultats
-  restent à confirmer. Reconstruire `m0recomp` avant la validation finale, puis
-  relancer `ctest --test-dir build -R '^(snes_port_end_to_end|snes_audio)$' --output-on-failure`.
-- **E9 reste ouverte.** Aucun décompte validé ni raccourci ajouté. Après E5, compter
-  les sites et leur activité sur les sept jeux de `/run/media/m/Windows/deepeel-data/patterns-corpus`.
-  Brouillon de mesure hors dépôt `/tmp/e9m0measure/count.py`, non exécuté, limité aux
-  formes indexées courtes. Produire les couvertures de jeu avec compteurs et vérifier
-  les contextes de banque avant toute conclusion. Sans gain mesurable, documenter
-  l’abandon. Ne pas entreprendre E2, E3 ni E10.
-
-
 - **E8, base 714ac8b1.** DOS et V30MZ partagent le parcours des régions contiguës.
   DOS garde la comparaison dynamique des registres. Sur WonderSwan les groupes AND/OR
   08–0B et 20–23 exigent ModRM registre, comme le résultat effectif des anciens tests.
@@ -365,7 +342,7 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   le PC, les accès, les écritures et les registres entre ces lectures. Le chemin entre
   elles peut traverser l’interpréteur, sans branche de fermeture visible dans la région.
   Tests ciblés réussis sur fixtures avec `patterns`, `saturn_wait`, `dos_end_to_end`,
-  `ngp_port_end_to_end`, `vectrex_end_to_end`. WonderSwan en cours. Les preuves sur jeux
+  `ngp_port_end_to_end`, `vectrex_end_to_end`. WonderSwan validée en monochrome et en couleur, fenêtre comprise. Les preuves sur jeux
   réels et les mesures de performance d’E8 restent ouvertes.
 
 - **E4 faite** (GB et GBC). Les quatre relevés et le C généré sont identiques à la référence.
@@ -507,3 +484,20 @@ comme `delay16` dans le détail. Format conservé pour la comparaison.
 Tests ciblés de la section 8 réussis (2/2). La fixture couvre les deux largeurs, un second registre modifié,
 `--no-pattern=delay` et la comparaison image, son, WRAM et empreinte sur dix trames. Sur ROMs locales,
 comparaison à la génération uniquement, sans mesure de performance.
+
+### 31/12/2026 — validation E8 et E5
+
+E8 (`14cacdfd`) après reconstruction des hôtes manquants et stabilisation du générateur,
+les cinq tests de la section 8 et `python3 tests/test_ws_e2e.py "$PWD/build/bin/m0e8"`
+passent. Empreinte WonderSwan commune aux deux modes vidéo `335f02488ea29067`.
+
+E5 (`516ea15a`) sur Dr. Mario (Japon, NP), `test_snes_spx_random.py` sur 600 trames avec
+le pilote complet et deux couvertures partielles, résultat identique (jeu `0081e34d`,
+image `07fa777d`, son `dbdf40a9`). Le premier binaire 65816 manquait la tête de boucle
+du drapeau NMI. Avec le correctif, la même couverture donne `008015 -> 008013 wait_event`.
+Les variantes de génération vérifient que seule la lecture RAM est retenue face à $4210,
+$2140 et EOR porté entre tours.
+
+Après `cmake --build build --target m0recomp -j4`, les hôtes générés avec Clang sans LTO
+à -O0 passent les deux tests ciblés de
+`ctest --test-dir build -R '^(snes_port_end_to_end|snes_audio)$' --output-on-failure`.
