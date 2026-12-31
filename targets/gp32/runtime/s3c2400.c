@@ -525,7 +525,7 @@ static int16_t audio_pop(S3c2400 *s)
     return s->iis[1] & 8u ? (int16_t)value : (int16_t)((int8_t)value * 256);
 }
 
-static bool audio_running(const S3c2400 *s)
+static inline bool audio_running(const S3c2400 *s)
 {
     return (s->iis[0] & 9u) == 1 && (s->iis[1] & 0x180u) == 0x80u;
 }
