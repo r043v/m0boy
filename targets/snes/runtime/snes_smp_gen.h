@@ -156,6 +156,16 @@ static inline uint8_t cmpv(uint8_t reg, uint8_t m, uint8_t *psw) {
 #define SMP_P16() ({ const uint8_t plo_ = SMP_RD(pc_++); (uint16_t)(plo_ | SMP_RD(pc_++) << 8); })
 /* direct page: the offset wraps inside the page PSW.P selects */
 #define SMP_DP(o) ((uint16_t)((psw_ & PSW_P ? 0x100u : 0u) | (uint8_t)(o)))
+/* étape 6: the sound API's receive side — the translated receiver's command
+ * reads (literal $F4-$F7 dp operands, tagged by the emitter) call it instead
+ * of the generic bus read: the same cells, the same clock, the value from
+ * the cells snes_sound_command delivered.  Byte-for-byte SMP_RD plus the
+ * count; a non-zero direct page (PSW.P) lands outside the ports and stays
+ * on the plain read (the count only names port reads). */
+extern unsigned smp_stat_api_reads;
+#define SMP_SND_DP(o_) ({ const uint16_t da_ = (uint16_t)(SMP_DP(o_)); \
+    if (da_ >= 0xF4u && da_ <= 0xF7u) smp_stat_api_reads++; \
+    smp_pos2 += 1; const uint8_t rv_ = smp_read(da_); smp_pos2 += 1; SMP_TICK(); rv_; })
 #define SMP_IO() do { smp_pos2 += 2; SMP_TICK(); } while (0)
 #define SMP_PTR(o) ({ const unsigned po_ = (o); const uint8_t ql_ = SMP_RD(SMP_DP(po_)); \
                       (uint16_t)(ql_ | SMP_RD(SMP_DP(po_ + 1)) << 8); })

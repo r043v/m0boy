@@ -71,6 +71,9 @@ struct SpxIns {
     int region = -1;
     unsigned local = 0;
     unsigned global = 0;
+    uint8_t snd_port = 0;    /* étape 6: a literal $F4-$F7 dp operand — the
+                              * instruction reads a comm port: it emits the
+                              * sound API's receive side (SMP_SND_DP) */
 };
 
 struct SpxSpan {
@@ -235,6 +238,13 @@ void SpxEmitter::walk() {
             in.op = op;
             in.len = len;
             in.falls = !ends_walk(op);
+            if (len >= 2 && (op == 0xE4 || op == 0xEB || op == 0x7E)) {
+                /* MOV A/CMP/MOV Y with a dp operand: a literal comm-port
+                 * byte means the driver's command reads (the receiver's
+                 * skeleton and any other port reader) */
+                const uint8_t operand = s.bytes[pc - s.lo + 1];
+                if (operand >= 0xF4 && operand <= 0xF7) in.snd_port = operand;
+            }
             bool shut;
             if (branch_kind(op, shut) || op == 0x2F) {
                 /* the relative offset sits behind the opcode — behind the
@@ -424,7 +434,12 @@ void SpxEmitter::emit_body(std::ostream& o, const SpxIns& in) {
     switch (op) {
     /* ---- the loads ---- */
     case 0xE8: o << "        SMP_LOAD(a_, SMP_P8());\n"; break;
-    case 0xE4: o << "        SMP_LOAD(a_, SMP_RD(SMP_DP(SMP_P8())));\n"; break;
+    case 0xE4:
+        if (in.snd_port)
+            o << "        SMP_LOAD(a_, SMP_SND_DP(" << (unsigned)in.snd_port << "));\n";
+        else
+            o << "        SMP_LOAD(a_, SMP_RD(SMP_DP(SMP_P8())));\n";
+        break;
     case 0xF4: o << "        { const uint8_t d = SMP_P8(); SMP_IO(); SMP_LOAD(a_, SMP_RD(SMP_DP(d + x_))); }\n"; break;
     case 0xE5: o << "        SMP_LOAD(a_, SMP_RD(SMP_P16()));\n"; break;
     case 0xF5: o << "        { const uint16_t w = SMP_P16(); SMP_IO(); SMP_LOAD(a_, SMP_RD(w + x_)); }\n"; break;
@@ -438,7 +453,12 @@ void SpxEmitter::emit_body(std::ostream& o, const SpxIns& in) {
     case 0xF9: o << "        { const uint8_t d = SMP_P8(); SMP_IO(); SMP_LOAD(x_, SMP_RD(SMP_DP(d + y_))); }\n"; break;
     case 0xE9: o << "        SMP_LOAD(x_, SMP_RD(SMP_P16()));\n"; break;
     case 0x8D: o << "        SMP_LOAD(y_, SMP_P8());\n"; break;
-    case 0xEB: o << "        SMP_LOAD(y_, SMP_RD(SMP_DP(SMP_P8())));\n"; break;
+    case 0xEB:
+        if (in.snd_port)
+            o << "        SMP_LOAD(y_, SMP_SND_DP(" << (unsigned)in.snd_port << "));\n";
+        else
+            o << "        SMP_LOAD(y_, SMP_RD(SMP_DP(SMP_P8())));\n";
+        break;
     case 0xFB: o << "        { const uint8_t d = SMP_P8(); SMP_IO(); SMP_LOAD(y_, SMP_RD(SMP_DP(d + x_))); }\n"; break;
     case 0xEC: o << "        SMP_LOAD(y_, SMP_RD(SMP_P16()));\n"; break;
     case 0xBA: o << "        { const uint8_t d = SMP_P8(); const uint8_t lo = SMP_RD(SMP_DP(d)); SMP_IO();\n"
@@ -527,7 +547,12 @@ void SpxEmitter::emit_body(std::ostream& o, const SpxIns& in) {
     case 0x3E: o << "        (void)cmpv(x_, SMP_RD(SMP_DP(SMP_P8())), &psw_);\n"; break;
     case 0x1E: o << "        (void)cmpv(x_, SMP_RD(SMP_P16()), &psw_);\n"; break;
     case 0xAD: o << "        (void)cmpv(y_, SMP_P8(), &psw_);\n"; break;
-    case 0x7E: o << "        (void)cmpv(y_, SMP_RD(SMP_DP(SMP_P8())), &psw_);\n"; break;
+    case 0x7E:
+        if (in.snd_port)
+            o << "        (void)cmpv(y_, SMP_SND_DP(" << (unsigned)in.snd_port << "), &psw_);\n";
+        else
+            o << "        (void)cmpv(y_, SMP_RD(SMP_DP(SMP_P8())), &psw_);\n";
+        break;
     case 0x5E: o << "        (void)cmpv(y_, SMP_RD(SMP_P16()), &psw_);\n"; break;
 
     /* ---- the special arithmetic ---- */

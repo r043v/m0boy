@@ -17,6 +17,7 @@
 
 #include <limits.h>
 #include <setjmp.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -754,7 +755,134 @@ void snes_smp_port_write(unsigned n, uint8_t v) {
         machine.smp_frozen = 0;
         smp_stat_wakes++;
     }
+#ifdef SNES_SMP_NATIVE
+    snes_sound_command(n, v);   /* the API's send side observes the dialogue */
+#endif
 }
+
+#ifdef SNES_SMP_NATIVE
+/* étape 6: the sound API's decode of the port dialogue (snes_sound_command).
+ * The S-CPU's dialogue passes through here — today through the interpreter's
+ * io handler, tomorrow through the translated code's direct calls — and a
+ * passive state machine names the sessions the standard family's traffic
+ * carries: an address header on the last two ports, a command on the second,
+ * the handshake on the first (the IPL receiver's shape, which the Quintet
+ * receivers extend):
+ *   upload(addr, n): header + start poke + counter/data pairs — the driver,
+ *     its sample sets, the streamed BRR blocks;
+ *   cmd(addr, c, h): header + one command/handshake pair (e.g. the boot's
+ *     "run the driver at $addr");
+ *   poke(addr, v):   header + a lone handshake poke (the stream's per-frame
+ *     block ready).
+ * A flow that breaks its shape ends the session and counts its writes as
+ * other: an undecoded driver stays at the étape-3 dialogue.  Observation
+ * only — no machine state moves here, so the decode can never reorder the
+ * driver (the étape-5 lesson, measured twice). */
+static unsigned smp_stat_snd_upload, smp_stat_snd_cmd, smp_stat_snd_poke, smp_stat_snd_other;
+/* the receive side: command reads the translated driver took through the API */
+unsigned smp_stat_api_reads;
+enum { SND_IDLE = 0, SND_ADDR, SND_HDR, SND_CMD, SND_DATA };
+static unsigned snd_state;
+static uint8_t snd_addr_lo, snd_addr_hi, snd_cmd, snd_prev;
+static unsigned snd_bytes;
+static int snd_first_counter;
+static FILE *smp_snd_trace;
+
+static void smp_sound_trace(const char *fmt, ...) {
+    if (!smp_snd_trace) {
+        const char *p = getenv("DEEPEEL_SNES_SND_TRACE");
+        if (!p) return;
+        smp_snd_trace = fopen(p, "a");
+        if (!smp_snd_trace) return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(smp_snd_trace, "SND f=%u ", machine.frames);
+    vfprintf(smp_snd_trace, fmt, ap);
+    fputc('\n', smp_snd_trace);
+    va_end(ap);
+}
+
+static void smp_sound_end_upload(void) {
+    ++smp_stat_snd_upload;
+    smp_sound_trace("upload addr=%04x bytes=%u",
+                    (unsigned)(snd_addr_lo | snd_addr_hi << 8), snd_bytes);
+}
+
+static void smp_sound_idle(void) { snd_first_counter = 0; snd_bytes = 0; }
+
+void snes_sound_command(unsigned n, uint8_t v) {
+    switch (snd_state) {
+    case SND_IDLE:
+        if (n == 2) { snd_addr_lo = v; snd_state = SND_ADDR; }
+        else ++smp_stat_snd_other;
+        break;
+    case SND_ADDR:   /* the low address byte is in */
+        if (n == 3) { snd_addr_hi = v; snd_state = SND_HDR; }
+        else if (n == 2) snd_addr_lo = v;
+        else { ++smp_stat_snd_other; snd_state = SND_IDLE; smp_sound_idle(); }
+        break;
+    case SND_HDR:    /* the full address is in */
+        if (n == 1) { snd_cmd = v; snd_state = SND_CMD; }
+        else if (n == 0) {
+            ++smp_stat_snd_poke;
+            smp_sound_trace("poke addr=%04x v=%02x",
+                            (unsigned)(snd_addr_lo | snd_addr_hi << 8), v);
+            smp_sound_idle();
+            snd_state = SND_IDLE;
+        } else if (n == 2) snd_addr_lo = v;
+        /* a second high byte re-runs the header wait */
+        break;
+    case SND_CMD:    /* the command byte is in */
+        if (n == 0) {
+            if (snd_cmd == 0x01) {
+                /* the upload's start poke (any handshake value — $CC on the
+                 * boot, whatever the stream uses): the counter resumes there
+                 * or resets at the next first-port write */
+                snd_prev = v;
+                snd_state = SND_DATA;
+            } else {
+                ++smp_stat_snd_cmd;
+                smp_sound_trace("cmd addr=%04x c=%02x h=%02x",
+                                (unsigned)(snd_addr_lo | snd_addr_hi << 8), snd_cmd, v);
+                smp_sound_idle();
+                snd_state = SND_IDLE;
+            }
+        } else if (n == 1) snd_cmd = v;
+        else if (n == 2) { snd_addr_lo = v; snd_state = SND_ADDR; }
+        else snd_state = SND_HDR;
+        break;
+    case SND_DATA:   /* counter/data pairs until the flow breaks */
+        if (n == 1) ++snd_bytes;
+        else if (n == 0) {
+            if (!snd_first_counter) snd_first_counter = 1;
+            else if (v != (uint8_t)(snd_prev + 1)) {   /* not advancing: the upload ended */
+                smp_sound_end_upload();
+                smp_sound_idle();
+                snd_state = SND_IDLE;
+                break;
+            }
+            snd_prev = v;
+        } else {
+            smp_sound_end_upload();
+            smp_sound_idle();
+            if (n == 2) { snd_addr_lo = v; snd_state = SND_ADDR; }
+            else if (n == 3) snd_state = SND_HDR;
+            else snd_state = SND_IDLE;
+        }
+        break;
+    }
+}
+
+void snes_smp_sound_stats(unsigned *upload, unsigned *cmd, unsigned *poke, unsigned *other,
+                          unsigned *api_reads) {
+    *upload = smp_stat_snd_upload;
+    *cmd = smp_stat_snd_cmd;
+    *poke = smp_stat_snd_poke;
+    *other = smp_stat_snd_other;
+    *api_reads = smp_stat_api_reads;
+}
+#endif
 
 /* snes9x 1.43's live timers under movie replay are the inline WIP block of
  * i386/cpuexec.S .hblank_end (movie.cpp sets UseWIPAPUTiming from the SMV's
