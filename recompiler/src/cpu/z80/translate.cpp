@@ -1222,7 +1222,7 @@ void Emitter::detect_port_waits() {
         if (br.target_dest.loc == NOLOC || br.target_dest.loc >= br.loc) continue;
         const Ins* body = find(br.target_dest.loc);
         if (!body || body->region != br.region) continue;
-        bool ok = false;
+        bool ok = false, loaded = false;
         const Ins* cur = body;
         for (int n = 0; n < 32; n++) {
             if (!cur) break;
@@ -1234,7 +1234,14 @@ void Emitter::detect_port_waits() {
             else if (cur->d.group == 0 && x == 3 && z == 6) allowed = true; /* ALU A,n (AND/OR/XOR/CP/ADD...) */
             else if (cur->d.group == 0 && (op == 0x2F || op == 0x37 || op == 0x3F || op == 0x07 || op == 0x0F ||
                                            op == 0x17 || op == 0x1F)) allowed = true; /* flag/rotate A */
-            else if (cur->d.group == 0 && op == 0x3A && p_.polled_ram(cur->d.immediate)) allowed = true;
+            else if (cur->d.group == 0 && op == 0x3A && p_.polled_ram(cur->d.immediate)) allowed = loaded = true;
+            /* a poll through HL: nothing in the body moves HL, so only an
+             * interrupt ends the loop.  AND A / OR A only after a memory
+             * load: on a status port the handler eats the flag first */
+            else if (cur->d.group == 0 && (op == 0x7E || op == 0xA6 || op == 0xB6 || op == 0xBE))
+                allowed = loaded = true;
+            else if (cur->d.group == 1 && (op & 0xC7) == 0x46) allowed = true; /* BIT n,(HL) */
+            else if (cur->d.group == 0 && loaded && (op == 0xA7 || op == 0xB7)) allowed = true;
             if (!allowed) break;
             cur = find(cur->next_dest.loc);
         }

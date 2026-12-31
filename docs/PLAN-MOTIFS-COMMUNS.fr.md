@@ -376,3 +376,13 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   (204 contre 207 ms sur 1200 trames) et change le rythme.
 - Tests `^(patterns|pce_)` : 10/10.
 
+### 2026-12-31 — E3 (Z80) : mesure avant migration
+
+- Portage SMS d'un jeu du commerce, 3600 trames : une seule boucle passe par la soupape `port_spin`
+  (`LD A,(HL) / OR A / JR Z`, environ 1,8 fois par trame). Ajoutée au détecteur actuel (lectures par `(HL)`,
+  `BIT n,(HL)`, `OR A` après une lecture mémoire) : 260 → 237 ms, même empreinte d'exécution.
+- `AND A` sur un port d'état reste exclu : `IN A,($BF) / AND A / JP P` en attente à la ligne se figeait, le
+  gestionnaire d'interruption consommant le drapeau avant l'attente.
+- Conséquence : le gain de performance attendu de la migration E3 est faible, la soupape borne déjà le coût d'une
+  boucle non reconnue. E3 reste une migration de mutualisation, à faire après les chantiers de performance.
+
