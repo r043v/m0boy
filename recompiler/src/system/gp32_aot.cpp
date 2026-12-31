@@ -1143,15 +1143,30 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
         }
     }
     if (span) {
-        out << "    static Page const table[][2] = {\n";
-        for (auto it = regions.find(base); it != regions.end() && *it - base < span; ++it)
-            out << fmt("        [%u] = {", *it - base) << function(*it, ARM) << ", "
-                << function(*it, THUMB) << "},\n";
+        // A single-ISA range needs only one pointer per page. Check the
+        // mode inside the range so outliers can still use either ISA.
+        bool arm = false, thumb = false;
+        const auto first = regions.find(base);
+        const auto end = regions.lower_bound(base + span);
+        for (auto it = first; it != end; ++it) {
+            arm |= owner.count({*it, ARM}) != 0;
+            thumb |= owner.count({*it, THUMB}) != 0;
+        }
+        const bool mixed = arm && thumb;
+        out << "    static Page const table[]" << (mixed ? "[2]" : "") << " = {\n";
+        for (auto it = first; it != end; ++it) {
+            out << fmt("        [%u] = ", *it - base);
+            if (mixed) out << "{" << function(*it, ARM) << ", " << function(*it, THUMB) << "}";
+            else out << function(*it, arm ? ARM : THUMB);
+            out << ",\n";
+        }
         out << "    };\n"
                "    unsigned page = pc / PAGE_BYTES;\n"
             << fmt("    unsigned index = page - 0x%xu;\n", base)
-            << "    if (index < sizeof table / sizeof *table) return table[index][is_thumb];\n"
-               "    switch (page) {\n";
+            << "    if (index < sizeof table / sizeof *table) return "
+            << (mixed ? "table[index][is_thumb]" : arm ? "is_thumb ? 0 : table[index]"
+                                                       : "is_thumb ? table[index] : 0")
+            << ";\n    switch (page) {\n";
     } else if (!regions.empty()) out << "    switch (pc / PAGE_BYTES) {\n";
     for (uint32_t page : regions) {
         if (page - base < span) continue;
