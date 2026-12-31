@@ -74,6 +74,17 @@ def main():
     assert (root / 'interp.ppm').read_bytes() == files['faithful'][0]
     assert (root / 'interp.wav').read_bytes() == files['faithful'][1]
     assert len(set(files['port'][0].partition(b'\n255\n')[2])) > 1, 'blank picture'
+    # The ISR can consume the status flag before the next IN. Only the
+    # memory poll qualifies for a direct event wait.
+    polls = root / 'polls.sms'
+    data = bytes.fromhex('DB BF A7 F2 00 00 7E B7 28 FC 76')
+    polls.write_bytes(data.ljust(0x8000, b'\0'))
+    poll_cov = root / 'polls.cov'
+    coverage_for([0, 2, 3, 6, 7, 8, 10], poll_cov)
+    run(cli, polls, '--system', 'sms', '--target', 'desktop', '--coverage', poll_cov,
+        '--sms-port', '--output-prefix', 'polls', '-o', root / 'polls')
+    rows = (root / 'polls' / 'sms_waits.txt').read_text()
+    assert '0008 -> 0006 poll io/status' in rows and '0003 -> 0000' not in rows, rows
     # the halt/NMI measurement variant is generated and recognised too
     rom2, starts2 = fixture(compute_iters=250, wait='halt')
     rp2, cov2 = root / 'halt.sms', root / 'halt.cov'

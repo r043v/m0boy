@@ -11,6 +11,7 @@
  * the interpreter's semantics (z80_ops.h) on constant operands. */
 #include "m0boy/cpu/z80/translate.h"
 #include "z80.h"
+#include "m0boy/pattern_loop.h"
 #include <algorithm>
 #include <deque>
 #include <iomanip>
@@ -271,8 +272,8 @@ private:
     void emit_region(std::ostringstream& o, int r);
     void emit_ins(std::ostringstream& o, Ins& in, const Ins* following);
     bool emit_native(std::ostringstream& o, const Ins& in, bool flags);
-    std::string poll_skip(const Ins& back);
-    void detect_port_waits();
+    std::string emit_ram_wait(const Ins& back);
+    void plan_port_laps();
     void emit_generic(std::ostringstream& o, const Ins& in);
     std::string reg8(unsigned r, const z80_decoded_t& d) const;
     std::string addr_hl(const z80_decoded_t& d) const;
@@ -837,9 +838,24 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
  * spent at once (SG_IDLE).  Returns the C line for the back edge, or nothing.
  * An interrupt taken inside the lap may have changed the byte after A was
  * loaded, hence the comparison. */
-std::string Emitter::poll_skip(const Ins& back) {
+std::string Emitter::emit_ram_wait(const Ins& back) {
     const Ins* load = find(back.target_dest.loc);
     if (!load || load->addr != back.target) return "";
+    namespace pat = m0::patterns;
+    // Only the watched byte, A and flags participate in these guarded laps.
+    constexpr unsigned acc = 1, flags = 2, base = 4;
+    pat::Loop loop;
+    loop.flags = flags;
+    auto append = [&](const Ins& in, pat::Flow flow, unsigned read, unsigned write) {
+        pat::Ins op;
+        op.at = in.loc;
+        op.next = in.next_dest.loc;
+        op.target = in.target_dest.loc;
+        op.flow = flow;
+        op.reg_read = read;
+        op.reg_write = write;
+        loop.body.push_back(op);
+    };
     /* BIT n,(HL) or CP (HL), or their (IX/IY+d) forms, then JR/JP Z or NZ back onto it: the test is one
      * instruction.  The byte may be any address at run time, so the laps are spent only while it is RAM and still
      * agrees with the flag. */
@@ -849,6 +865,11 @@ std::string Emitter::poll_skip(const Ins& back) {
         const unsigned op = back.d.opcode, cc = back.d.group ? 8u
             : (op >> 6) == 0 ? ((op >> 3) & 7) - 4 : (op >> 3) & 7;
         if (back.flow != Flow::JumpCond || cc > 1 || load->next() != back.addr || !p_.polled_ram(0xc000)) return "";
+        append(*load, pat::Flow::seq, base | (compare ? acc : 0), flags);
+        loop.body.front().mem[0] = {true, false, 1, 0, base, pat::Nature::runtime};
+        append(back, pat::Flow::cond, flags, 0);
+        const auto motif = pat::analyse(loop);
+        if (motif.kind != pat::Kind::wait_event || !motif.guard) return "";
         const std::string at = !load->d.index ? std::string("Z.hl")
             : "(uint16_t)(Z." + std::string(load->d.index == 1 ? "ix" : "iy") + " + " +
               std::to_string(int(int8_t(load->d.displacement))) + ")";
@@ -871,14 +892,20 @@ std::string Emitter::poll_skip(const Ins& back) {
     else if (op != 0xb7 && op != 0xa7 && op != 0xfe) return "";
     const Ins* branch = find(test->next_dest.loc);
     if (!branch || branch->addr != test->next() || branch->flow == Flow::Djnz) return "";
+    append(*load, pat::Flow::seq, 0, acc);
+    loop.body.front().mem[0] = {true, false, 1, load->d.immediate, 0, pat::Nature::ram};
+    append(*test, pat::Flow::seq, acc, op == 0xfe ? flags : acc | flags);
+    if (branch->flow != Flow::JumpCond) return "";
+    append(*branch, pat::Flow::cond, flags, 0);
     unsigned cycles = load->cycles + test->cycles;
     unsigned refresh = load->d.refresh + test->d.refresh + back.d.refresh;
-    if (back.flow == Flow::JumpCond && branch->loc == back.loc) cycles += back.taken;
-    else if (back.flow == Flow::Jump && branch->flow == Flow::JumpCond && branch->next() == back.addr &&
-             branch->next_dest.loc == back.loc) {
+    if (branch == &back) cycles += back.taken;
+    else if (back.flow == Flow::Jump && branch->next() == back.addr && branch->next_dest.loc == back.loc) {
+        append(back, pat::Flow::jump, 0, 0);
         cycles += branch->cycles + back.cycles;
         refresh += branch->d.refresh;
     } else return "";
+    if (pat::analyse(loop).kind != pat::Kind::wait_event) return "";
     stats_->idle++;
     if (opt_.port)
         return "    if (Z.a == " + value + ") { if (sg_gen_line_wait(" + hex(back.target) + ")) return; }\n";
@@ -941,7 +968,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         emit_li0(o);
         if (!(in.target == in.addr && in.loop_head) && track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
         if (in.port_spin) o << "    { static unsigned spin_; " << port_spin(in.target) << " }\n";
-        o << poll_skip(in);
+        o << emit_ram_wait(in);
         transfer(o, in, in.target, in.target_dest);
         return;
     case Flow::JumpCond: case Flow::Djnz: {
@@ -961,7 +988,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (in.port_spin) o << "        " << port_spin(in.target) << "\n";
         if (in.delay_cycles)
             o << "        if (sg_gen_port_delay(" << in.delay_cycles << "u, " << hex(in.target) << ")) return;\n";
-        o << poll_skip(in);
+        o << emit_ram_wait(in);
         transfer(o, in, in.target, in.target_dest);
         o << "    }\n";
         if (in.port_spin) o << "    spin_ = 0; }\n"; /* the loop ended */
@@ -1215,83 +1242,42 @@ void Emitter::emit_region(std::ostringstream& o, int r) {
     o << body.str() << "}\n";
 }
 
-void Emitter::detect_port_waits() {
+void Emitter::plan_port_laps() {
     if (!opt_.port) return;
+    namespace pat = m0::patterns;
     for (auto& [a, br] : ins_) {
-        if (br.flow != Flow::JumpCond && br.flow != Flow::Djnz) continue;
-        if (br.target_dest.loc == NOLOC || br.target_dest.loc >= br.loc) continue;
-        const Ins* body = find(br.target_dest.loc);
-        if (!body || body->region != br.region) continue;
-        bool ok = false, loaded = false;
-        const Ins* cur = body;
-        for (int n = 0; n < 32; n++) {
-            if (!cur) break;
-            if (cur->loc == br.loc) { ok = true; break; }
-            if (cur->flow != Flow::Seq || cur->stores || cur->remap) break;
-            const unsigned op = cur->d.opcode, x = op >> 6, y = (op >> 3) & 7, z = op & 7;
-            bool allowed = false;
-            if (cur->d.group == 0 && x == 3 && z == 3 && y == 3) allowed = true; /* IN A,(n) */
-            else if (cur->d.group == 0 && x == 3 && z == 6) allowed = true; /* ALU A,n (AND/OR/XOR/CP/ADD...) */
-            else if (cur->d.group == 0 && (op == 0x2F || op == 0x37 || op == 0x3F || op == 0x07 || op == 0x0F ||
-                                           op == 0x17 || op == 0x1F)) allowed = true; /* flag/rotate A */
-            else if (cur->d.group == 0 && op == 0x3A && p_.polled_ram(cur->d.immediate)) allowed = loaded = true;
-            /* a poll through HL: nothing in the body moves HL, so only an
-             * interrupt ends the loop.  AND A / OR A only after a memory
-             * load: on a status port the handler eats the flag first */
-            else if (cur->d.group == 0 && (op == 0x7E || op == 0xA6 || op == 0xB6 || op == 0xBE))
-                allowed = loaded = true;
-            else if (cur->d.group == 1 && (op & 0xC7) == 0x46) allowed = true; /* BIT n,(HL) */
-            else if (cur->d.group == 0 && loaded && (op == 0xA7 || op == 0xB7)) allowed = true;
-            if (!allowed) break;
-            cur = find(cur->next_dest.loc);
-        }
-        if (ok) {
+        if (!br.jumps() || br.target_dest.loc == NOLOC || br.target_dest.loc >= br.loc) continue;
+        bool loaded = false;
+        auto describe = [&](const Ins& in) {
+            const unsigned op = in.d.opcode, group = in.d.group;
+            const bool fixed = (!group && (op == 0x22 || op == 0x32)) ||
+                               (group == 2 && (op & 0xCF) == 0x43);
+            const bool seq = in.flow == Flow::Seq;
+            bool poll = group == 1 && (op & 0xC7) == 0x46; // BIT n,(HL)
+            if (!group) {
+                // A status IN does not qualify AND A / OR A: the ISR can consume the flag.
+                const bool memory = (op == 0x3A && p_.polled_ram(in.d.immediate)) ||
+                          op == 0x7E || op == 0xA6 || op == 0xB6 || op == 0xBE;
+                loaded |= memory;
+                poll = memory || op == 0xDB || (op & 0xC7) == 0xC6 || // IN or immediate ALU
+                       op == 0x2F || op == 0x37 || op == 0x3F || (op & 0xE7) == 0x07 ||
+                       (loaded && (op == 0xA7 || op == 0xB7));
+            }
+            return pat::PortStep{seq && !in.stores && !in.remap && poll,
+                                 seq && register_only(in.d),
+                                 seq || in.calls() || in.flow == Flow::JumpCond || in.flow == Flow::Ei,
+                                 in.writes && !fixed && !in.calls()};
+        };
+        auto lap = pat::port_lap(br, find(br.target_dest.loc), br.flow != Flow::Jump, 32, 64,
+                                 [&](const Ins& in) { return find(in.next_dest.loc); }, describe);
+        br.delay_cycles = lap.cycles;
+        br.port_spin = lap.kind == pat::Kind::may_wait;
+        if (lap.kind == pat::Kind::wait_event) {
             br.port_wait = true;
             stats_->port_waits++;
             char row[80];
             std::snprintf(row, sizeof row, "%04x -> %04x poll io/status", br.addr, br.target);
             stats_->port_wait_rows.emplace_back(row);
-        }
-    }
-    /* Any other short loop may wait too (on a port, or on RAM an interrupt
-     * writes): no cycles pass, so it has to reach the next event after a
-     * while or it would spin forever.  Loops storing through a pointer are
-     * copies and fills, not waits. */
-    for (auto& [a, br] : ins_) {
-        (void)a;
-        if (br.port_wait || (br.flow != Flow::Jump && br.flow != Flow::JumpCond && br.flow != Flow::Djnz)) continue;
-        if (br.target_dest.loc == NOLOC || br.target_dest.loc >= br.loc) continue;
-        const Ins* cur = find(br.target_dest.loc);
-        bool ok = false;
-        for (int n = 0; cur && n < 64; n++) {
-            if (cur->region != br.region) break;
-            if (cur->loc == br.loc) { ok = true; break; }
-            const unsigned op = cur->d.opcode;
-            const bool fixed = (cur->d.group == 0 && (op == 0x22 || op == 0x32)) ||   /* LD (nn),HL / A */
-                               (cur->d.group == 2 && (op & 0xCF) == 0x43);            /* LD (nn),rr */
-            /* a call only pushes its return address: a loop may wait around one */
-            const bool call = cur->flow == Flow::Call || cur->flow == Flow::CallCond;
-            if (cur->writes && !fixed && !call) break;
-            if (!call && cur->flow != Flow::Seq && cur->flow != Flow::JumpCond && cur->flow != Flow::Ei) break;
-            cur = find(cur->next_dest.loc);
-        }
-        if (ok) br.port_spin = true;
-    }
-    /* A loop on registers only is a delay the game means: it lasts as long as
-     * on the machine, without spinning's jumps to the next event. */
-    for (auto& [a, br] : ins_) {
-        (void)a;
-        if (!br.port_spin || (br.flow != Flow::JumpCond && br.flow != Flow::Djnz)) continue;
-        const Ins* cur = find(br.target_dest.loc);
-        unsigned cycles = 0;
-        for (int n = 0; cur && n < 64 && cur->loc != br.loc; n++) {
-            if (cur->flow != Flow::Seq || !register_only(cur->d)) break;
-            cycles += cur->cycles;
-            cur = find(cur->next_dest.loc);
-        }
-        if (cur && cur->loc == br.loc) {
-            br.delay_cycles = cycles + br.taken;
-            br.port_spin = false;
         }
     }
     /* self-jump waits are already catalogued by the emitter */
@@ -1333,7 +1319,7 @@ std::string Emitter::run(const std::vector<HotLoc>& hot, EmitStats& stats) {
     stats.locations.clear();
     for (const auto& [a, in] : ins_) stats.locations.push_back(static_cast<uint32_t>(a));
     plan();
-    detect_port_waits();
+    plan_port_laps();
     std::ostringstream o;
     o << p_.banner();
     if (opt_.port) o << "/* True port: direct C calls and returns, constant ports resolved, waits to events. */\n";

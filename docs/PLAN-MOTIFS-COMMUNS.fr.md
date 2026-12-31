@@ -292,9 +292,9 @@ attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec
       blocs de `saturn_port.h` et les conditions de `detect_spin_loops`.
 - [x] **E2 — 6502** (NES puis PC Engine). Analyse statique commune, décodeur court HuC6280
       partagé avec le runtime. Mesures séparées dans le journal.
-- [ ] **E3 — Z80** (le plus de consoles). Adaptateur, comparaison des relevés, retrait de `detect_port_waits` et
+- [x] **E3 — Z80** (le plus de consoles). Adaptateur, comparaison des relevés, retrait de `detect_port_waits` et
       `poll_skip`.
-- [ ] **Bilan.** Après E3 : deux familles de CPU migrées. Mesurer lignes retirées, lignes ajoutées et gains obtenus ;
+- [x] **Bilan.** Après E3 : deux familles de CPU migrées. Mesurer lignes retirées, lignes ajoutées et gains obtenus ;
       si la base coûte plus qu'elle ne rend, s'arrêter là et l'écrire.
 - [x] **E4 — SM83** (GB, GBC) : retrait de `detect_spin_loops`.
 - [x] **E5 — 65816 et SPC700** (SNES) : remplace le passage par expression régulière. Coordonner avec le plan son.
@@ -318,8 +318,8 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
-- **E2 terminée** sur les deux jeux NES et les cinq HuCards. Prochaine étape après la pause,
-  E3 Z80. Conserver l’exclusion de `AND A` sur port d’état (journal du 31/12).
+- **E3 migrée** et bilan E2–E3 consigné en fin de journal. Prochaine étape après la pause,
+  E0c (références reproductibles hors dépôt), puis E10 et mesures par cible.
 
 - **E7 migrée** depuis `1f34a81c`. Empreintes conservées sur cinq jeux, avec un correctif de
   compilation commun aux deux exécutions M0+. E2 NES terminée depuis (voir journal).
@@ -653,3 +653,27 @@ changement. Les mesures portent sur ce montage local, sans extrapolation au firm
 Sur Shinobi, l’écart d’une instruction par trame après arrondi relève du bruit de mesure.
 Quatre tests ciblés réussis avec
 `ctest --test-dir build -R '^(patterns|pce_(port_end_to_end|end_to_end|cd_end_to_end))$' --output-on-failure`.
+
+### 2026-12-31 — E3, Z80 commun et bilan E2–E3
+
+Depuis `51d3ee78`, `port_lap` parcourt une seule fois les boucles du portage et distingue
+attente directe (32 instructions au plus), temporisation sur registres et soupape (64).
+Le Z80 décrit les opcodes admissibles et les écritures. Les attentes RAM gardées passent
+par `analyse`, avec relecture à l’exécution et comptabilité Z80 des cycles et du rafraîchissement.
+Le test SMS exige `LD A,(HL) / OR A / JR Z` et exclut `IN A,($BF) / AND A / JP P`.
+
+- Sonic The Hedgehog (UE) et Sonic The Hedgehog 2 (UE V1.0), SMS. Couvertures locales
+  par `M0_COVERAGE` sur 3 600 trames, réutilisées avant et après. Sources générées
+  identiques dans les deux modes. En `--sms-port` (Clang -O1, 3 600 trames), deux attentes
+  par jeu, mêmes relevés, sorties complètes, PPM et WAV. Empreintes respectives
+  `c5c95960` et `0ec11cd1`. Sonic 2 garde 8 581 passages interprétés.
+- `perf stat -e instructions:u` avant/après, une exécution par version et par jeu,
+  3 557 694 523 → 3 557 694 513 et 3 757 599 895 → 3 757 599 872. Aucun gain mesurable.
+  Les autres machines Z80 restent à mesurer sur jeux réels.
+- CTest ciblé, 5/5 (`patterns`, `sms_port_end_to_end`, `z80_msx_wait`,
+  `z80_flag_wait`, `z80_branch_next`).
+- Bilan depuis `b3afde9a` sur `recompiler` et `targets`, hors tests et documentation,
+  213 lignes ajoutées et 166 retirées (+47, dont +68 dans l’en-tête commun).
+  Les migrations E2 et E3 ne procurent aucun gain d’exécution observé. Elles centralisent
+  les contrôles et réduisent de 21 lignes le reste du code. Poursuivre les références
+  et l’audit demandés, puis mesurer séparément les raccourcis sur les boucles réelles.

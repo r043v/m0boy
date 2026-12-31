@@ -116,6 +116,39 @@ struct Platform {
 };
 
 Motif analyse(const Loop& loop);
+/* Port policy for a translator that charges register-only laps one at
+ * a time. A poll whitelist is a scheduling hint, never a faithful proof. */
+struct PortStep {
+    bool poll, registers, falls, pointer_store;
+};
+struct PortLap {
+    Kind kind = Kind::none;
+    unsigned cycles = 0;
+};
+template<class Op, class Find, class Describe>
+PortLap port_lap(const Op& back, const Op* cur, bool conditional, unsigned poll_limit,
+                 unsigned spin_limit, Find next, Describe describe) {
+    if (!cur || cur->region != back.region) return {};
+    bool poll = conditional, delay = conditional, spin = true;
+    unsigned cycles = 0;
+    for (unsigned n = 1; cur && n <= spin_limit; ++n) {
+        if (cur == &back) {
+            if (poll && n <= poll_limit) return {Kind::wait_event};
+            if (!spin) return {};
+            if (delay) return {Kind::delay, cycles + back.taken};
+            return {Kind::may_wait};
+        }
+        const PortStep step = describe(*cur);
+        poll &= step.poll;
+        spin &= cur->region == back.region && step.falls && !step.pointer_store;
+        if (!poll && !spin) break;
+        delay &= step.registers;
+        cycles += cur->cycles;
+        cur = next(*cur);
+    }
+    return {};
+}
+
 /* Straight region with a platform proof for each instruction. DOS checks
  * the complete register fixed point at runtime; V30MZ restricts the body
  * to stable reads and idempotent operations. Never cross a region edge. */
