@@ -30,6 +30,12 @@ cmake -S . -B build -G Ninja -DBUILD_TESTS=ON && cmake --build build
 ctest --test-dir build --output-on-failure
 ~~~
 
+## Permanent context
+
+- Pattern recognition (waits, delays, copies, fills) in any recompiler or runtime: read
+  `docs/PLAN-MOTIFS-COMMUNS.fr.md` first and keep it current. One step at a time, pause at the end of each, commit and
+  push every major advance.
+
 ## Rules
 
 - **One window for every mode of every platform.** Recompiled, native port, interpreter, software or Vulkan: every PC
