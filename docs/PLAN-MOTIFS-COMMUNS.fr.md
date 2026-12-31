@@ -284,7 +284,7 @@ attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec
       relevé ; soupape NES ; contexte de banque dans le relevé ; coupure des reconnaissances du runtime.
 - [x] **E0b — Faux positifs historiques** : détecteur PC Engine (écritures mémoire, compteurs, pile, `SET`, boucle non
       refermée) corrigé avant toute référence ; même relecture des autres détecteurs au moment de leur migration.
-- [ ] **E0c — Références** : corpus, relevés et empreintes reproductibles, hors dépôt ; lignes incertaines de la
+- [x] **E0c — Références du corpus local** : corpus, relevés et empreintes reproductibles, hors dépôt ; lignes incertaines de la
       section 2 confirmées ; sort de chaque reconnaissance du runtime (2.1).
 - [x] **E1a — Contrats** : `PatternIns` (opération, constantes, condition), effets, gardes, `Verdict`.
 - [x] **E1b — Analyseur** : `patterns/`, motifs `wait_forever`, `wait_event`, `wait_timed`, `delay`, `wait_counted`,
@@ -318,8 +318,8 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
-- **E3 migrée** et bilan E2–E3 consigné en fin de journal. Prochaine étape après la pause,
-  E0c (références reproductibles hors dépôt), puis E10 et mesures par cible.
+- **E3 migrée** et bilan E2–E3 consigné en fin de journal. Après E0c et la pause,
+  poursuivre par E10 puis les mesures par cible.
 
 - **E7 migrée** depuis `1f34a81c`. Empreintes conservées sur cinq jeux, avec un correctif de
   compilation commun aux deux exécutions M0+. E2 NES terminée depuis (voir journal).
@@ -377,7 +377,7 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   une cible le demande : corps linéaire avec sorties et branches internes en avant (pas de graphe de blocs complet),
   temporisations de pas ±1 terminées par « non nul », pas de `fill`/`copy` (E9). La comparaison différentielle avec
   les détecteurs actuels se fait en E2, avec l'adaptateur 6502.
-- **E0c partiel** : corpus prêt ; les références seront prises juste avant la bascule E2.
+- **E0c** — archive externe de 19 cas, périmètre et limites en fin de journal.
 - **E2a fait** : `cpu/m6502/patterns.{h,cpp}` décrit les boucles NES et PC Engine à l'analyseur commun ; les deux
   détecteurs propres sont retirés. Aucune attente perdue sur le corpus (quelques `TST` en plus). L'analyseur admet
   qu'un registre seulement accumulé par AND/OR se stabilise en un tour, et signale `exit_watched` (toutes les
@@ -677,3 +677,42 @@ Le test SMS exige `LD A,(HL) / OR A / JR Z` et exclut `IN A,($BF) / AND A / JP P
   Les migrations E2 et E3 ne procurent aucun gain d’exécution observé. Elles centralisent
   les contrôles et réduisent de 21 lignes le reste du code. Poursuivre les références
   et l’audit demandés, puis mesurer séparément les raccourcis sur les boucles réelles.
+
+### 31/12/2026 — E0c, références locales sur 19 cas
+
+Base de rejeu `3a5a1615`. Dans `/run/media/m/Windows/deepeel-data/patterns-corpus/e0c-3a5a1615`,
+`sha256sum -c SHA256SUMS` vérifie l’archive. Exécuter depuis ce répertoire chacun des scripts
+avec `bash SCRIPT /chemin/absolu/vers/m0recomp`. Prévoir un TMPDIR assez grand pour le C
+de Shinobi et les objets. Versions des outils dans `versions`, jeux dans `corpus` et les
+`*.path`, couvertures locales figées, aucune entrée manette. Chaque fichier de référence
+commence par les SHA-256 du jeu et de sa couverture. Suivent les relevés triés et empreintes
+du mode testé. Les chemins locaux, données et scripts restent hors Git.
+
+- `replay` — deux NES (9 000 trames), cinq PC Engine et deux SMS (3 600 chacune).
+  Rejeu des hôtes conservés avant et après E2/E3. Neuf comparaisons identiques,
+  y compris relevé, sortie de l’hôte, SHA-256 de l’image finale et du WAV. Les deux
+  séries réutilisent les compilations des étapes précédentes.
+- `replay-gb` — quatre reconstructions GB/GBC rejouées deux fois sur 600 trames.
+  Même état, mêmes empreintes vidéo et son. SHA-256 du C généré identique à celui
+  d’avant E4 dans les quatre cas. Exécution mesurée uniquement après E4.
+- `replay-arm-md` — Sonic MD (600 trames), trois GBA (120), Pinball Dreams GP32
+  (50 millions de pas) et Celeste META (60). Deux passages des hôtes E6/E7 identiques.
+  GP32 compare l’état et les compteurs hors temps hôte, sans oracle image ou son.
+  Reconstruction des six hôtes vérifiée, avec l’image mémoire annexe de GP32.
+  Les relevés ARM incluent les sites non classés et les appels de soupape M0+.
+
+Audit des sections 2 et 2.1. SG-1000 fournit bien le prédicat RAM à partir de $C000,
+le Z80 décide du motif. GP32 essaie la lecture simple puis la paire et borne le portage
+à 4 096 tours hors flux. Pour NGP, ajouter au bilan dynamique le filtre statique
+`poll_loop` de E8. Les boucles logicielles de copie et remplissage sont traitées en E9.
+
+Décision pour les reconnaissances à l’exécution. Conserver les petits cœurs C partagés
+HuC6280 et 68000 (décodage sur les octets courants). Garder dynamiques SM83 (mode et
+cycles), Z80 (HALT, RAM et interruptions), NES (état PPU et NMI), NGP (minuteries et Z80),
+SH-2 (blocs exécutés) et DOS (effets observés sur le bus). La compatibilité SNES reste
+hors champ. Aucune nouvelle table statique imposée au code modifiable.
+
+Limites du corpus. Aucun fichier pilote SPX du test Dr. Mario retrouvé dans les entrées
+locales examinées pour cette archive. E5 conserve son résultat historique. Les machines
+E8 et les autres variantes sans référence réelle restent à valider lors des mesures
+par cible. Une fixture ne vaut pas validation sur jeu.
