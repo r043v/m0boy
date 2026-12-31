@@ -745,6 +745,7 @@ void nes6502_run(nes6502_t *cpu, uint32_t until) {
                 continue;
             }
         }
+#ifndef M0_NO_WAIT_SHORTCUT /* diagnostic: every lap runs */
         /* JMP to itself in PRG, a game waiting for its NMI: the rest of
          * the slice in jumps of 3 cycles, as the recompiled loop spends it
          * (emitter.cpp), without entering it each line */
@@ -753,6 +754,7 @@ void nes6502_run(nes6502_t *cpu, uint32_t until) {
             budget = NES_SPIN3(budget);
             break;
         }
+#endif
         const int entry = nes_gen_lookup(cpu->pc);
         if (entry >= 0) {
             GEN_STAT(nes_gen_calls);

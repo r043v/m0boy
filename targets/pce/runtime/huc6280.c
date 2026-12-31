@@ -755,6 +755,7 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
             budget -= 8;
             continue;
         }
+#ifndef M0_NO_WAIT_SHORTCUT /* diagnostic: every lap runs */
         /* the wait loops, a game polling the flag its interrupt handler
          * sets: LDA zp/zp,X/abs or CMP zp/abs followed by BEQ/BNE back
          * onto it, and BBRn/BBSn zp branching onto itself.  Nothing writes
@@ -819,6 +820,7 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
                 }
             }
         }
+#endif
         const int entry = pce_gen_lookup(cpu->pc, cpu->mpr_key);
         if (entry >= 0) {
 #ifdef PCE_GEN_STATS
@@ -829,6 +831,7 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
             budget = pce_gen_enter(entry, budget);
             continue;
         }
+#ifndef M0_NO_WAIT_SHORTCUT
         /* BRA/JMP to themselves in a ROM window, a game waiting for its
          * interrupt: the rest of the slice in laps of 4 cycles, as the
          * recompiled loop spends it (emitter.cpp).  Checked on the
@@ -846,6 +849,7 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
                 }
             }
         }
+#endif
         /* no entry here: the interpreter runs the rest of the slice — its
          * own loop, its own IRQ sampling — and the dispatcher comes back
          * at the next slice boundary (compiled code re-entered there) */

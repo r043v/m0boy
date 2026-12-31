@@ -260,7 +260,8 @@ Par cible migrée, avec les ROMs de fixtures et les bancs locaux (hors dépôt) 
 2. **Aucune perte** : tout ce que l'ancien détecteur reconnaissait l'est encore ; chaque écart est expliqué ici.
 3. **Même résultat** : empreintes, image et son identiques à ceux d'avant la migration, sur le mode migré. Pour
    isoler une divergence, chaque type de motif se désactive à la génération (`--no-pattern=<type>`) et à l'exécution
-   pour les reconnaissances du runtime ; à la génération il existe (E0a) ; à l'exécution il reste à faire.
+   pour les reconnaissances du runtime ; à la génération c'est cette option ; à l'exécution on compile le projet
+   avec `-DM0_NO_WAIT_SHORTCUT` (NES, PC Engine ; les autres runtimes à leur migration).
 4. **Pas plus lent** : instructions par trame non augmentées (`docs/PERFORMANCES.fr.md`) ; firmwares mesurés avec
    `m0bench`, taille RAM/flash comparée.
 5. `ctest` de la cible, dont les tests d'attente existants (`saturn_wait`, `test_z80_msx_wait`, `z80_flag_wait`) ;
@@ -317,10 +318,11 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
-- **E0b fait, E0a presque** : `--no-pattern` appliqué à l'émission (NES, PC Engine), `m0::port_spin` commun et
+- **E0a et E0b faits** (6502) : `--no-pattern` appliqué à l'émission (NES, PC Engine), `m0::port_spin` commun et
   ajouté au NES, banque dans le relevé, faux positifs PC Engine exclus (tests de portage NES et PCE réussis). Sur le
   corpus : NES identique (0 et 5 motifs), PC Engine 4 « attentes » retirées (48 → 44 ; `pce7` non mesuré, disque
-  plein). Reste : la coupure des reconnaissances de `huc6280.c` et `6502.c`.
+  plein). Raccourcis de `huc6280.c` et `6502.c` coupés par
+  `-DM0_NO_WAIT_SHORTCUT`.
 - Corpus local, hors dépôt : `deepeel-data/patterns-corpus` (2 NES, 5 PC Engine, couverture deepeel à 200 M
   instructions).
 - **Prochaine action** : E1a, les contrats dans `m0boy/patterns.h`.
