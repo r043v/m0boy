@@ -1458,6 +1458,9 @@ static int m0recomp_run(int argc, char* argv[]) {
                       << (options.precise ? "  mode:               precise (budget checked after every instruction)\n" : "")
                       << (options.port ? "  mode:               true port (direct calls, constant registers, waits to events)\n"
                                          "  waits skipped:      " + std::to_string(stats.waits) + "\n" : "");
+        if (!nes_interp && !stats.compiled)
+            std::cerr << "warning: nothing was compiled, the project runs in the interpreter; "
+                         "a PC Engine profile needs its MPR contexts (deepeel's .ctx.cov)\n";
         return 0;
     }
     /* Neo Geo Pocket: the interpreter pipeline (the TLCS-900H -> C emitter
