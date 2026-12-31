@@ -397,3 +397,13 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   d'abord avancer que d'une ligne ; seule une boucle qui dépasse 16384 tours est traitée comme une attente.
 - DuckTales : 9000 trames en 2,7 s (plus de 30 s auparavant) ; Super Mario Bros inchangé (1,1 s).
 - À faire : faire remonter ce cas par `deepeel desync` (NMI imbriqué absent de la référence).
+
+### 2026-12-31 — Portage NES : boucle sans effet fermée par `JMP`
+
+- Motif « scan inactif » : `tête: … JMP tête` où chaque tour définit les registres avant de les lire, n'écrit que
+  des immédiats à des adresses RAM fixes et ne lit que la RAM et la ROM (ordonnanceur de tâches de DuckTales). Un
+  tour ne peut changer qu'après une interruption : le portage attend là.
+- DuckTales, 9000 trames : 2737 → 1088 ms, même empreinte d'exécution.
+- La soupape décide désormais côté runtime : au plus 16 déclenchements d'une ligne entre deux interruptions, puis
+  attente réelle.
+- À reprendre : la même preuve vaut pour le HuC6280 et le SNES (à faire passer dans `m0boy/patterns.h` avec E4).

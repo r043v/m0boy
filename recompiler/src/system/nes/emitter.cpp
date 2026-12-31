@@ -21,15 +21,12 @@
 
 namespace m0boy::nes {
 
-/* The port's spin valve.  A loop past 1024 laps may be long work (a sound
- * engine inside the NMI handler): it only gets one line drawn, so the frame
- * cannot run past under it and nest the next NMI.  Only a loop that never
- * ends is then treated as a wait, which skips to the next PPU event. */
+/* The port's spin valve: m0::port_spin, plus telling the runtime that the
+ * wait is a guess (nes_gen_port_spin decides how far it may skip). */
 static std::string nes_port_spin(unsigned target) {
     char text[128];
     std::snprintf(text, sizeof text,
-                  "if ((++spin_ & 1023u) == 0) { pc_ = 0x%04X; if (spin_ < 16384u) nes_gen_port_soft(); goto portwait; }",
-                  target);
+                  "if (++spin_ >= 1024u) { spin_ = 0; pc_ = 0x%04X; nes_gen_port_spin(); goto portwait; }", target);
     return text;
 }
 namespace {
@@ -195,6 +192,7 @@ private:
     std::vector<std::string> wait_rows_;
 
     void detect_waits();
+    bool idle_lap(const Ins& jump) const;
 
     bool banked() const { return opt_.wide || opt_.mmc1 || opt_.mmc3 || opt_.prg_size > 0x8000u; }
     /* the lowest address whose bytes no mapper write can change */
@@ -280,6 +278,66 @@ std::string NesPlatform::host_call_to(const Ins& jsr) const {
 /* Recognise simple polling loops such as `LDA $2002 / BPL loop` (a backward
  * conditional branch whose straight-line body only reads and tests, $2002
  * among them, and writes nothing) and the JMP to itself. */
+/* A loop `head: ... JMP head` whose every lap leaves the machine as the one
+ * before did: each register and flag it reads it has set first, it stores only
+ * immediate values at fixed RAM addresses, and it reads nothing but RAM and
+ * ROM.  Such a lap can only change after an interrupt wrote RAM, so the port
+ * may wait there (a task scheduler scanning its slots).  Forward branches must
+ * leave the loop and backward ones stay inside it, so that address order is
+ * the order registers are set in. */
+bool NesPlatform::idle_lap(const Ins& jump) const {
+    enum : unsigned { A = 1, X = 2, Y = 4, NZ = 8, C = 16 };
+    unsigned set = 0, imm = 0; /* defined in this lap; holding an immediate */
+    if (jump.addr - jump.target > 48u) return false;
+    for (uint16_t at = jump.target; at != jump.addr;) {
+        const auto it = view_->ins.find(Key{at, ctx_to(at, jump.bank)});
+        if (it == view_->ins.end() || it->second.next <= at || it->second.next > jump.addr) return false;
+        const Ins& in = it->second;
+        at = in.next;
+        const Mode mode = in.info.mode;
+        const unsigned w = in.o[0] | (in.o[1] << 8);
+        unsigned need = 0, make = 0, constant = 0;
+        if (mode == Mode::zpx || mode == Mode::absx) need |= X;
+        if (mode == Mode::zpy || mode == Mode::absy) need |= Y;
+        const bool direct = mode == Mode::zp || (mode == Mode::abs && w < 0x2000u);
+        const bool reads = mode == Mode::imm || direct || mode == Mode::zpx || mode == Mode::zpy ||
+                           (mode == Mode::abs && w >= 0x8000u) ||
+                           ((mode == Mode::absx || mode == Mode::absy) && (w + 0xFFu < 0x2000u || w >= 0x8000u));
+        const unsigned load = mode == Mode::imm ? 1u : 0u;
+        switch (in.info.op) {
+        case Op::lda: if (!reads) return false; make = A | NZ; constant = load ? A : 0; break;
+        case Op::ldx: if (!reads) return false; make = X | NZ; constant = load ? X : 0; break;
+        case Op::ldy: if (!reads) return false; make = Y | NZ; constant = load ? Y : 0; break;
+        case Op::sta: if (!direct || !(imm & A)) return false; break;
+        case Op::stx: if (!direct || !(imm & X)) return false; break;
+        case Op::sty: if (!direct || !(imm & Y)) return false; break;
+        case Op::cmp: if (!reads) return false; need |= A; make = NZ | C; break;
+        case Op::cpx: if (!reads) return false; need |= X; make = NZ | C; break;
+        case Op::cpy: if (!reads) return false; need |= Y; make = NZ | C; break;
+        case Op::and_: case Op::ora: case Op::eor: if (!reads) return false; need |= A; make = A | NZ; break;
+        case Op::inx: case Op::dex: need |= X; make = X | NZ; break;
+        case Op::iny: case Op::dey: need |= Y; make = Y | NZ; break;
+        case Op::tax: need |= A; make = X | NZ; constant = imm & A ? X : 0; break;
+        case Op::tay: need |= A; make = Y | NZ; constant = imm & A ? Y : 0; break;
+        case Op::txa: need |= X; make = A | NZ; constant = imm & X ? A : 0; break;
+        case Op::tya: need |= Y; make = A | NZ; constant = imm & Y ? A : 0; break;
+        case Op::clc: case Op::sec: make = C; break;
+        case Op::bpl: case Op::bmi: case Op::bne: case Op::beq: case Op::bcc: case Op::bcs: {
+            const bool carry = in.info.op == Op::bcc || in.info.op == Op::bcs;
+            need |= carry ? C : NZ;
+            const bool inside = in.target >= jump.target && in.target < in.addr;
+            if (!inside && in.target <= jump.addr) return false;
+            break;
+        }
+        default: return false;
+        }
+        if ((need & set) != need) return false;
+        set |= make;
+        imm = (imm & ~make) | constant;
+    }
+    return true;
+}
+
 void NesPlatform::detect_waits() {
     waits_.clear();
     wait_rows_.clear();
@@ -324,6 +382,12 @@ void NesPlatform::detect_waits() {
             row(br, polls ? "poll $2002" : "poll ram");
         }
     }
+    for (const auto& [k, jump] : view_->ins)
+        if (jump.info.op == Op::jmp && jump.info.mode == Mode::abs && jump.has_target && jump.target < jump.addr &&
+            m0::pattern_on("wait_event") && idle_lap(jump)) {
+            waits_.insert(k);
+            row(jump, "idle scan");
+        }
     for (const auto& [k, in] : view_->ins)
         if (in.info.op == Op::jmp && in.info.mode == Mode::abs && in.has_target && in.target == in.addr &&
             m0::pattern_on("wait_forever"))
@@ -701,6 +765,10 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
              * slice in jumps at once (nes_gen.h, NES_SPIN3), left with pc
              * on it as the interpreter would; entered with budget > 0 */
             o << "    budget = NES_SPIN3(budget); { pc_ = " << hex(in.addr) << "; goto out; }\n";
+            return false;
+        }
+        if (opt_.port && waits_.count(Key{in.addr, in.ctx})) {
+            o << "    pc_ = " << hex(in.target) << "; goto portwait;\n";
             return false;
         }
         if (in.has_target) {

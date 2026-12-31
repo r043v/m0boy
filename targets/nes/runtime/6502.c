@@ -790,8 +790,13 @@ void nes6502_run(nes6502_t *cpu, uint32_t until) {
 #if NES_PORT
 M0_TL int nes_port_wait_pending;
 void nes_gen_port_wait_request(void) { nes_port_wait_pending = 1; }
+/* A guessed wait first draws one line only: it may be long work, inside the
+ * NMI handler too, which must not have the next NMI nested on it.  Only a
+ * program that keeps tripping the valve with no interrupt taken in between is
+ * waiting, and skips to the next PPU event like any wait. */
 static M0_TL int nes_port_soft;
-void nes_gen_port_soft(void) { nes_port_soft = 1; }
+static M0_TL unsigned nes_port_trips;
+void nes_gen_port_spin(void) { if (++nes_port_trips <= 16u) nes_port_soft = 1; }
 #endif
 
 #if NES_PORT && defined(NES_NATIVE)
@@ -820,6 +825,7 @@ static void nes_port_take_pending(nes_t *nes) {
         (cpu->irq_poll != 2 && !(cpu->p & NES_P_I));
     cpu->irq_poll = 0;
     if (!cpu->nmi_edge && !(cpu->irq_line && irq_take)) return;
+    nes_port_trips = 0;
     const uint16_t ret = cpu->pc;
     const uint16_t vector = cpu->nmi_edge ? 0xFFFAu : 0xFFFEu;
     cpu->nmi_edge = 0;

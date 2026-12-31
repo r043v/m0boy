@@ -109,7 +109,7 @@ static inline __attribute__((always_inline)) void nes_gen_wr(uint16_t at, uint8_
  * constant hardware registers and DMA go straight to the native PPU/APU/pad
  * helpers; a recognised wait exits to the frame-event driver in 6502.c. */
 void nes_gen_port_wait_request(void);
-void nes_gen_port_soft(void); /* the next wait draws one line only */
+void nes_gen_port_spin(void); /* the next wait is the spin valve's guess */
 extern M0_TL int nes_port_wait_pending;
 
 static inline __attribute__((always_inline)) uint8_t nes_gen_port_ppu_rd(uint8_t reg) {
