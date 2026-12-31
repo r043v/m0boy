@@ -302,6 +302,9 @@ static int smp_stat_mincredit;
 static uint64_t smp_stat_ticks;
 /* the port mode's counters (étape 3): consumption windows and park stops */
 static unsigned smp_stat_grants, smp_stat_parkstops;
+/* étape 5: poll iterations the recognized boot-wait loops charged in batch
+ * — the S-SMP never runs a wait literally */
+static unsigned smp_stat_pollskips;
 void snes_smp_frame_stats(unsigned frame) {
     static int on = -1;
     if (on == -1) on = getenv("DEEPEEL_SNES_SPC_STATS") != NULL;
@@ -314,10 +317,10 @@ void snes_smp_frame_stats(unsigned frame) {
         if (rf) { fseek(rf, 0, SEEK_SET); fwrite(machine.smp.ram, 1, 0x10000, rf); }
     }
     if (on && !machine.s9x_idle_skip)
-        fprintf(stderr, "SPCCORO f=%u grants=%u parks=%u spc=%llu tick=%llu ops=%u\n",
+        fprintf(stderr, "SPCCORO f=%u grants=%u parks=%u spc=%llu tick=%llu ops=%u skips=%u\n",
                 frame, smp_stat_grants, smp_stat_parkstops,
                 (unsigned long long)machine.smp.spc_cycles,
-                (unsigned long long)smp_stat_ticks, smp_stat_ops);
+                (unsigned long long)smp_stat_ticks, smp_stat_ops, smp_stat_pollskips);
     if (on && (machine.s9x_idle_skip)) {
         fprintf(stderr, "SPCSTAT f=%u ops=%u wakes=%u freezes=%u pc=%04x halt=%u ctrl=%02x frozen=%u tick=%llu wait=%u skip=%u\n",
                 frame, smp_stat_ops, smp_stat_wakes, smp_stat_freezes,
@@ -1219,6 +1222,7 @@ static uint32_t smp_skip_port_poll(snes_smp_t *s, int64_t *debt, int64_t den) {
     if (gap <= 0) return 0;
     const int64_t k = (gap - 1) / iter + 1;
     *debt -= k * iter;
+    smp_stat_pollskips += (unsigned)k;   /* étape 5: the wait charged, not run */
     uint8_t psw = s->psw;
     cmpv(val, imm, &psw);
     s->psw = psw;
