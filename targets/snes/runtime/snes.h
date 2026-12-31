@@ -847,6 +847,15 @@ void snes_apu_sync(void);
 extern const uint8_t snes_smp_ipl_rom[64];
 void snes_smp_ipl_start(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
+/* the sound API's send side (étape 6): the port dialogue flows through it —
+ * the interpreter's io handler today, the translated 65816's direct calls
+ * tomorrow — and its decode names the sessions (upload/cmd/poke) without
+ * touching machine state.  `snes_smp_sound_stats` reports the session
+ * counts (the host's `sound:` summary line).  Defined in the port mode
+ * only (SNES_SMP_NATIVE); the faithful never runs it. */
+void snes_sound_command(unsigned n, uint8_t v);
+void snes_smp_sound_stats(unsigned *upload, unsigned *cmd, unsigned *poke, unsigned *other,
+                          unsigned *api_reads);
 /* compat: the WIP scanline timers (call at each line's end event, with the
  * post-increment V_Counter as snes9x's .hblank_end sees it) */
 void snes_smp_wip_line(unsigned master_clocks, unsigned vc);

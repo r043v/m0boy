@@ -541,6 +541,15 @@ int main(int argc, char **argv) {
                total ? (unsigned)(100ull * smp_gen_interp_steps / total) : 0u,
                total ? (unsigned)((10000ull * smp_gen_interp_steps / total) % 10u) : 0u);
     }
+    {
+        /* the sound API's decode of the port dialogue (plan étape 6): the
+         * sessions it named from the traffic shape, the writes it could not,
+         * and the command reads the translated driver took through the API */
+        unsigned snd_upload, snd_cmd, snd_poke, snd_other, snd_api;
+        snes_smp_sound_stats(&snd_upload, &snd_cmd, &snd_poke, &snd_other, &snd_api);
+        printf("sound: %u uploads, %u commands, %u pokes, %u undecoded writes, %u api reads\n",
+               snd_upload, snd_cmd, snd_poke, snd_other, snd_api);
+    }
 #endif
     printf("frames=%u cycles=%u k=%02x pc=%04x run_hash=%08x image_hash=%08x audio_hash=%08x sram_dirty=%u\n",
            machine.frames, (unsigned)machine.cpu.cycles, machine.cpu.k, machine.cpu.pc, h, image_hash,
