@@ -52,6 +52,30 @@ static void p8_record_stop(const char *why) {
     pc_segments_finish(&p8_record, (unsigned)p8_frames);
 }
 static void p8_record_at_exit(void) { p8_record_stop("exit"); }
+
+/* cartdata: one file per name, "NAME.p8d", next to the save states (the
+ * consoles keep it in RAM); written only when a value changes. */
+static uint8_t cartdata_written[P8_CARTDATA_BYTES];
+static FILE *cartdata_file(const char *id, const char *mode) {
+    char path[80];
+    snprintf(path, sizeof path, "%s.p8d", id); /* the name is letters, digits and _ */
+    return fopen(path, mode);
+}
+extern "C" int p8_cartdata_load(const char *id, uint8_t *bytes) {
+    FILE *f = cartdata_file(id, "rb");
+    if (!f) return 0;
+    const int ok = fread(bytes, 1, P8_CARTDATA_BYTES, f) == P8_CARTDATA_BYTES;
+    fclose(f);
+    if (ok) memcpy(cartdata_written, bytes, P8_CARTDATA_BYTES);
+    return ok;
+}
+extern "C" void p8_cartdata_save(const char *id, const uint8_t *bytes) {
+    if (!memcmp(cartdata_written, bytes, P8_CARTDATA_BYTES)) return;
+    FILE *f = cartdata_file(id, "wb");
+    if (!f) return;
+    if (fwrite(bytes, 1, P8_CARTDATA_BYTES, f) == P8_CARTDATA_BYTES) memcpy(cartdata_written, bytes, P8_CARTDATA_BYTES);
+    fclose(f);
+}
 #define P8_RECORD_INTERRUPT(why) p8_record_stop(why)
 #else
 #define P8_RECORD_INTERRUPT(why) do { } while (0)

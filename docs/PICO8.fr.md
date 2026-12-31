@@ -193,6 +193,9 @@ build/bin/p8c cart.p8.png --info      # fonctions, globales, API manquante
 build/bin/p8c cart.p8.png --lua       # le Lua tel que compilé
 ```
 
+La fenêtre PC garde `cartdata` dans un fichier `NOM.p8d` du dossier courant, à côté des états ; les consoles
+gardent ces valeurs en RAM (perdues à l'extinction).
+
 `--meta-precise` génère le mode précis : chaque opcode passe par les routines génériques du runtime, sans
 spécialisation (équivalent de `P8C_GENERIC=1`). C'est le témoin auquel comparer le code spécialisé, produit par
 défaut ; `src/p8_config.h` indique le mode (`P8_PRECISE`).
