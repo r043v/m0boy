@@ -8,6 +8,7 @@
  * --pce-port (true port) changes only this platform: one region per JSR/BSR
  * target called directly, constant registers as native helpers, waits as
  * exits to the line-event driver, and no cycle accounting. */
+#include "m0boy/patterns.h"
 #include "m0boy/pce_emitter.h"
 #include "m0boy/call.h"
 #include "m0boy/cpu/m6502/translator.h"
@@ -215,24 +216,36 @@ bool PcePlatform::poll_head(const Ins& head) const {
     return (b->second.code == 0xF0 || b->second.code == 0xD0) && b->second.target == head.addr;
 }
 
-/* One lap of a backward branch that detect_waits did not recognise (port): no
- * cycles pass, so a loop waiting for the machine has to end the slice after a
- * while or it would spin forever.  1024 laps: more than any 8-bit counted loop. */
-static std::string port_spin(uint16_t target) {
-    char text[96];
-    std::snprintf(text, sizeof text, "if (++spin_ >= 1024u) { spin_ = 0; pc_ = 0x%04X; goto portwait; }", target);
-    return text;
+/* What makes a loop more than a wait: a write to memory (INC, shifts, the
+ * stack, SET turning the next ALU operation into one) or a register that
+ * counts the laps (DEX in a delay loop). One lap per event would change it. */
+static bool changes_state(const Ins& in) {
+    switch (in.info.shape) {
+    case Shape::store: case Shape::flow: case Shape::block: case Shape::tam: case Shape::tma:
+    case Shape::stv: case Shape::rmbsmb: case Shape::tsbtrb: case Shape::incdec: case Shape::shift:
+        return true;
+    default: break;
+    }
+    switch (in.info.op) {
+    case Op::inx: case Op::dex: case Op::iny: case Op::dey: case Op::ina: case Op::dea:
+    case Op::pha: case Op::php: case Op::phx: case Op::phy:
+    case Op::pla: case Op::plp: case Op::plx: case Op::ply:
+    case Op::sxy: case Op::sax: case Op::say: case Op::set:
+        return true;
+    default: return false;
+    }
 }
 
 /* Recognise simple polling loops (a backward branch whose straight-line body
- * only reads and tests, and writes nothing) and the JMP to itself. */
+ * only reads and tests) and the JMP to itself. */
 void PcePlatform::detect_waits() {
     waits_.clear();
     wait_rows_.clear();
     if (!opt_.port) return;
     auto row = [&](const Ins& in, const char* what) {
-        char text[64];
-        std::snprintf(text, sizeof text, "%04x -> %04x %s", in.addr, in.target, what);
+        char text[96];
+        std::snprintf(text, sizeof text, "%016llx %04x -> %04x %s", static_cast<unsigned long long>(in.ctx),
+                      in.addr, in.target, what);
         wait_rows_.emplace_back(text);
     };
     for (const auto& [key, br] : view_->ins) {
@@ -240,17 +253,15 @@ void PcePlatform::detect_waits() {
         if (!is_branch(bop) && bop != Op::bbr && bop != Op::bbs) continue;
         if (!br.has_target || br.target >= br.addr) continue;
         uint16_t at = br.target;
-        bool ok = true, saw_read = false;
+        bool ok = true, saw_read = false, closed = false;
         for (int n = 0; n < 24; n++) {
             const Ins* in = view_->find(at, br.ctx);
             if (!in) { ok = false; break; }
-            if (in == &br) break;
+            if (in == &br) { closed = true; break; }
             /* a dynamic entry is fine: an interrupt return lands on the head */
             if (!in->falls || in->has_target) { ok = false; break; }
+            if (changes_state(*in)) { ok = false; break; }
             const Shape sh = in->info.shape;
-            if (sh == Shape::store || sh == Shape::flow || sh == Shape::block ||
-                sh == Shape::tam || sh == Shape::tma || sh == Shape::stv ||
-                sh == Shape::rmbsmb || sh == Shape::tsbtrb) { ok = false; break; }
             const Mode md = in->info.mode;
             if ((sh == Shape::load || sh == Shape::cmp || sh == Shape::bit ||
                  sh == Shape::logic || sh == Shape::arith) &&
@@ -260,13 +271,14 @@ void PcePlatform::detect_waits() {
             at = in->next;
             if (at > br.addr) { ok = false; break; }
         }
-        if (ok && saw_read) {
+        if (ok && closed && saw_read && m0::pattern_on("wait_event")) {
             waits_.insert(key);
             row(br, "poll io/status");
         }
     }
     for (const auto& [key, in] : view_->ins) {
-        if (in.info.op != Op::jmp || !in.has_target || in.target != in.addr) continue;
+        if (in.info.op != Op::jmp || !in.has_target || in.target != in.addr || !m0::pattern_on("wait_forever"))
+            continue;
         waits_.insert(key);
         row(in, "self-jmp");
     }
@@ -716,7 +728,7 @@ bool PcePlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool t_z
             if (spin) o << "    { static unsigned spin_;\n";
             o << "    if (" << cond[c] << ") {" << t_clear;
             if (!opt_.port) o << " budget -= 4;";
-            if (spin) o << " " << port_spin(in.target);
+            if (spin) o << " " << m0::port_spin(in.target);
             o << " " << go(in, in.target) << " }\n";
             if (spin) o << "    spin_ = 0; }\n"; /* the loop ended */
             o << "   " << t_clear;
@@ -749,7 +761,7 @@ bool PcePlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool t_z
             return true;
         }
         if (op == Op::jmp && in.has_target) {
-            if (in.target == in.addr) {
+            if (in.target == in.addr && m0::pattern_on("wait_forever")) {
                 if (opt_.port) {
                     o << "   " << t_clear << " { pc_ = " << hex(in.addr) << "; goto portwait; }\n";
                     return true;
@@ -762,7 +774,7 @@ bool PcePlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool t_z
             }
             o << "   " << t_clear;
             if (!opt_.port) o << " budget -= 4;";
-            if (opt_.port && in.target <= in.addr) o << " { static unsigned spin_; " << port_spin(in.target) << " }";
+            if (opt_.port && in.target <= in.addr) o << " { static unsigned spin_; " << m0::port_spin(in.target) << " }";
             o << " " << go(in, in.target) << "\n";
             return true;
         }

@@ -14,6 +14,9 @@ remplissage) dans un recompilateur ou un runtime de m0boy, et le mettre à jour 
   documentation dans le même commit. Seulement les fichiers de l'étape, jamais de ROM ni de sortie de jeu.
 - **Tests de l'étape seulement** (section 6) ; la suite complète à la fin d'un lot de migration.
 - Toute divergence se traque avec `deepeel desync`, et ce que la traque fait à la main doit ensuite entrer dans desync.
+- **Décision de l'utilisateur (31/12/2026) : pas de pause** (elle ne vaut que pour GPT). Commit, état noté, puis
+  étape suivante. Priorité à ce qui s'implémente vite ; vérifications ciblées de quelques minutes, pas de suite longue
+  entre deux étapes.
 
 ## 1. Problème et but
 
@@ -315,12 +318,13 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
-- **E0a, E0b : en cours.** Code écrit, pas encore compilé ni testé : `--no-pattern` appliqué à l'émission (NES,
-  PC Engine), `m0::port_spin` commun et ajouté au NES, banque dans le relevé, faux positifs PC Engine exclus. Reste en
-  E0a : la coupure des reconnaissances de `huc6280.c` et `6502.c`.
+- **E0b fait, E0a presque** : `--no-pattern` appliqué à l'émission (NES, PC Engine), `m0::port_spin` commun et
+  ajouté au NES, banque dans le relevé, faux positifs PC Engine exclus (tests de portage NES et PCE réussis). Sur le
+  corpus : NES identique (0 et 5 motifs), PC Engine 4 « attentes » retirées (48 → 44 ; `pce7` non mesuré, disque
+  plein). Reste : la coupure des reconnaissances de `huc6280.c` et `6502.c`.
 - Corpus local, hors dépôt : `deepeel-data/patterns-corpus` (2 NES, 5 PC Engine, couverture deepeel à 200 M
   instructions).
-- **Prochaine action** : compiler, `ctest -R 'nes|pce'`, comparer les relevés PC Engine avant et après E0b.
+- **Prochaine action** : E1a, les contrats dans `m0boy/patterns.h`.
 
 ## 9. Journal
 

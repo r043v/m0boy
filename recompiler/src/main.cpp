@@ -6,6 +6,7 @@ extern "C" {
 #include "saturn_port.h"
 #include "saturn_sound.h"
 #include <bitset>
+#include "m0boy/patterns.h"
 #include "m0boy/console_project.h"
 #include "m0boy/gp32_aot.h"
 #include "system/gba/generator.h"
@@ -570,6 +571,14 @@ static int m0recomp_run(int argc, char* argv[]) {
             spx_file = at + 1 < argc ? argv[at + 1] : "";
             if (spx_file.empty()) { std::cerr << "Error: --spx needs a file\n"; return 1; }
             at++;
+        } else if (arg.rfind("--no-pattern=", 0) == 0) {
+            const std::string type = arg.substr(13);
+            if (std::find(std::begin(m0::pattern_types), std::end(m0::pattern_types), type) ==
+                std::end(m0::pattern_types)) {
+                std::cerr << "Error: --no-pattern knows wait_forever and wait_event\n";
+                return 1;
+            }
+            m0::patterns_off().insert(type);
         } else if (arg == "--md-port" || arg == "--megadrive-port") {
             md_port = true;
         } else if (arg == "--neogeo-port" || arg == "--ng-port") {

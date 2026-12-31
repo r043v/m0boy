@@ -7,6 +7,7 @@
  * --nes-port (true port) changes only this platform: one region per JSR
  * target called directly, constant registers as native helpers, waits as
  * exits to the frame-event driver, and no cycle accounting. */
+#include "m0boy/patterns.h"
 #include "m0boy/nes_emitter.h"
 #include "m0boy/call.h"
 #include "m0boy/cpu/m6502/translator.h"
@@ -275,8 +276,8 @@ void NesPlatform::detect_waits() {
                op == Op::eor || op == Op::cmp || op == Op::cpx || op == Op::cpy || op == Op::bit;
     };
     auto row = [&](const Ins& in, const char* what) {
-        char text[64];
-        std::snprintf(text, sizeof text, "%04x -> %04x %s", in.addr, in.target, what);
+        char text[96];
+        std::snprintf(text, sizeof text, "%02x %04x -> %04x %s", unsigned(in.bank), in.addr, in.target, what);
         wait_rows_.emplace_back(text);
     };
     for (const auto& [k, br] : view_->ins) {
@@ -294,13 +295,14 @@ void NesPlatform::detect_waits() {
             at = in->next;
             if (at > br.addr) break;
         }
-        if (ok && polls) {
+        if (ok && polls && m0::pattern_on("wait_event")) {
             waits_.insert(k);
             row(br, "poll $2002");
         }
     }
     for (const auto& [k, in] : view_->ins)
-        if (in.info.op == Op::jmp && in.info.mode == Mode::abs && in.has_target && in.target == in.addr)
+        if (in.info.op == Op::jmp && in.info.mode == Mode::abs && in.has_target && in.target == in.addr &&
+            m0::pattern_on("wait_forever"))
             row(in, "self-jmp NMI");
 }
 
@@ -650,10 +652,14 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
               << "; goto portwait; }\n";
             return false;
         }
+        const bool spin = opt_.port && in.target <= in.addr;
+        if (spin) o << "    { static unsigned spin_;\n";
         o << "    if (" << cond[unsigned(op) - unsigned(Op::bpl)] << ") {";
         if (!opt_.port) o << " budget -= " << taken << "; ";
         if (opt_.precise && !opt_.port) o << "if (budget <= 0) { pc_ = " << hex(in.target) << "; goto out; } ";
+        if (spin) o << " " << m0::port_spin(in.target);
         o << (opt_.port ? " " : "") << go(in, in.target) << " }\n";
+        if (spin) o << "    spin_ = 0; }\n"; /* the loop ended */
         if (!opt_.port) {
             o << "    budget -= 2;";
             if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.next) << "; goto out; }";
@@ -662,7 +668,7 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
         return false;
     }
     case Op::jmp:
-        if (in.has_target && in.target == in.addr && cycles == 3) {
+        if (in.has_target && in.target == in.addr && cycles == 3 && m0::pattern_on("wait_forever")) {
             if (opt_.port) {
                 o << "    pc_ = " << hex(in.addr) << "; goto portwait;\n";
                 return false;
@@ -678,6 +684,7 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
                 o << "    budget -= " << cycles << ";";
                 if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target) << "; goto out; }";
             }
+            if (opt_.port && in.target <= in.addr) o << " { static unsigned spin_; " << m0::port_spin(in.target) << " }";
             o << " " << go(in, in.target) << "\n";
             return false;
         } else {
