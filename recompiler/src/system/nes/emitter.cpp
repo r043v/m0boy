@@ -20,6 +20,18 @@
 #include <sstream>
 
 namespace m0boy::nes {
+
+/* The port's spin valve.  A loop past 1024 laps may be long work (a sound
+ * engine inside the NMI handler): it only gets one line drawn, so the frame
+ * cannot run past under it and nest the next NMI.  Only a loop that never
+ * ends is then treated as a wait, which skips to the next PPU event. */
+static std::string nes_port_spin(unsigned target) {
+    char text[128];
+    std::snprintf(text, sizeof text,
+                  "if ((++spin_ & 1023u) == 0) { pc_ = 0x%04X; if (spin_ < 16384u) nes_gen_port_soft(); goto portwait; }",
+                  target);
+    return text;
+}
 namespace {
 
 using namespace m0boy::m6502tr;
@@ -669,7 +681,7 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
         o << "    if (" << cond[unsigned(op) - unsigned(Op::bpl)] << ") {";
         if (!opt_.port) o << " budget -= " << taken << "; ";
         if (opt_.precise && !opt_.port) o << "if (budget <= 0) { pc_ = " << hex(in.target) << "; goto out; } ";
-        if (spin) o << " " << m0::port_spin(in.target);
+        if (spin) o << " " << nes_port_spin(in.target);
         o << (opt_.port ? " " : "") << go(in, in.target) << " }\n";
         if (spin) o << "    spin_ = 0; }\n"; /* the loop ended */
         if (!opt_.port) {
@@ -696,7 +708,7 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
                 o << "    budget -= " << cycles << ";";
                 if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target) << "; goto out; }";
             }
-            if (opt_.port && in.target <= in.addr) o << " { static unsigned spin_; " << m0::port_spin(in.target) << " }";
+            if (opt_.port && in.target <= in.addr) o << " { static unsigned spin_; " << nes_port_spin(in.target) << " }";
             o << " " << go(in, in.target) << "\n";
             return false;
         } else {

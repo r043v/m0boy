@@ -790,6 +790,8 @@ void nes6502_run(nes6502_t *cpu, uint32_t until) {
 #if NES_PORT
 M0_TL int nes_port_wait_pending;
 void nes_gen_port_wait_request(void) { nes_port_wait_pending = 1; }
+static M0_TL int nes_port_soft;
+void nes_gen_port_soft(void) { nes_port_soft = 1; }
 #endif
 
 #if NES_PORT && defined(NES_NATIVE)
@@ -840,8 +842,9 @@ void nes_port_frame(void) {
          * without a wait, one line is drawn and its interrupts delivered. */
         unsigned steps = 0;
         while (!nes_port_wait_pending && ++steps < 2048u) nes_port_step(nes);
-        const int waited = nes_port_wait_pending;
+        const int waited = nes_port_wait_pending && !nes_port_soft;
         nes_port_wait_pending = 0;
+        nes_port_soft = 0;
         /* Jump to the next event: draw lines until the PPU status the game
          * may be polling changes (sprite 0, vblank and its end) or an
          * interrupt is raised.  The end of the frame hands back to the host;

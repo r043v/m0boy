@@ -386,3 +386,14 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 - Conséquence : le gain de performance attendu de la migration E3 est faible, la soupape borne déjà le coût d'une
   boucle non reconnue. E3 reste une migration de mutualisation, à faire après les chantiers de performance.
 
+
+### 2026-12-31 — Portage NES : NMI imbriqué par la soupape
+
+- DuckTales sautait sur un `JAM` vers la trame 3366 puis restait dans l'interpréteur. Cause : la soupape
+  `port_spin` (1024 tours) se déclenchait dans une boucle longue du moteur de son, appelé par le gestionnaire
+  NMI ; le portage avançait alors jusqu'à l'évènement PPU suivant, soit une trame entière, et livrait un second
+  NMI par-dessus le premier, avec une banque non mémorisée.
+- Correction (NES seule : sur PC Engine et Z80 une attente ne termine que la tranche) : la soupape ne fait
+  d'abord avancer que d'une ligne ; seule une boucle qui dépasse 16384 tours est traitée comme une attente.
+- DuckTales : 9000 trames en 2,7 s (plus de 30 s auparavant) ; Super Mario Bros inchangé (1,1 s).
+- À faire : faire remonter ce cas par `deepeel desync` (NMI imbriqué absent de la référence).
