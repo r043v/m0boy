@@ -424,6 +424,103 @@ int n_count(Val *base, int nargs, Clo *cl) {
     RET_INT(found);
 }
 
+/* add, del and deli: the order of reads and writes is the one a Lua loop over
+ * t would have, so metamethods and holes behave the same. */
+static Val seq_get(const Val *t, int i) {
+    if (!p8_tab_meta(t->u.t)) return p8_tab_geti(t->u.t, i);
+    const Val key = V_NUM(fix32_from_int(i));
+    Val value;
+    const char *err = p8_get_p(&value, t, &key);
+    if (err) p8_error("attempt to index a", "value");
+    return value;
+}
+
+static void seq_set(const Val *t, int i, const Val *v) {
+    if (!p8_tab_meta(t->u.t)) { p8_tab_seti(t->u.t, i, *v); return; }
+    const Val key = V_NUM(fix32_from_int(i));
+    p8_set_p(t, &key, v);
+}
+
+static int seq_len(const Val *t) {
+    Val len;
+    p8_len_p(&len, t);
+    if (len.t != P8_NUM) p8_error("'for' limit must be a number", "");
+    return fix32_to_int(len.u.n);
+}
+
+/* add(t, v [, i]) */
+int n_add(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs < 1 || base[0].t != P8_TAB) return 0;
+    const Val v = nargs > 1 ? base[1] : V_NIL;
+    if (nargs < 3 || base[2].t == P8_NIL) seq_set(base, seq_len(base) + 1, &v);
+    else {
+        if (base[2].t != P8_NUM) p8_error("'for' limit must be a number", "");
+        const fix32_t at = base[2].u.n;
+        for (int j = seq_len(base); fix32_from_int(j) >= at; j--) {
+            const Val moved = seq_get(base, j);
+            seq_set(base, j + 1, &moved);
+        }
+        const Val key = base[2];
+        p8_set_p(base, &key, &v);
+    }
+    base[0] = v;
+    return 1;
+}
+
+/* del(t, v): the first element equal to v goes, the ones after it move down */
+int n_del(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs < 1 || base[0].t != P8_TAB) return 0;
+    const Val v = nargs > 1 ? base[1] : V_NIL;
+    const int n = seq_len(base);
+    int found = 0;
+    for (int i = 1; i <= n; i++) {
+        if (!found) {
+            const Val at = seq_get(base, i);
+            found = p8_eq_p(&at, &v) == 1;
+        }
+        if (found) {
+            const Val next = seq_get(base, i + 1);
+            seq_set(base, i, &next);
+        }
+    }
+    if (!found) return 0;
+    base[0] = v;
+    return 1;
+}
+
+/* deli(t [, i]): the element at i, #t by default */
+int n_deli(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs < 1 || base[0].t != P8_TAB) return 0;
+    const int n = seq_len(base);
+    fix32_t at = fix32_from_int(n);
+    if (nargs > 1 && base[1].t != P8_NIL) {
+        if (base[1].t != P8_NUM) p8_error("attempt to compare number with", "value");
+        at = base[1].u.n;
+    }
+    if (at < fix32_from_int(1) || at > fix32_from_int(n)) { base[0] = V_NIL; return 1; }
+    const Val key = V_NUM(at);
+    Val v;
+    const char *err = p8_get_p(&v, base, &key);
+    if (err) p8_error("attempt to index a", "value");
+    /* the removed value stays reachable while the others move */
+    Val *const top = p8_top;
+    base[1] = v;
+    if (p8_top < base + 2) p8_top = base + 2;
+    for (fix32_t j = at; j <= fix32_from_int(n); j += fix32_from_int(1)) {
+        const Val from = V_NUM(j + fix32_from_int(1)), to = V_NUM(j);
+        Val next;
+        err = p8_get_p(&next, base, &from);
+        if (err) p8_error("attempt to index a", "value");
+        p8_set_p(base, &to, &next);
+    }
+    p8_top = top;
+    base[0] = base[1];
+    return 1;
+}
+
 int n_nop(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; return 0; }
 
 #define PEN(i) (nargs > (i) ? (p8g.pen = (uint8_t)INT(i, 0), INT(i, 0)) : p8g.pen)
