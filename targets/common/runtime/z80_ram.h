@@ -50,7 +50,9 @@ extern const uint8_t z80_ram_code[]; /* bit per physical RAM byte: translated */
 #define Z (*z80r.cpu)
 #define Z80_CYC (z80r.cpu->cycles)
 #define Z80_NEXT z80r.next
+#ifndef SG_PRECISE
 #define SG_PRECISE 1
+#endif
 #ifndef Z80_RAM_TRACK_R
 #define Z80_RAM_TRACK_R 1
 #endif

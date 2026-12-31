@@ -27,7 +27,7 @@ std::string emit_ram_code(const std::vector<RamInstruction> &executed, const Ram
                           const std::string &header, EmitStats &stats,
                           bool sync_each_instruction = false, bool cache_guards = false,
                           bool stack_guard = true, const std::string &io_out = "sg1000_out",
-                          const std::string &io_in = "sg1000_in", unsigned m1_wait = 0);
+                          const std::string &io_in = "sg1000_in", unsigned m1_wait = 0, unsigned block_cycles = 0);
 
 /// Compatibility entry for callers whose RAM is at address 0.
 std::string emit_ram_code(const std::vector<RamInstruction> &executed, unsigned ram_size,

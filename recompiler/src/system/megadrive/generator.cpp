@@ -162,7 +162,8 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     z80tr::EmitStats z80_stats;
     z80tr::RamLayout zlayout;
     zlayout.base = 0; zlayout.size = 0x4000; zlayout.phys_size = 0x2000;
-    write(src / "md_full_z80.c", z80tr::emit_ram_code(sound, zlayout, "md_z80_ram.h", z80_stats));
+    write(src / "md_full_z80.c", z80tr::emit_ram_code(sound, zlayout, "md_z80_ram.h", z80_stats,
+                                                false, false, true, "sg1000_out", "sg1000_in", 0, o.port ? 64u : 0u));
     if (z80_stats.compiled || z80_stats.ram_page_omissions || z80_stats.ram_variant_omissions)
         std::printf("megadrive: %zu Z80 instructions in %zu regions; patched %zu, omitted variants %zu, omitted pages %zu\n",
                     z80_stats.compiled, z80_stats.regions, z80_stats.ram_patched,

@@ -298,20 +298,27 @@ private:
 std::string emit_ram_code(const std::vector<RamInstruction> &executed, const RamLayout &layout,
                           const std::string &header, EmitStats &stats,
                           bool sync_each_instruction, bool cache_guards, bool stack_guard,
-                          const std::string &io_out, const std::string &io_in, unsigned m1_wait) {
+                          const std::string &io_out, const std::string &io_in, unsigned m1_wait, unsigned block_cycles) {
     RamPlatform platform(executed, layout, header, cache_guards, io_out, io_in, m1_wait, stats);
     platform.prepare();
     Options options;
     /* the faithful machine: the interpreter's time, instruction by instruction */
-    options.precise = !sync_each_instruction;
+    /* block_cycles (true port): cycles counted by straight blocks, events
+     * polled at loop heads, after stores and at most that many T-states apart */
+    options.precise = !sync_each_instruction && !block_cycles;
+    options.sync_cycles = block_cycles;
     options.sync_each_instruction = sync_each_instruction;
     options.stack_guard = stack_guard;
     options.entry_all = true;   /* an event may stop anywhere: resume there */
+    /* RAM holds one program after another and a profile cannot tell their
+     * bytes apart: a region is refused whole, so keep its guard short */
+    options.max_region_instructions = 8;
     options.max_instructions = 60000;
     options.region_prefix = platform.region_prefix();
     options.io_out = io_out;
     options.io_in = io_in;
-    return translate(platform, platform.locations(), options, stats);
+    const std::string code = translate(platform, platform.locations(), options, stats);
+    return block_cycles ? "#define SG_PRECISE 0\n" + code : code;
 }
 
 std::string emit_ram_code(const std::vector<RamInstruction> &executed, unsigned ram_size,
