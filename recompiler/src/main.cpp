@@ -575,7 +575,7 @@ static int m0recomp_run(int argc, char* argv[]) {
             const std::string type = arg.substr(13);
             if (std::find(std::begin(m0::pattern_types), std::end(m0::pattern_types), type) ==
                 std::end(m0::pattern_types)) {
-                std::cerr << "Error: --no-pattern knows wait_forever and wait_event\n";
+                std::cerr << "Error: --no-pattern knows wait_forever, wait_event, wait_timed, delay, wait_counted, may_wait\n";
                 return 1;
             }
             m0::patterns_off().insert(type);

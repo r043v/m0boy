@@ -1,0 +1,102 @@
+/* The common loop analyser on hand-written instruction sequences: one accepted
+ * and one refused case per condition of the plan's table. */
+#include "m0boy/pattern_loop.h"
+#include "m0boy/patterns.h"
+
+#include <cstdio>
+#include <cstring>
+
+using namespace m0::patterns;
+
+static int failures;
+#define CHECK(x) \
+    do { if (!(x)) { std::printf("%s:%d: %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
+
+enum : uint64_t { A = 1, X = 2, P = 4, Z = 8 };
+
+static Ins plain(uint32_t at, uint64_t rd, uint64_t wr) {
+    Ins i;
+    i.at = at; i.next = at + 1; i.reg_read = rd; i.reg_write = wr;
+    return i;
+}
+static Ins load(uint32_t at, Nature n, uint64_t ptr = 0) {
+    Ins i = plain(at, ptr, A | Z);
+    i.mem[0].read = true; i.mem[0].nature = n; i.mem[0].address_regs = ptr;
+    return i;
+}
+static Ins store(uint32_t at, uint64_t ptr = 0) {
+    Ins i = plain(at, A | ptr, 0);
+    i.mem[0].write = true; i.mem[0].nature = Nature::ram; i.mem[0].address_regs = ptr;
+    return i;
+}
+static Ins count(uint32_t at, uint64_t reg, Alu alu) {
+    Ins i = plain(at, reg, reg | Z);
+    i.alu = alu; i.has_imm = true; i.imm = 1;
+    return i;
+}
+static Ins branch(uint32_t at, uint32_t to, Cond c = Cond::nonzero) {
+    Ins i = plain(at, Z, 0);
+    i.flow = Flow::cond; i.target = to; i.cond = c;
+    return i;
+}
+static Loop loop(std::initializer_list<Ins> body, bool port = false) {
+    Loop l;
+    l.body = body; l.flags = Z; l.port = port;
+    return l;
+}
+static bool refused(const Loop& l, const char* why) {
+    const Motif m = analyse(l);
+    return m.kind == Kind::none && m.refusal && !std::strcmp(m.refusal, why);
+}
+
+int main() {
+    Ins self = plain(0, 0, 0);
+    self.flow = Flow::jump;
+    CHECK(analyse(loop({self})).kind == Kind::wait_forever);
+
+    const Loop poll = loop({load(0, Nature::ram), branch(1, 0)});
+    CHECK(analyse(poll).kind == Kind::wait_event);
+    CHECK(!analyse(poll).guard && analyse(poll).reads.size() == 1);
+    CHECK(analyse(loop({load(0, Nature::runtime, X), branch(1, 0)})).guard);
+    CHECK(analyse(loop({load(0, Nature::device_timed), branch(1, 0)})).kind == Kind::wait_timed);
+    CHECK(refused(loop({load(0, Nature::device_effect), branch(1, 0)}), "read with an effect"));
+    CHECK(refused(loop({load(0, Nature::unknown), branch(1, 0)}), "address of unknown nature"));
+    CHECK(refused(loop({load(0, Nature::ram), store(1), branch(2, 0)}), "writes memory"));
+    CHECK(refused(loop({load(0, Nature::ram, X), count(1, X, Alu::add), branch(2, 0)}), "moving pointer"));
+
+    const Loop wait = loop({count(0, X, Alu::sub), branch(1, 0)});
+    CHECK(analyse(wait).kind == Kind::delay && analyse(wait).step == -1 && analyse(wait).counters == X);
+    /* a read between the decrement and the branch takes the flag over */
+    CHECK(refused(loop({count(0, X, Alu::sub), load(1, Nature::rom), branch(2, 0)}), "branch not on the counter"));
+    CHECK(refused(loop({count(0, X, Alu::sub), branch(1, 0, Cond::plus)}), "condition other than not-zero"));
+    Ins by2 = count(0, X, Alu::sub);
+    by2.imm = 2;
+    CHECK(refused(loop({by2, branch(1, 0)}), "carried value that is not a plain counter"));
+    /* a counter beside a poll: the poll alone decides */
+    CHECK(analyse(loop({count(0, X, Alu::add), load(1, Nature::ram), branch(2, 0)})).kind == Kind::wait_counted);
+    CHECK(refused(loop({load(0, Nature::ram), count(1, X, Alu::sub), branch(2, 0)}), "counter decides an exit"));
+    /* a write skipped by an internal branch is carried */
+    CHECK(refused(loop({load(0, Nature::ram), branch(1, 3), plain(2, 0, X), plain(3, X, 0), branch(4, 0)}),
+                  "carried value that is not a plain counter"));
+
+    CHECK(analyse(loop({load(0, Nature::unknown), branch(1, 0)}, true)).kind == Kind::may_wait);
+    CHECK(analyse(loop({load(0, Nature::ram), store(1, X), branch(2, 0)}, true)).kind == Kind::none);
+
+    struct Veto : Platform {
+        bool accept(const Motif&) const override { return false; }
+    };
+    struct Own : Platform {
+        Verdict own(const Loop&) const override { return {Decision::refuse, {}}; }
+    };
+    CHECK(recognise(poll, Veto{}).kind == Kind::none);
+    CHECK(recognise(poll, Own{}).kind == Kind::none);
+    CHECK(recognise(poll, Platform{}).kind == Kind::wait_event);
+    m0::patterns_off().insert("wait_event");
+    CHECK(refused(poll, "switched off"));
+
+    CHECK(delay_laps(5, -1, 8) == 5 && delay_laps(0, -1, 8) == 256 && delay_laps(0, -1, 16) == 65536);
+    CHECK(delay_laps(250, 1, 8) == 6 && delay_laps(0, 1, 8) == 256);
+
+    std::printf("%s\n", failures ? "FAILED" : "patterns: all checks passed");
+    return failures != 0;
+}

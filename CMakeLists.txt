@@ -275,6 +275,10 @@ endif()
 option(BUILD_TESTS "Build the tests" OFF)
 if(BUILD_TESTS) # ctest entries below
     enable_testing() # registers the add_test() calls
+    add_executable(test_patterns tests/test_patterns.cpp recompiler/src/patterns/loop.cpp)
+    target_include_directories(test_patterns PRIVATE recompiler/include)
+    target_compile_features(test_patterns PRIVATE cxx_std_17)
+    add_test(NAME patterns COMMAND test_patterns)
     add_executable(dos_x86_test targets/dos/tests/dos_x86_test.c)
     target_link_libraries(dos_x86_test PRIVATE m0boy_dos_runtime)
     add_test(NAME dos_x86_test COMMAND dos_x86_test)

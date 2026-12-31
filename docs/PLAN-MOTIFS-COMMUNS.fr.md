@@ -280,14 +280,14 @@ Chaque étape de cible se fait en deux commits : **a** migration à comportement
 **b** gain : activer les motifs de la base que la cible n'avait pas, un type à la fois, mesuré (couverture des
 attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec la raison écrite de son absence.
 
-- [ ] **E0a — Interrupteurs et soupapes** : `--no-pattern` coupe le raccourci émis et pas seulement sa ligne du
+- [x] **E0a — Interrupteurs et soupapes** : `--no-pattern` coupe le raccourci émis et pas seulement sa ligne du
       relevé ; soupape NES ; contexte de banque dans le relevé ; coupure des reconnaissances du runtime.
-- [ ] **E0b — Faux positifs historiques** : détecteur PC Engine (écritures mémoire, compteurs, pile, `SET`, boucle non
+- [x] **E0b — Faux positifs historiques** : détecteur PC Engine (écritures mémoire, compteurs, pile, `SET`, boucle non
       refermée) corrigé avant toute référence ; même relecture des autres détecteurs au moment de leur migration.
 - [ ] **E0c — Références** : corpus, relevés et empreintes reproductibles, hors dépôt ; lignes incertaines de la
       section 2 confirmées ; sort de chaque reconnaissance du runtime (2.1).
-- [ ] **E1a — Contrats** : `PatternIns` (opération, constantes, condition), effets, gardes, `Verdict`.
-- [ ] **E1b — Analyseur** : `patterns/`, motifs `wait_forever`, `wait_event`, `wait_timed`, `delay`, `wait_counted`,
+- [x] **E1a — Contrats** : `PatternIns` (opération, constantes, condition), effets, gardes, `Verdict`.
+- [x] **E1b — Analyseur** : `patterns/`, motifs `wait_forever`, `wait_event`, `wait_timed`, `delay`, `wait_counted`,
       `may_wait`, garde `runtime`, tests unitaires et différentiels contre les détecteurs actuels. Base : le graphe de
       blocs de `saturn_port.h` et les conditions de `detect_spin_loops`.
 - [ ] **E2 — 6502** (NES puis PC Engine, séparément, chacun avec son gain mesuré) : retrait des deux détecteurs, et de `poll_bytes` si le runtime peut lire la
@@ -325,7 +325,13 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   `-DM0_NO_WAIT_SHORTCUT`.
 - Corpus local, hors dépôt : `deepeel-data/patterns-corpus` (2 NES, 5 PC Engine, couverture deepeel à 200 M
   instructions).
-- **Prochaine action** : E1a, les contrats dans `m0boy/patterns.h`.
+- **E1a et E1b faits** : `m0boy/pattern_loop.h` (`Ins`, `Loop`, `Motif`, `Platform`) et
+  `recompiler/src/patterns/loop.cpp`, test `ctest -R patterns`. Limites de cette première version, à étendre quand
+  une cible le demande : corps linéaire avec sorties et branches internes en avant (pas de graphe de blocs complet),
+  temporisations de pas ±1 terminées par « non nul », pas de `fill`/`copy` (E9). La comparaison différentielle avec
+  les détecteurs actuels se fait en E2, avec l'adaptateur 6502.
+- **E0c partiel** : corpus prêt ; les références seront prises juste avant la bascule E2.
+- **Prochaine action** : E2, adaptateur 6502 (NES), comparé à `detect_waits` sur le corpus.
 
 ## 9. Journal
 

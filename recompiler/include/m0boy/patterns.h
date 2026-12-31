@@ -9,7 +9,8 @@
 namespace m0 {
 
 /* the types a detector may be asked to skip */
-inline constexpr const char* pattern_types[] = {"wait_forever", "wait_event"};
+inline constexpr const char* pattern_types[] = {"wait_forever", "wait_event", "wait_timed",
+                                        "delay",        "wait_counted", "may_wait"};
 
 inline std::set<std::string>& patterns_off() {
     static std::set<std::string> off;

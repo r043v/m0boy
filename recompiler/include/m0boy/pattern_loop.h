@@ -1,0 +1,81 @@
+/* The common loop analyser (docs/PLAN-MOTIFS-COMMUNS.fr.md, sections 3.0 to 3.3):
+ * each CPU describes its instructions, each machine the nature of an address,
+ * and one analyser says what a backward loop does. Emission stays with the
+ * platform: it alone knows its registers, its cycle counters and how to leave
+ * a region. */
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace m0::patterns {
+
+enum class Flow : uint8_t { seq, jump, cond, call, ret, stop, other };
+enum class Alu : uint8_t { none, copy, add, sub, logic, compare, bit, shift, other };
+/* dec_nonzero: decrement-and-branch in one instruction (DJNZ, DBRA, LOOP) */
+enum class Cond : uint8_t { none, zero, nonzero, minus, plus, carry, no_carry, overflow, no_overflow, dec_nonzero };
+/* runtime: the address comes through a register, ask at the loop entry */
+enum class Nature : uint8_t { rom, ram, device_stable, device_timed, device_effect, runtime, unknown };
+enum class Effect : uint8_t { none, irq_mask, port_io, bank, stack, unknown };
+
+struct MemAccess {
+    bool read = false, write = false;
+    uint8_t width = 1;
+    uint32_t address = 0;
+    uint64_t address_regs = 0; /* registers the address is made of */
+    Nature nature = Nature::unknown;
+};
+
+struct Ins {
+    uint32_t at = 0, next = 0, target = 0; /* keys of the translator */
+    Flow flow = Flow::seq;
+    uint64_t reg_read = 0, reg_write = 0; /* registers and flags, address registers included */
+    Alu alu = Alu::none;
+    bool has_imm = false;
+    int32_t imm = 0;
+    Cond cond = Cond::none;
+    MemAccess mem[2];
+    uint16_t cycles = 0, cycles_taken = 0;
+    Effect effect = Effect::none;
+};
+
+enum class Kind : uint8_t { none, wait_forever, wait_event, wait_timed, delay, wait_counted, may_wait };
+
+struct Motif {
+    Kind kind = Kind::none;
+    bool guard = false;        /* a runtime address: check its nature on entry */
+    uint64_t counters = 0;     /* registers carried from one lap to the next */
+    int32_t step = 0;          /* of the delay counter: +1 or -1 */
+    std::vector<size_t> reads; /* body indices of the watched reads */
+    const char* refusal = nullptr; /* why there is no proved shortcut */
+};
+
+struct Loop {
+    std::vector<Ins> body;   /* address order, the closing branch last */
+    uint64_t flags = 0;      /* which register bits are flags */
+    bool port = false;       /* a port may fall back on may_wait */
+};
+
+/* A platform's own pattern: pass leaves the loop to the common analyser,
+ * refuse forbids every common pattern. */
+enum class Decision : uint8_t { pass, take, refuse };
+struct Verdict {
+    Decision decision = Decision::pass;
+    Motif motif;
+};
+
+struct Platform {
+    virtual ~Platform() = default;
+    virtual Verdict own(const Loop&) const { return {}; }
+    virtual bool accept(const Motif&) const { return true; }
+};
+
+Motif analyse(const Loop& loop);
+/* own, then common, then accept */
+Motif recognise(const Loop& loop, const Platform& platform);
+const char* kind_name(Kind kind);
+/* laps of a delay until its counter reads zero, in the counter's own width */
+uint32_t delay_laps(uint32_t start, int32_t step, unsigned bits);
+
+}  // namespace m0::patterns
