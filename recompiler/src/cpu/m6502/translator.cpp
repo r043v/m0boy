@@ -465,6 +465,15 @@ std::string translate(Platform& platform, std::vector<ProfileEntry> profile,
     form_regions(ins, regions, [&](const Key& back, const Key& key) {
         return !starts.count(key) && platform.can_join(ins.at(back), key);
     });
+    /* a fall-through that leaves its region (a decode started inside another
+     * instruction can claim the real successor) needs an entry there, or the
+     * run drops to the interpreter */
+    for (const auto& r : regions)
+        for (size_t i = 0; i < r.size(); i++) {
+            const Ins& in = ins.at(r[i]);
+            if (in.falls && (i + 1 == r.size() || r[i + 1].pc != in.next))
+                mark(in.next, platform.follow_ctx(in, in.next));
+        }
     if (!opt.precise)
         place_checks(ins, regions, opt.check_cycles,
                      [&](const auto& in) { return platform.cycle_weight(in); });

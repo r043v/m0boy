@@ -800,6 +800,13 @@ static void nes_port_step(nes_t *nes) {
         (void)nes_gen_enter(entry, 0);
         return;
     }
+    /* a JMP to itself the coverage never saw: a wait for the interrupt */
+    const uint16_t pc = cpu->pc;
+    if (pc >= 0x8000u && nes_rd(cpu, pc) == 0x4Cu &&
+        (nes_rd(cpu, (uint16_t)(pc + 1u)) | (nes_rd(cpu, (uint16_t)(pc + 2u)) << 8)) == pc) {
+        nes_port_wait_pending = 1;
+        return;
+    }
     nes6502_interp(cpu, cpu->cycles + 1u, 1);
 }
 
@@ -828,7 +835,12 @@ void nes_port_frame(void) {
     while (nes->line < 262) {
         /* Run the translated game until a recognised wait.  No
          * per-instruction cycle budget is involved. */
-        while (!nes_port_wait_pending) nes_port_step(nes);
+        /* A poll nobody recognised (interpreted, or a shape the recompiler
+         * does not know) must not freeze the machine: after that many blocks
+         * without a wait, one line is drawn and its interrupts delivered. */
+        unsigned steps = 0;
+        while (!nes_port_wait_pending && ++steps < 2048u) nes_port_step(nes);
+        const int waited = nes_port_wait_pending;
         nes_port_wait_pending = 0;
         /* Jump to the next event: draw lines until the PPU status the game
          * may be polling changes (sprite 0, vblank and its end) or an
@@ -846,7 +858,7 @@ void nes_port_frame(void) {
             if (nes->cpu.fine) mmc3_line(line);
 #endif
             nes->line++;
-        } while (nes->line < 262 && nes->ppu.status == status && !nes->cpu.nmi_edge &&
+        } while (waited && nes->line < 262 && nes->ppu.status == status && !nes->cpu.nmi_edge &&
                  !(nes->cpu.irq_line && !(nes->cpu.p & NES_P_I)));
         nes_port_take_pending(nes);
     }

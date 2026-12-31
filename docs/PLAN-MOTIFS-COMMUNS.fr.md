@@ -331,8 +331,22 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   temporisations de pas ±1 terminées par « non nul », pas de `fill`/`copy` (E9). La comparaison différentielle avec
   les détecteurs actuels se fait en E2, avec l'adaptateur 6502.
 - **E0c partiel** : corpus prêt ; les références seront prises juste avant la bascule E2.
-- **Prochaine action** : E2, adaptateur 6502 (NES), comparé à `detect_waits` sur le corpus.
-
+- **E2a fait** : `cpu/m6502/patterns.{h,cpp}` décrit les boucles NES et PC Engine à l'analyseur commun ; les deux
+  détecteurs propres sont retirés. Aucune attente perdue sur le corpus (quelques `TST` en plus). L'analyseur admet
+  qu'un registre seulement accumulé par AND/OR se stabilise en un tour, et signale `exit_watched` (toutes les
+  sorties conditionnelles dépendent d'une lecture), ce qui permet les attentes « brouillon » (registres agités,
+  sans écriture).
+- **E2b, NES (fait)** : attentes en mode portage sur la RAM, pas seulement `$2002`. Corpus : Super Mario Bros 5 → 7,
+  DuckTales 0 → 5. La table NES ne donne une forme qu'aux groupes ALU : l'adaptateur la déduit de l'opération
+  (sinon `inc`/`sta` étaient invisibles et 42 boucles de calcul passaient pour des attentes).
+- **Trouvé en mesurant** (corrigé, commun) : `CovLine::code()` écartait le code exécuté dont les octets sont aussi
+  lus comme données (DuckTales 19 754 → 32 783 instructions) ; une chute absorbée par un décodage parti au milieu
+  d'une instruction tombait dans l'interpréteur (nouvelle entrée) ; le portage NES pouvait geler le temps sur une
+  boucle interprétée (soupape : une ligne tous les 2048 blocs, `JMP` sur soi reconnu). DuckTales, 600 trames :
+  blocage → 0,19 s.
+- **Ouvert** : DuckTales en portage saute sur un opcode JAM (`$829C`) vers la trame 3700, à l'identique avant et
+  après ces changements ; à traquer contre le mode interprété.
+- **Prochaine action** : PC Engine, gain sur les branches internes, puis E3 (Z80).
 ## 9. Journal
 
 - 31/12/2026 — inventaire des détecteurs (section 2), à partir de la lecture du code ; aucun code modifié. Les lignes
@@ -350,3 +364,4 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   effet sur l'émission, portage NES sans soupape, faux positifs PC Engine, relevé sans banque, contrats manquants
   (sémantique de `PatternIns`, trois décisions, débordements de `delay`, interruptions, destination de `fill`/`copy`,
   mapping), protocole à quatre configurations, étapes E0a-c et E1a-b.
+- 31/12/2026 — E2a commité ; E2b (NES, attentes sur RAM) en mesure. Décision de l'utilisateur : « perf perf perf ».

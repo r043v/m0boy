@@ -81,6 +81,20 @@ bool operand(const Ins& in, const NatureOf& nature, mp::Ins& d, mp::MemAccess& a
     return true;
 }
 
+/* the NES table gives a shape to its ALU groups only: the rest from the op */
+Shape shape_of(Op op, Shape table) {
+    if (table != Shape::none) return table;
+    switch (op) {
+    case Op::ldx: case Op::ldy: return Shape::load;
+    case Op::sta: case Op::stx: case Op::sty: return Shape::store;
+    case Op::cpx: case Op::cpy: return Shape::cmp;
+    case Op::bit: return Shape::bit;
+    case Op::asl: case Op::lsr: case Op::rol: case Op::ror: return Shape::shift;
+    case Op::inc: case Op::dec: return Shape::incdec;
+    default: return Shape::imp; /* implied() refuses what it does not know */
+    }
+}
+
 mp::Ins describe(const Ins& in, const NatureOf& nature) {
     mp::Ins d;
     d.at = in.addr;
@@ -113,7 +127,8 @@ mp::Ins describe(const Ins& in, const NatureOf& nature) {
         break;
     default: flow = false; break;
     }
-    if (!flow) switch (in.info.shape) {
+    const Shape shape = shape_of(op, in.info.shape);
+    if (!flow) switch (shape) {
     case Shape::load:
         d.reg_write |= reg_of(op) | rN | rZ;
         d.alu = mp::Alu::copy;
@@ -134,7 +149,7 @@ mp::Ins describe(const Ins& in, const NatureOf& nature) {
     case Shape::logic: case Shape::arith:
         d.reg_read |= rA;
         d.reg_write |= rA | rN | rZ;
-        if (in.info.shape == Shape::arith) d.reg_write |= rC | rV;
+        if (shape == Shape::arith) d.reg_write |= rC | rV;
         d.alu = op == Op::and_ || op == Op::ora ? mp::Alu::logic : mp::Alu::other;
         a.read = operand(in, nature, d, a);
         break;

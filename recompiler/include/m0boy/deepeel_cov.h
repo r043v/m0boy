@@ -28,9 +28,13 @@ struct CovLine {
     uint32_t at() const { return bank * 0x4000u + (offset & 0x3FFF); } /* ROM offset */
     /* reached by the game itself: not forced, not data */
     bool played() const { return !(flags & (kSpeculative | kData)); }
-    /* a recompiler takes it: executed, or only reached by deepeel's static
-     * analysis (speculative), and not proven data */
-    bool code() const { return (flags & (kExecuted | kSpeculative)) && !(flags & kData); }
+    /* a recompiler takes it: run by the game, even when its bytes are also
+     * read (checksum, sample fetch); or only forced or static (speculative)
+     * and not proven data */
+    bool code() const {
+        if ((flags & (kExecuted | kSpeculative)) == kExecuted) return true;
+        return (flags & (kExecuted | kSpeculative)) && !(flags & kData);
+    }
 };
 
 /* A line a writer had not finished (no final newline) or a hole left in the

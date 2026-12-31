@@ -288,14 +288,28 @@ void NesPlatform::detect_waits() {
         if (!is_branch(br.info.op) || !br.has_target || br.target >= br.addr) continue;
         mp::Loop loop;
         if (!loop_of(*view_, br, ctx_to(br.target, br.bank), nature, loop)) continue;
+        loop.port = true;
         const mp::Motif m = mp::analyse(loop);
-        if (m.kind != mp::Kind::wait_event && m.kind != mp::Kind::wait_timed) continue;
-        /* the NES's own limit: the PPU status register, VBlank or sprite 0 */
-        bool polls = false;
-        for (const size_t i : m.reads) polls |= loop.body[i].mem[0].address == 0x2002u;
-        if (polls) {
+        /* The port runtime comes back after every interrupt and every change
+         * of $2002, and the loop asks again: a wait on RAM (the NMI's flag or
+         * frame counter) is as safe as a poll of $2002. Nothing is skipped
+         * that stores, or reads another register. */
+        bool quiet = true, polls = false, watched = false, fixed = true;
+        for (const mp::Ins& in : loop.body) {
+            quiet &= !in.mem[0].write && in.effect == mp::Effect::none;
+            if (!in.mem[0].read) continue;
+            fixed &= !in.mem[0].address_regs;
+            polls |= in.mem[0].address == 0x2002u;
+            watched |= in.mem[0].nature == mp::Nature::ram;
+            quiet &= in.mem[0].nature == mp::Nature::ram || in.mem[0].nature == mp::Nature::rom ||
+                     in.mem[0].address == 0x2002u;
+        }
+        const bool proved = (m.kind == mp::Kind::wait_event || m.kind == mp::Kind::wait_timed) && !m.guard;
+        /* an indexed read under churning registers is a search, not a wait */
+        const bool churn = m.kind == mp::Kind::may_wait && m.exit_watched && fixed && m0::pattern_on("wait_event");
+        if (quiet && (polls || watched) && (proved || churn)) {
             waits_.insert(k);
-            row(br, "poll $2002");
+            row(br, polls ? "poll $2002" : "poll ram");
         }
     }
     for (const auto& [k, in] : view_->ins)
