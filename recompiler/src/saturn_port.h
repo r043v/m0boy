@@ -8,6 +8,7 @@
 // whose bytes are in memory (saturn_port_core.h).
 // A `saturn-edits-v1` file among the profiles changes what some instructions of one game do in the port: a wider field
 // of view, for one.  Lines `pc opcode C code`, `@` is the instruction itself; `#` starts a comment.
+#include "m0boy/pattern_loop.h"
 #include "saturn_code.h"
 #include "saturn_dsp.h"
 #include <cstdlib>
@@ -1005,6 +1006,24 @@ inline bool delay_loop(const Image& image, const std::map<uint32_t, Block>& all,
     const bool dt = ops.size() == 1 && (ops[0] & 0xf0ff) == 0x4010;
     const bool add = ops.size() == 2 && ops[0] == (0x70ffu | n << 8) && ops[1] == (0x2008u | n << 8 | n << 4);
     if (!dt && !add) return false;
+    // DT and ADD/TST both update T from the decremented result.
+    m0::patterns::Loop loop;
+    loop.flags = 1u << 16;
+    loop.body.resize(2);
+    auto& dec = loop.body.front();
+    dec.at = header;
+    dec.alu = m0::patterns::Alu::sub;
+    dec.reg_read = 1u << n;
+    dec.reg_write = dec.reg_read | loop.flags;
+    dec.has_imm = true;
+    dec.imm = 1;
+    auto& bf = loop.body.back();
+    bf.at = latch.branch;
+    bf.target = header;
+    bf.flow = m0::patterns::Flow::cond;
+    bf.cond = m0::patterns::Cond::nonzero;
+    bf.reg_read = loop.flags;
+    if (m0::patterns::analyse(loop).kind != m0::patterns::Kind::delay) return false;
     unsigned states = 3;   // the branch taken
     for (unsigned op : ops) states += cost(op);
     out = {n, states};

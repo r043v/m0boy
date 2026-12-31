@@ -8,6 +8,7 @@
  * the fallback for anything not translated and the reference oracle
  * (--interp / WS_NATIVE off).  The decoder is the shared 16-bit x86 one in
  * recompiler/src/cpu/x86/ so the DOS target can reuse it. */
+#include "m0boy/pattern_loop.h"
 #include "m0boy/ws_emitter.h"
 #include "m0boy/cpu/x86.h"
 #include <algorithm>
@@ -644,67 +645,28 @@ void Emitter::detect_wait_loops() {
             const uint8_t op = br.x.op;
             if (!(op >= 0x70 && op <= 0x7f)) continue;
             if (!br.has_target) continue;
-            auto hit = ins_.find(br.target_off);
-            if (hit == ins_.end() || hit->second.region != int(r)) continue;
-            int hi = hit->second.index;
-            if (hi < 0 || hi >= int(bi)) continue;
-            bool ok = true;
-            unsigned period = 0;
-            for (int i = hi; i < int(bi); ++i) {
-                const Ins& b = ins_.at(keys[(size_t)i]);
-                const x86::Insn& bx = b.x;
-                const uint8_t bop = bx.op;
-                if (!b.falls || b.has_target || b.exits_region || b.end_of_bank || keys[(size_t)i + 1] != b.next) { ok = false; break; }
-                bool allowed = false;
-                /* a read of the hardware or a fixed memory cell: idempotent
-                 * between two hardware events */
-                if (bop == 0xe4 || bop == 0xe5)
-                    allowed = stable_in(bx); /* IN AL/AX (only the port keeps it in the region) */
-                else if (port_ && (bop == 0xec || bop == 0xed))
-                    allowed = true; /* IN AL/AX, DX: the port only gives a line of time */
-                else if ((bop == 0xa0 || bop == 0xa1))
-                    allowed = true; /* MOV AL/AX, moffs */
-                else if ((bop == 0x8a || bop == 0x8b) && !bx.mod_is_reg && bx.direct)
-                    allowed = true; /* MOV reg, [disp16] (direct) */
-                else if (bop >= 0xb0 && bop <= 0xbf)
-                    allowed = true; /* MOV reg, imm */
-                else if (bop == 0xa8 || bop == 0xa9)
-                    allowed = true; /* TEST AL/AX, imm */
-                else if (bop == 0x3c || bop == 0x3d)
-                    allowed = true; /* CMP AL/AX, imm */
-                else if (bop >= 0x38 && bop <= 0x3b)
-                    allowed = true; /* CMP r/m, r */
-                else if (bop == 0x84 || bop == 0x85)
-                    allowed = true; /* TEST r/m, r */
-                else if (bop >= 0x3c && bop <= 0x3d)
-                    allowed = true;
-                else if (bop >= 0x80 && bop <= 0x83) {
-                    unsigned rf = bx.reg & 7;
-                    if (rf == 7) allowed = true; /* CMP */
-                    else if ((rf == 1 || rf == 4) && bx.mod_is_reg) allowed = true; /* OR/AND idempotent */
-                } else if (bop == 0x20 || bop == 0x21 || bop == 0x22 || bop == 0x23 ||
-                           bop == 0x08 || bop == 0x09 || bop == 0x0a || bop == 0x0b) {
-                    if (bx.mod_is_reg) allowed = true; /* AND/OR r, r */
-                    else if ((bop & 1) == 0 && (bop == 0x24 || bop == 0x25 || bop == 0x0c || bop == 0x0d))
-                        allowed = true;
-                } else if (bop == 0x24 || bop == 0x25 || bop == 0x0c || bop == 0x0d ||
-                           bop == 0x3c || bop == 0x3d || bop == 0xa8 || bop == 0xa9) {
-                    allowed = true; /* AL/AX immediate AND/OR/TEST/CMP */
-                } else if (bop == 0x90 || bop == 0x9b)
-                    allowed = true;
-                else if (bop >= 0x24 && bop <= 0x25) allowed = true;
-                if (bop >= 0x20 && bop <= 0x23) allowed = bx.mod_is_reg || true; /* CMP? no: 20-23 AND rm,r writes memory if mem -> disallow */
-                if (bop >= 0x20 && bop <= 0x23 && !bx.mod_is_reg) allowed = false;
-                if (bop >= 0x08 && bop <= 0x0b && !bx.mod_is_reg) allowed = false;
-                if (bop == 0xf6 || bop == 0xf7) {
-                    if ((bx.reg & 7) == 0) allowed = true; /* TEST r/m, imm */
-                    else allowed = false;
-                }
-                if (!allowed) { ok = false; break; }
+            unsigned period = br.clocks_taken;
+            const int hi = m0::patterns::region_wait(ins_, keys, int(r), int(bi), br.target_off, [&](const Ins& b) {
+                if (b.exits_region || b.end_of_bank) return false;
                 period += b.clocks;
-            }
-            if (!ok) continue;
-            period += br.clocks_taken;
+                const auto& x = b.x;
+                const unsigned op = x.op;
+                if (op == 0xe4 || op == 0xe5) return stable_in(x);
+                if (op == 0xec || op == 0xed) return port_;
+                if (op == 0x8a || op == 0x8b) return !x.mod_is_reg && x.direct;
+                if (op >= 0x80 && op <= 0x83) {
+                    const unsigned group = x.reg & 7;
+                    return group == 7 || ((group == 1 || group == 4) && x.mod_is_reg);
+                }
+                // AND/OR with ModRM: never skip a memory destination.
+                if ((op >= 0x20 && op <= 0x23) || (op >= 8 && op <= 11)) return x.mod_is_reg;
+                if (op == 0xf6 || op == 0xf7) return (x.reg & 7) == 0;
+                return op == 0xa0 || op == 0xa1 || (op >= 0xb0 && op <= 0xbf) ||
+                       (op >= 0x38 && op <= 0x3d) || op == 0x84 || op == 0x85 ||
+                       op == 0xa8 || op == 0xa9 || op == 0x24 || op == 0x25 ||
+                       op == 0x0c || op == 0x0d || op == 0x90 || op == 0x9b;
+            });
+            if (hi < 0 || period > 0xffff) continue;
             br.wait_skip = true;
             br.wait_head = hi;
             br.wait_period = (uint16_t)period;

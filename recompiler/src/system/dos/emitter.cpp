@@ -3,6 +3,7 @@
  * fallback, no guessed heads); the regions keep guest registers and flags in
  * C locals, each entry is guarded by its original instruction bytes, and
  * everything not in the translated subset goes back to dos_x86_execute. */
+#include "m0boy/pattern_loop.h"
 #include "m0boy/dos_emitter.h"
 #include "m0boy/cpu/x86.h"
 #include <algorithm>
@@ -479,19 +480,10 @@ void Emitter::detect_waits() {
             Ins& br = ins_.at(keys[size_t(bi)]);
             if (!br.translatable || !br.has_target || !(br.jcc || br.jmp)) continue;
             if (x86::flow(br.x) == x86::Flow::Loop) continue;   /* LOOP counts: never a wait */
-            auto hit = ins_.find(br.target);
-            if (hit == ins_.end() || hit->second.region != r) continue;
-            const int hi = hit->second.index;
-            if (hi < 0 || hi >= bi) continue;
-            bool ok = true;
-            for (int j = hi; j < bi; ++j) {
-                const Ins& b = ins_.at(keys[size_t(j)]);
-                if (!b.falls || b.jcc || b.jmp || b.call || b.ret || b.has_target || !pure_ins(b)) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (!ok) continue;
+            const int hi = m0::patterns::region_wait(ins_, keys, r, bi, br.target, [](const Ins& b) {
+                return !b.jcc && !b.jmp && !b.call && !b.ret && pure_ins(b);
+            });
+            if (hi < 0) continue;
             WaitLoop w;
             w.region = r;
             w.head = hi;

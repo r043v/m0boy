@@ -12,6 +12,7 @@
  *
  * The expressions below are those of ngp_cpu.c, cycle for cycle: the
  * interpreter is the oracle (--interp) and the run hashes must match. */
+#include "m0boy/pattern_loop.h"
 #include "m0boy/ngp_emitter.h"
 #include <algorithm>
 #include <cstdio>
@@ -103,6 +104,7 @@ struct Insn {
     int count = 0;          /* INC/DEC step, shift count, bit number */
     int cc = 8;
     int width = 4;          /* access bytes */
+    bool poll = false;
     int cycles = 0, taken = 0;
     Mem mem;
 };
@@ -473,6 +475,49 @@ bool ends_flow(const Insn& in) {
 
 /* ---- one region ------------------------------------------------------------- */
 
+// Match the four-instruction limit of idle_scan. Only covered instructions
+// may enter the proof. Keep the live cartridge check for writable flash.
+bool poll_loop(const std::vector<Insn>& code, size_t i) {
+    namespace pat = m0::patterns;
+    const auto& br = code[i];
+    if (br.op != Op::jump || !pat::short_back_edge(br.addr, br.imm, 16)) return false;
+    size_t first = i;
+    while (first && i - first < 3 && code[first].addr > br.imm) --first;
+    if (code[first].addr != br.imm) return false;
+    pat::Loop loop;
+    loop.register_wait = true;
+    for (size_t j = first; j < i; ++j) {
+        const auto& in = code[j];
+        if (in.next != code[j + 1].addr) return false;
+        pat::Ins op;
+        op.at = in.addr;
+        if (in.op == Op::load || ((in.op == Op::alu_rm || in.op == Op::alu_mr) && in.kind == CP)) {
+            const auto& mem = in.mem;
+            if (mem.base >= 0 || mem.has_index || mem.step || mem.disp < 0x4000 ||
+                mem.disp > 0x8000 - in.width) return false;
+            op.mem[0].read = true;
+            op.mem[0].address = mem.disp;
+            op.mem[0].width = in.width;
+            op.mem[0].nature = pat::Nature::ram;
+            if (in.op == Op::load) op.reg_write = 1u << in.dst.reg;
+            else if (!in.has_imm) op.reg_read = 1u << (in.op == Op::alu_rm ? in.dst : in.src).reg;
+        } else if (in.op == Op::alu && in.has_imm && (in.kind == CP || in.kind == AND || in.kind == OR)) {
+            op.reg_read = 1u << in.dst.reg;
+            if (in.kind != CP) {
+                op.alu = pat::Alu::logic;
+                op.reg_write = op.reg_read;
+            }
+        } else return false;
+        loop.body.push_back(op);
+    }
+    pat::Ins end;
+    end.at = br.addr;
+    end.flow = br.cc == 8 ? pat::Flow::jump : pat::Flow::cond;
+    end.target = br.imm;
+    loop.body.push_back(end);
+    return pat::analyse(loop).kind == pat::Kind::wait_event;
+}
+
 class Region {
 public:
     Region(const std::vector<Insn>& ins, const std::set<uint32_t>& leaders, int index,
@@ -621,7 +666,7 @@ private:
         const int saved = done_;
         done_ = 0;
         /* a backward jump of a few bytes may close a wait loop (ngp_run_frame) */
-        if (in.addr > target && in.addr - target <= 16) {
+        if (in.poll) {
             const std::string name = "idle_" + label(target);
             idle_.insert(name);
             line("if (ngp_rt_idle(" + hex(target) + ", &" + name + ")) { " + pending_.materialise() +
@@ -1038,6 +1083,8 @@ std::string emit_code(const std::vector<uint8_t>& rom, const EmitOptions& option
         if (options.heads[off] & EmitOptions::entered) leaders.insert(at);
     }
 
+    for (size_t i = 0; i < all.size(); ++i) all[i].poll = poll_loop(all, i);
+
     /* regions: runs of covered code, cut at holes and at a size gcc likes */
     std::vector<std::vector<Insn>> regions;
     int straight = 0;
@@ -1070,7 +1117,7 @@ std::string emit_code(const std::vector<uint8_t>& rom, const EmitOptions& option
             o << "static int region_" << r << "(void);\n";
         o << "\n";
         for (const Insn& in : all) {
-            if ((in.op == Op::jump || in.op == Op::djnz) && in.imm < in.addr && in.addr - in.imm <= 16) {
+            if (in.poll) {
                 stats.waits++;
                 char row[96];
                 std::snprintf(row, sizeof row, "%06x -> %06x poll/idle loop", in.addr, in.imm);

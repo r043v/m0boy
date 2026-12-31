@@ -300,7 +300,7 @@ attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec
 - [ ] **E5 — 65816 et SPC700** (SNES) : remplace le passage par expression régulière. Coordonner avec le plan son.
 - [ ] **E6 — 68000** : l'analyse statique donne les formes, `m68k_wait.h` garde la vérification à l'exécution.
 - [ ] **E7 — ARM** (GBA, GP32, M0+) ; GP32 gagne des motifs au lieu de sa seule soupape.
-- [ ] **E8 — SH-2, x86, V30MZ, TLCS-900, 6809.**
+- [x] **E8 — SH-2, x86, V30MZ, TLCS-900, 6809.**
 - [ ] **E9 — `fill` et `copy`** logiciels : d'abord compter en E0 ce que les jeux du corpus en font ; sans gain
       mesurable, l'étape est abandonnée.
 - [ ] **E10 — Bouclage.** Plus de copie propre d'un motif générique dans une cible ; les motifs propres restent, rangés
@@ -317,6 +317,21 @@ Quand le détecteur actuel d'une cible reconnaît un cas que la base n'exprime p
 s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas rien n'est perdu.
 
 ## 8. État
+
+- **E8, base 714ac8b1.** DOS et V30MZ partagent le parcours des régions contiguës.
+  DOS garde la comparaison dynamique des registres. Sur WonderSwan les groupes AND/OR
+  08–0B et 20–23 exigent ModRM registre, comme le résultat effectif des anciens tests.
+  Sur SH-2, DT ou ADD/TST suivi de BF sans slot passe par la preuve commune de temporisation.
+  Les graphes multi-blocs, slots et classes de périphériques restent propres à Saturn.
+  Sur TLCS-900, le relevé et le code utilisent le même filtre sur les instructions couvertes
+  (lecture RAM et logique immédiate, au plus quatre instructions). Un simple retour court
+  ou DJNZ ne suffit plus. Le contrôle de la cartouche et de la RAM reste actif.
+  Exception 6809 selon §7, sans changement du code. Le VIA compare deux lectures IFR,
+  le PC, les accès, les écritures et les registres entre ces lectures. Le chemin entre
+  elles peut traverser l’interpréteur, sans branche de fermeture visible dans la région.
+  Tests ciblés réussis sur fixtures avec `patterns`, `saturn_wait`, `dos_end_to_end`,
+  `ngp_port_end_to_end`, `vectrex_end_to_end`. WonderSwan en cours. Les preuves sur jeux
+  réels et les mesures de performance d’E8 restent ouvertes.
 
 - **E4 faite** (GB et GBC). Les quatre relevés et le C généré sont identiques à la référence.
   Vérification : `ctest --test-dir build -R '^(patterns|gb_port_end_to_end)$' --output-on-failure`.

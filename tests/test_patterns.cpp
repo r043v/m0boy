@@ -3,6 +3,7 @@
 #include "m0boy/pattern_loop.h"
 #include "m0boy/patterns.h"
 
+#include <map>
 #include <cstdio>
 #include <cstring>
 
@@ -50,6 +51,29 @@ static bool refused(const Loop& l, const char* why) {
 }
 
 int main() {
+    // Region waits require an uninterrupted path, even for pure opcodes.
+    struct Slot {
+        int region, index;
+        unsigned next;
+        bool falls = true, has_target = false;
+    };
+    std::map<unsigned, Slot> code{{10, {1, 0, 12}}, {12, {1, 1, 14}}};
+    const std::vector<unsigned> keys{10, 12, 14};
+    auto head = [&] {
+        return region_wait(code, keys, 1, 2, 10, [](const Slot&) { return true; });
+    };
+    CHECK(head() == 0);
+    CHECK(region_wait(code, keys, 1, 2, 10, [](const Slot& s) { return s.index == 0; }) < 0);
+    code.at(12).has_target = true;
+    CHECK(head() < 0);
+    code.at(12).has_target = false;
+    code.at(10).next = 11;
+    CHECK(head() < 0);
+    code.at(10).next = 12;
+    code.at(10).region = 0;
+    CHECK(head() < 0);
+    CHECK(short_back_edge(20, 4, 16) && !short_back_edge(20, 3, 16) && !short_back_edge(20, 20, 16));
+
     Ins self = plain(0, 0, 0);
     self.flow = Flow::jump;
     CHECK(analyse(loop({self})).kind == Kind::wait_forever);

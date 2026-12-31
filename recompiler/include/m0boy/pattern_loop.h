@@ -81,6 +81,29 @@ struct Platform {
 };
 
 Motif analyse(const Loop& loop);
+/* Straight region with a platform proof for each instruction. DOS checks
+ * the complete register fixed point at runtime; V30MZ restricts the body
+ * to stable reads and idempotent operations. Never cross a region edge. */
+template<class Map, class Keys, class Pure>
+int region_wait(const Map& code, const Keys& keys, int region, int branch,
+                uint32_t target, Pure pure) {
+    auto head = code.find(target);
+    if (head == code.end() || head->second.region != region) return -1;
+    const int first = head->second.index;
+    if (first < 0 || first >= branch) return -1;
+    for (int i = first; i < branch; ++i) {
+        const auto& in = code.at(keys[size_t(i)]);
+        if (!in.falls || in.has_target || in.next != keys[size_t(i + 1)] || !pure(in)) return -1;
+    }
+    return first;
+}
+
+/* A candidate only: the machine still has to validate the decoded RAM
+ * reads and the return edge before it may skip time. */
+inline bool short_back_edge(uint32_t from, uint32_t to, unsigned span) {
+    return from > to && from - to <= span;
+}
+
 /* own, then common, then accept */
 Motif recognise(const Loop& loop, const Platform& platform);
 const char* kind_name(Kind kind);
