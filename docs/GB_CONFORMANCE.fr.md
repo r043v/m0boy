@@ -19,6 +19,27 @@ Limites à lire avant les chiffres : m0boy est DMG seul (les ROMs `-cgb*`, `-C`,
 et `cgb_sound` ciblent le CGB, leur échec est attendu) ; il n'émule pas de boot ROM (les `boot_*` échouent par
 construction) ; l'APU est approximative (les suites de son échouent ou ne terminent pas).
 
+## Relance du 31 décembre 2026
+
+Même outil, mêmes conditions, sauf le démarrage : les ROMs passent désormais par le boot HLE DMG. Corpus
+`c-sp/game-boy-test-roms` v7.0, suites à protocole seulement. « Contre le 4 novembre » porte sur les 578 ROMs
+présentes dans les deux mesures : **31 gagnées, aucune perdue**.
+
+| Suite | ✅ passe | ❌ échoue | ❔ sans verdict |
+|---|---:|---:|---:|
+| mooneye-test-suite | 53 | 59 | 3 |
+| mooneye-test-suite-wilbertpol | 27 | 0 | 94 |
+| blargg | 22 | 18 | 18 |
+| gbmicrotest | 355 | 127 | 31 |
+| same-suite | 4 | 74 | 0 |
+| age-test-roms | 0 | 0 | 47 |
+
+**Régression corrigée.** Du 14 au 31 décembre, la table de cycles (`gbl_cycles.h`) comptait `INC rr`/`DEC rr`
+4 cycles au lieu de 8 et `LD ($FF00+C),A` / `LD A,($FF00+C)` 12 au lieu de 8 : `instr_timing` ne concluait plus,
+les deux `02-write_timing` échouaient et `gbmicrotest` perdait une soixantaine de passes. La phase du diviseur
+à la mise sous tension, calibrée sur cette table, est recalibrée (`boot_div` passe). Les tableaux détaillés
+ci-dessous restent ceux du 4 novembre.
+
 ## Synthèse par suite
 | Suite | ROMs | ✅ passe | ❌ échoue | ❔ sans verdict |
 |---|---:|---:|---:|---:|

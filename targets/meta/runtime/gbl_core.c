@@ -2742,9 +2742,9 @@ void gbl_power_on(void) {
     gbr.cyc = 4096u;
 #endif
     /* The divider phase at power-on: chosen so that the DMG boot program,
-     * whose duration no valid cartridge changes (23 524 216 cycles), hands off
+     * whose duration no valid cartridge changes (23 384 564 cycles), hands off
      * with the hardware's DIV word $ABCC. */
-    div_base = gbr.cyc - 0xB854u;
+    div_base = gbr.cyc - 0xD9D8u;
     gbl_apu_reset();
     gbl_ppu_reset();
     gbl_update_evt();
