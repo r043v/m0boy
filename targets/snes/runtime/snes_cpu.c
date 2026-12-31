@@ -1658,6 +1658,42 @@ void snes_gen_io_write(uint32_t at, uint8_t v) {
 }
 
 
+#if defined(SNES_PORT) && defined(SNES_SMP_NATIVE)
+unsigned snes_sound_sends, snes_sound_polls, snes_sound_matches;
+uint8_t snes_gen_sound_access(uint32_t at, int send, uint8_t value, uint32_t *slow) {
+    if (machine.s9x_idle_skip || machine.sa1.active || machine.cpu.vec_custom ||
+        snes_apu_trace_file() || snes_watch_file || snes_io_trace) {
+        if (!send) return snes_gen_port_rd_s(at, slow);
+        snes_gen_port_wr_s(at, value, slow);
+        return 0;
+    }
+    machine.cpu.slow = *slow;
+    snes_gen_virt_begin();
+    const unsigned clocks = 6u + snes_speed_extra(at);
+    if (send) snes_virt_write(&machine.cpu, at, clocks);
+    else snes_virt_read_begin(&machine.cpu, at, clocks);
+    machine.cpu.slow += clocks - 6u;
+    if (send) machine.cpu.mdr = value;
+    const uint8_t reply = snes_sound_exchange(send, value);
+    if (send) {
+        SNES_SINK(io, 0x2140, value, 1);
+        ++snes_sound_sends;
+    } else {
+        machine.cpu.mdr = reply;
+        SNES_SINK(io, 0x2140, reply, 0);
+        snes_virt_read_end(&machine.cpu, clocks);
+        ++snes_sound_polls;
+        snes_sound_matches += reply == value;
+    }
+    snes_cur_bus_master += 6u;
+    snes_cur_last_op_master = clocks;
+    snes_virt_active = 0;
+    ++snes_gen_accesses;
+    *slow = machine.cpu.slow;
+    return reply;
+}
+#endif
+
 /* BRA/JMP to themselves in a ROM window, a game waiting for its
  * interrupt: the rest of the slice in laps at once (m0_idle.h), left with
  * pc on the loop as the interpreter would */

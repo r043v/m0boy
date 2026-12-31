@@ -393,6 +393,7 @@ private:
     std::string go(const Ins& from, uint32_t to24) const;
     bool port_tail(const Ins& from, uint32_t to24, std::string& out) const;
     bool port_wait_loop(const Ins& br) const;
+    bool sound_ack(uint32_t addr, uint64_t ctx) const;
     std::string ea(const Ins& in, std::string& pre) const;
     std::string operand(const Ins& in, std::string& pre) const;
     std::string cross(const Ins& in, const char* base, const char* idx) const;
@@ -1093,6 +1094,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         const bool wide = (op == Op::sta || op == Op::stz) ? !mf : !xf;
         if (opt_.port && !wide && in.info.mode == Mode::abs) {
             const uint32_t w = uint32_t(ctx_dbr(in.ctx)) << 16 | (in.o[0] | in.o[1] << 8);
+            if (op == Op::sta && (w & 0xffff) == 0x2140 && sound_ack(in.next, in.ctx))
+                return "snes_gen_sound_send(" + hex24(w) + "u, (uint8_t)a_, &slow_);";
             if ((w & 0x400000u) == 0 && (w & 0xFFFFu) >= 0x2000u && (w & 0xFFFFu) < 0x6000u)
                 return "snes_gen_port_wr_s(" + hex24(w) + "u, (uint8_t)(" + value + "), &slow_);";
         }
@@ -1540,6 +1543,19 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     o << "\n";
 }
 
+/* The echo handshake is independent of the command vocabulary. Require
+ * an exact CMP A,port0 / BNE back in the same 8-bit context. */
+bool Emitter::sound_ack(uint32_t addr, uint64_t ctx) const {
+    if (!opt_.port || !ctx_m(ctx) || (ctx_dbr(ctx) & 0x40) || (addr & 0xffff) > 0xfffb)
+        return false;
+    auto c = ins_.find(Key{addr, ctx}), b = ins_.find(Key{addr + 3, ctx});
+    if (c == ins_.end() || b == ins_.end()) return false;
+    const Ins& cmp = c->second;
+    const Ins& br = b->second;
+    return !br.dynamic && cmp.code == 0xcd && cmp.o[0] == 0x40 &&
+           cmp.o[1] == 0x21 && br.code == 0xd0 && br.target == addr;
+}
+
 /* A backward branch over a body that only reads and tests: nothing in the
  * loop can change what it sees, so the port gives the slice back. */
 bool Emitter::port_wait_loop(const Ins& br) const {
@@ -1589,6 +1605,18 @@ void Emitter::emit_region(std::ostream& out, int r) {
             o << "L_" << hex(in.addr, 6) << ":";
             if (!opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.addr) << "; goto out; }";
             o << "\n";
+        }
+        if (i + 2 < keys.size() && sound_ack(in.addr, in.ctx)) {
+            const Ins& br = ins_.at(keys[i + 1]);
+            const Ins& next = ins_.at(keys[i + 2]);
+            /* Keep independent branch entries and DMA boundaries intact. */
+            if (!br.label && br.addr == in.addr + 3 && br.ctx == in.ctx &&
+                next.addr == br.next && next.ctx == in.ctx) {
+                o << "    SNES_SOUND_ACK(" << hex24(in.addr) << "u, "
+                  << hex24((uint32_t(ctx_dbr(in.ctx)) << 16) | 0x2140) << "u);\n";
+                ++i;
+                continue;
+            }
         }
         emit_ins(o, in);
         /* the region's last instruction falls into the next one's place

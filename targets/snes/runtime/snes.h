@@ -847,6 +847,8 @@ void snes_apu_sync(void);
 extern const uint8_t snes_smp_ipl_rom[64];
 void snes_smp_ipl_start(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
+uint8_t snes_sound_exchange(int send, uint8_t value);
+extern unsigned snes_sound_sends, snes_sound_polls, snes_sound_matches;
 /* the sound API's send side (étape 6): the port dialogue flows through it —
  * the interpreter's io handler today, the translated 65816's direct calls
  * tomorrow — and its decode names the sessions (upload/cmd/poke) without

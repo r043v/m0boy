@@ -60,6 +60,23 @@ extern unsigned snes_port_turns;
 
 #ifdef SNES_PORT
 void snes_gen_port_wait_note(void);
+#ifdef SNES_SMP_NATIVE
+uint8_t snes_gen_sound_access(uint32_t at, int send, uint8_t value, uint32_t *slow);
+#define snes_gen_sound_send(at, v, s) ((void)snes_gen_sound_access(at, 1, v, s))
+#define SNES_SOUND_READ(at) snes_gen_sound_access(at, 0, (uint8_t)a_, &slow_)
+#else
+#define snes_gen_sound_send snes_gen_port_wr_s
+#define SNES_SOUND_READ(at) SNES_RD(at)
+#endif
+/* Fuse the poll with its backward branch. The failed poll resumes at
+ * the comparison, never at the send. Keep both instruction fetches. */
+#define SNES_SOUND_ACK(pc, at) do { \
+    machine.cpu.mdr = 0x21; SNES_FETCH_IO(pc, 3u); SNES_NOW(); \
+    SNES_CMP8(a_, SNES_SOUND_READ(at)); \
+    if (machine.mdma_mask) { pc_ = (uint16_t)((pc) + 3); goto out; } \
+    machine.cpu.mdr = 0xfb; SNES_FETCH((pc) + 3, 2u); \
+    if (!(p_ & SNES_P_Z)) { SNES_PORT_WAIT(); pc_ = (uint16_t)(pc); goto out; } \
+} while (0)
 /* no cycle counting: a proven wait gives the slice back, and a turn count
  * keeps an unrecognised poll from never returning */
 #define SNES_PORT_WAIT() (snes_port_wait_pending = 1, snes_port_turns = 0x10000u)

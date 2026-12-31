@@ -549,6 +549,11 @@ int main(int argc, char **argv) {
         snes_smp_sound_stats(&snd_upload, &snd_cmd, &snd_poke, &snd_other, &snd_api);
         printf("sound: %u uploads, %u commands, %u pokes, %u undecoded writes, %u api reads\n",
                snd_upload, snd_cmd, snd_poke, snd_other, snd_api);
+#ifdef SNES_PORT
+        printf("sound direct: %u sends, %u polls, %u matches, %u bypassed accesses\n",
+               snes_sound_sends, snes_sound_polls, snes_sound_matches,
+               snes_sound_sends + snes_sound_polls);
+#endif
     }
 #endif
     printf("frames=%u cycles=%u k=%02x pc=%04x run_hash=%08x image_hash=%08x audio_hash=%08x sram_dirty=%u\n",
