@@ -68,6 +68,10 @@ M0_ARMV4T_SHARED Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus,
 {
     uint32_t base = cpu->r[rn], bytes = 0;
     for (unsigned bits = list; bits; bits &= bits - 1) bytes += 4;
+#ifdef M0_ARMV4T_DIRECT_SPAN
+    /* An empty list transfers only PC but adjusts the base by 64. */
+    unsigned span = list ? bytes : 4;
+#endif
     if (!list) { list = 0x8000; bytes = 64; }
     uint32_t end = up ? base + bytes : base - bytes;
     uint32_t addr = (up ? base : end) + (up == pre ? 4 : 0);
@@ -75,6 +79,9 @@ M0_ARMV4T_SHARED Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus,
     int restore = user && load && (list & 0x8000);
     unsigned flags = load ? 0 : A4_WRITE;
     uint32_t target = 0;
+#ifdef M0_ARMV4T_DIRECT_SPAN
+    int direct = M0_ARMV4T_DIRECT_SPAN(cpu, addr, span);
+#endif
 #ifdef M0_ARMV4T_SPARSE_LIST
     for (unsigned bits = list & 0xffffu; bits; bits &= bits - 1) {
         unsigned r = __builtin_ctz(bits);
@@ -88,6 +95,11 @@ M0_ARMV4T_SHARED Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus,
             v = end;
         /* ARM7 completes the bus sequence even after a late abort. The
          * memory controller decides which stores reach memory. */
+#ifdef M0_ARMV4T_DIRECT_SPAN
+        if (direct) {
+            M0_ARMV4T_DIRECT_WORD(cpu, addr, load, &v);
+        } else
+#endif
         if (!M0_ARMV4T_BLOCK_ACCESS(bus)(bus->context, addr, 4, flags, &v)) {
             aborted = 1;
             if (M0_ARMV4T_MODEL(cpu) != ARMV4T_ARM7TDMI) break;
@@ -112,6 +124,8 @@ M0_ARMV4T_SHARED Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus,
 }
 #undef M0_ARMV4T_BLOCK_ACCESS
 #undef M0_ARMV4T_SPARSE_LIST
+#undef M0_ARMV4T_DIRECT_SPAN
+#undef M0_ARMV4T_DIRECT_WORD
 
 M0_ARMV4T_FOLD Armv4tExit armv4t_arm_memory(Armv4tState *cpu, const Armv4tBus *bus,
                                          Armv4tArm t, uint32_t pc)

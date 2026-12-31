@@ -8,6 +8,29 @@ static inline __attribute__((always_inline)) int gp32_access(void *, uint32_t, u
                                                             unsigned, uint32_t *);
 #define M0_ARMV4T_BLOCK_ACCESS(bus) gp32_access
 #define M0_ARMV4T_SPARSE_LIST 1
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define M0_ARMV4T_DIRECT_SPAN gp32_direct_span
+#define M0_ARMV4T_DIRECT_WORD gp32_direct_word
+/* All words share the same alignment. Keep per-word bus handling if
+   any part of the transfer could fault or invoke an observer. */
+static inline int gp32_direct_span(Arm920t *cpu, uint32_t addr, unsigned bytes)
+{
+    const S3c2400Bus *bus = cpu->config.bus;
+    uint32_t offset = (addr & ~3u) - S3C2400_SDRAM_BASE;
+    return !(cpu->control & 1) && offset <= S3C2400_BANK_SIZE - bytes &&
+           (size_t)offset + bytes <= bus->ram_size && !cpu->write_count &&
+           !M0_OBSERVER(cpu->config.access) && !M0_OBSERVER(bus->hooks.access) &&
+           bus->ram && (!(addr & 3) || !(cpu->control & 2));
+}
+
+static inline void gp32_direct_word(Arm920t *cpu, uint32_t addr, int load, uint32_t *value)
+{
+    uint32_t offset = (addr & ~3u) - S3C2400_SDRAM_BASE;
+    uint8_t *ptr = GP32_RAM(cpu->config.bus->ram, offset);
+    if (load) *value = endian(cpu, gp32_load(ptr, 4), 4);
+    else gp32_store(ptr, endian(cpu, *value, 4), 4);
+}
+#endif
 #endif
 #ifdef M0_GP32_FLAT_RUNTIME
 #include "armv4t_bus.h"
