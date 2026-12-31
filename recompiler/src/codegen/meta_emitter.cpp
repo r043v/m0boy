@@ -21,6 +21,7 @@
 #include "gbl_cgb_palettes.h"
 #include "m0boy/console_project.h"
 #include "m0boy/deepeel_cov.h"
+#include "m0boy/pattern_loop.h"
 #include "m0boy/rom_external.h"
 #include "m0boy/rom_storage.h"
 #include "recompiler/cpu/sm83/sm83.h"
@@ -122,7 +123,7 @@ struct Ins {
     bool label = false;
     bool sw_case = false;
     bool loop_head = false;
-    /* Wait-loop fast-forward (see detect_spin_loops).  On the back edge:
+    /* Wait-loop fast-forward (see plan_waits).  On the back edge:
      * spin 1 = side-effect-free polling loop, 2 = DEC r delay loop, 3 = DEC rr
      * delay loop (spin_reg is the counter).  spin_head marks the loop head,
      * spin_read the one read whose timing bounds the skip. */
@@ -418,7 +419,7 @@ private:
             pend_ = 0;
         }
     }
-    void detect_spin_loops();
+    void plan_waits();
     void emit_spin(std::ostringstream& o, const Ins& in);
 
     const ROM& rom_;
@@ -1246,7 +1247,7 @@ void Generator::build() {
         }
     }
 
-    if (!opt_.precise) detect_spin_loops();
+    if (!opt_.precise) plan_waits();
     for (const Ins& in : ins_)
         if (in.sw_case) entry_count_++;
 }
@@ -1373,7 +1374,7 @@ int spin_const_kind(uint16_t a) {
 
 } // namespace
 
-void Generator::detect_spin_loops() {
+void Generator::plan_waits() {
     static const char* kPair[3] = {"gbr.bc", "gbr.de", "gbr.hl"};
     for (const std::vector<size_t>& reg : regions_) {
         for (size_t k = 0; k < reg.size(); k++) {
@@ -1403,23 +1404,49 @@ void Generator::detect_spin_loops() {
                 }
                 body.push_back(in);
                 if (in == &b) break;
-                if (in->flow == Flow::JumpCond) {
-                    if (in->target >= t->addr && in->target <= b.addr) ok = false;
-                } else if (in->flow != Flow::Seq) {
-                    ok = false;
-                }
                 in = find(in->bank, in->next());
                 if (!in) ok = false;
             }
             if (!ok) continue;
             std::vector<SpinFx> fx(body.size());
-            uint8_t loop_wr = 0, loop_fdef = 0;
+            namespace pat = m0::patterns;
+            pat::Loop loop;
+            loop.flags = 0xff00;
+            loop.exits_only = true;
+            loop.register_wait = true;
+            loop.body.resize(body.size());
             bool exits = false;
-            for (size_t j = 0; j < body.size() && ok; j++) {
-                if (!spin_effects(*body[j], fx[j])) ok = false;
-                loop_wr |= fx[j].wr;
-                loop_fdef |= body[j]->def;
-                if (body[j] != &b && body[j]->flow == Flow::JumpCond) exits = true;
+            for (size_t j = 0; j < body.size(); j++) {
+                const Ins& src = *body[j];
+                if (src.flow != Flow::Seq && src.flow != Flow::JumpCond && src.flow != Flow::Jump) {
+                    ok = false;
+                    break;
+                }
+                if (!spin_effects(src, fx[j])) {
+                    ok = false;
+                    break;
+                }
+                auto& dst = loop.body[j];
+                dst.at = src.addr;
+                dst.next = src.next();
+                dst.target = src.target;
+                dst.flow = src.flow == Flow::JumpCond ? pat::Flow::cond
+                         : src.flow == Flow::Jump ? pat::Flow::jump : pat::Flow::seq;
+                dst.reg_read = fx[j].rd | (unsigned(src.use) << 8);
+                dst.reg_write = fx[j].wr | (unsigned(src.def) << 8);
+                if (&src != &b && src.flow == Flow::JumpCond) exits = true;
+                auto& mem = dst.mem[0];
+                if (fx[j].mem == 1) {
+                    mem.read = true;
+                    mem.address = fx[j].addr;
+                    const int kd = spin_const_kind(mem.address);
+                    mem.nature = kd == 0 ? pat::Nature::device_stable
+                               : kd == 3 ? pat::Nature::device_effect : pat::Nature::device_timed;
+                } else if (fx[j].mem == 2) {
+                    mem.read = true;
+                    mem.address_regs = pair_bits(fx[j].pair);
+                    mem.nature = pat::Nature::runtime;
+                }
             }
             if (!ok) continue;
 
@@ -1461,37 +1488,25 @@ void Generator::detect_spin_loops() {
                 if (!counted) cnt_bits = 0;
             }
 
-            /* Nothing may flow from one iteration into the next except the
-             * counter: every register or flag written in the loop is written
-             * before it is read. */
-            const uint8_t carried = static_cast<uint8_t>(loop_wr & ~cnt_bits);
-            uint8_t written = 0, fwritten = 0;
-            for (size_t j = 0; j < body.size() && ok; j++) {
-                const uint8_t rd = static_cast<int>(j) == cnt && counted ? 0 : fx[j].rd;
-                if (rd & carried & ~written) ok = false;
-                if (body[j]->use & loop_fdef & ~fwritten) ok = false;
-                written |= fx[j].wr;
-                fwritten |= body[j]->def;
-            }
-            if (!ok) continue;
+            loop.decrement = cnt_bits;
+            const auto motif = pat::analyse(loop);
+            if (motif.kind == pat::Kind::none) continue;
 
-            /* Reads: any number that change only when code runs, at most
-             * one whose value can change with time. */
+            /* The runtime can guard just one read, whether its timing is
+             * known here or determined from a register pair on entry. */
             int timed = -1;
             std::string kind = "0";
-            for (size_t j = 0; j < body.size() && ok; j++) {
-                if (!fx[j].mem) continue;
-                if (fx[j].mem == 1) {
-                    const int kd = spin_const_kind(fx[j].addr);
-                    if (kd == 0) continue;
-                    if (kd == 3 || counted || timed >= 0) ok = false;
-                    timed = static_cast<int>(j);
-                    kind = std::to_string(kd);
-                } else {
-                    if (counted || timed >= 0 || (loop_wr & pair_bits(fx[j].pair))) ok = false;
-                    timed = static_cast<int>(j);
-                    kind = std::string("gbl_spin_kind(") + kPair[fx[j].pair] + ")";
+            for (size_t j : motif.reads) {
+                const auto& mem = loop.body[j].mem[0];
+                if (mem.nature == pat::Nature::device_stable) continue;
+                if (timed >= 0) {
+                    ok = false;
+                    break;
                 }
+                timed = static_cast<int>(j);
+                kind = mem.nature == pat::Nature::runtime
+                           ? std::string("gbl_spin_kind(") + kPair[fx[j].pair] + ")"
+                           : std::to_string(spin_const_kind(fx[j].addr));
             }
             if (!ok) continue;
 

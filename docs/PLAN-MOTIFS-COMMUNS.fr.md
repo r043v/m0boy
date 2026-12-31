@@ -296,7 +296,7 @@ attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec
       `poll_skip`.
 - [ ] **Bilan.** Après E3 : deux familles de CPU migrées. Mesurer lignes retirées, lignes ajoutées et gains obtenus ;
       si la base coûte plus qu'elle ne rend, s'arrêter là et l'écrire.
-- [ ] **E4 — SM83** (GB, GBC) : retrait de `detect_spin_loops`.
+- [x] **E4 — SM83** (GB, GBC) : retrait de `detect_spin_loops`.
 - [ ] **E5 — 65816 et SPC700** (SNES) : remplace le passage par expression régulière. Coordonner avec le plan son.
 - [ ] **E6 — 68000** : l'analyse statique donne les formes, `m68k_wait.h` garde la vérification à l'exécution.
 - [ ] **E7 — ARM** (GBA, GP32, M0+) ; GP32 gagne des motifs au lieu de sa seule soupape.
@@ -317,6 +317,10 @@ Quand le détecteur actuel d'une cible reconnaît un cas que la base n'exprime p
 s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas rien n'est perdu.
 
 ## 8. État
+
+- **E4 faite** (GB et GBC). Les quatre relevés et le C généré sont identiques à la référence.
+  Vérification : `ctest --test-dir build -R '^(patterns|gb_port_end_to_end)$' --output-on-failure`.
+  Prochaine étape dans l’ordre du plan : E5, après coordination avec le plan son.
 
 - **E0a et E0b faits** (6502) : `--no-pattern` appliqué à l'émission (NES, PC Engine), `m0::port_spin` commun et
   ajouté au NES, banque dans le relevé, faux positifs PC Engine exclus (tests de portage NES et PCE réussis). Sur le
@@ -426,3 +430,30 @@ III : 4 860 régions, 1 393 fusionnées ; code généré −15 %, exécutable �
 (2 572 régions, exécutable −15 % au total) change le `run_hash` dès 2 400 trames, alors que retirer `ni` partout sans
 fusion ne le change pas et que les alias sont textuellement équivalents. Cause non trouvée : ne pas repartir de cette
 piste sans l'expliquer. La fusion exacte, elle, garde l'empreinte à 2 400, 3 600, 10 000 et 30 000 trames.
+
+
+### 31/12/2026 — E4, SM83 (référence 915c316c)
+
+Le générateur GB décrit le corps à `m0::patterns::analyse`. Le commun vérifie le flot, les dépendances
+entre tours (drapeaux compris), les pointeurs et les lectures. Trois options inactives par défaut permettent
+les branches qui sortent uniquement, les attentes sans lecture et un décompte prouvé par la cible.
+La GB garde les règles après EI, DEC 8 bits et DEC 16 bits suivi de LD/OR dans les deux ordres, la nature
+des adresses, la limite d’une lecture à surveiller, son instant et la soupape du portage. Mode précis inchangé.
+
+Pour chaque ROM locale, génération PC puis `game_profile --interp --frames 600 --coverage run.cov`.
+Même couverture avant et après avec `m0recomp ROM --target pc --gb-port --coverage run.cov --output-prefix game -o SORTIE`
+(ajouter `--cgb` aux deux générations PC pour les deux dernières ROMs). Comparaison par `cmp` de
+`gb_waits.txt` et de `src/game_gen.c` : aucune différence sur les quatre paires.
+
+| ROM | Attentes avant → après | Temporisations avant → après |
+|---|---:|---:|
+| Super Mario Land (World) | 2 → 2 | 0 → 0 |
+| Mystic Quest (France) | 2 → 2 | 0 → 0 |
+| Pokémon Jaune (France) | 8 → 8 | 1 → 1 |
+| cgb-acid-hell | 4 → 4 | 0 → 0 |
+
+Les totaux viennent des en-têtes. Le relevé historique étiquette aussi les sept soupapes de Mystic Quest
+comme `delay16` dans le détail. Format conservé pour la comparaison.
+Tests ciblés de la section 8 réussis (2/2). La fixture couvre les deux largeurs, un second registre modifié,
+`--no-pattern=delay` et la comparaison image, son, WRAM et empreinte sur dix trames. Sur ROMs locales,
+comparaison à la génération uniquement, sans mesure de performance.

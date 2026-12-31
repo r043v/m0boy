@@ -35,6 +35,17 @@ def main():
     cli, work = sys.argv[1], Path(sys.argv[2])
     work.mkdir(parents=True, exist_ok=True)
     rom, starts = fixture(wait='poll')
+    # Uncalled blocks exercise both SM83 delay idioms and a false positive
+    # (INC C carries another register across laps).
+    rom = bytearray(rom)
+    for addr, code, offsets in [
+        (0x3000, '05 20 fd c9', [0, 1, 3]),
+        (0x3010, '1b 7b b2 20 fb c9', [0, 1, 2, 3, 5]),
+        (0x3020, '0c 05 20 fc c9', [0, 1, 2, 4]),
+    ]:
+        data = bytes.fromhex(code)
+        rom[addr:addr + len(data)] = data
+        starts.extend(addr + i for i in offsets)
     rp = work / 'fixture.gb'
     rp.write_bytes(rom)
     cov = work / 'fixture.cov'
@@ -48,7 +59,14 @@ def main():
         if mode == 'port':
             assert 'true port' in out and 'waits' in out, out
             waits = (p / 'gb_waits.txt').read_text()
-            assert 'poll' in waits, waits
+            assert ' poll ' in waits, waits
+            assert '00 3001 delay8 16 0' in waits and '00 3013 delay16 28 0' in waits, waits
+            assert '00 3022 ' not in waits, waits
+            off = work / 'disabled'
+            run(cli, rp, '--target', 'meta', '--coverage', cov, '--output-prefix', 'gbport',
+                '-o', off, '--gb-port', '--no-pattern=delay')
+            disabled = (off / 'gb_waits.txt').read_text()
+            assert '00 3001 ' not in disabled and '00 3013 ' not in disabled and ' poll ' in disabled, disabled
             src = (p / 'src' / 'gbport_gen.c').read_text()
             assert 'direct call to translated function' in src, 'subroutine call not direct'
             assert 'gbl_ppu_write' in src and 'gbl_apu_write' in src and 'gbl_ppu_read' in src, \

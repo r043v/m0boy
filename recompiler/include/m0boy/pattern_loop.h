@@ -59,6 +59,11 @@ struct Loop {
     std::vector<Ins> body;   /* address order, the closing branch last */
     uint64_t flags = 0;      /* which register bits are flags */
     bool port = false;       /* a port may fall back on may_wait */
+    /* The adapter has proved a single decrement and its nonzero exit
+     * (possibly a split register). Still check all other dependencies. */
+    uint64_t decrement = 0;
+    bool exits_only = false; /* forbid internal branches on the continuing path */
+    bool register_wait = false; /* an interrupt can end a memory-free wait */
 };
 
 /* A platform's own pattern: pass leaves the loop to the common analyser,

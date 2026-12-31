@@ -22,6 +22,7 @@ const char* control_flow(const Loop& l) {
         const Ins& in = l.body[i];
         if (in.flow == Flow::seq) continue;
         if (in.flow != Flow::cond) return "call, return or jump inside the loop";
+        if (l.exits_only && in.target >= head && in.target <= last) return "internal branch";
         if (in.target >= head && in.target <= in.at) return "inner loop";
     }
     const Ins& end = l.body.back();
@@ -53,7 +54,7 @@ Motif prove(const Loop& l) {
         if (in.effect != Effect::none) return refuse("effect (mask, port, bank, stack or unknown)");
         live_in |= in.reg_read & ~defined;
         written |= in.reg_write;
-        if (!skippable(l, i)) defined |= in.reg_write;
+        if (l.exits_only || !skippable(l, i)) defined |= in.reg_write;
     }
     /* what a skipped write leaves is last lap's; a register only ANDed and
      * ORed settles in one lap */
@@ -79,8 +80,15 @@ Motif prove(const Loop& l) {
             m.reads.push_back(i);
         }
 
+    if (l.decrement) {
+        if (carried != l.decrement || timed || m.guard) return refuse("unsafe platform delay");
+        m.kind = Kind::delay;
+        m.counters = carried;
+        m.step = -1;
+        return m;
+    }
     if (!carried) {
-        if (m.reads.empty()) return refuse("nothing watched");
+        if (m.reads.empty() && !l.register_wait) return refuse("nothing watched");
         if (timed > 1) return refuse("several timed reads");
         m.kind = timed ? Kind::wait_timed : Kind::wait_event;
         return m;
