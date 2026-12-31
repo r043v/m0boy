@@ -227,6 +227,7 @@ static void boot(void) {
 #if defined(P8_CART_RELOAD) && defined(P8_CART_WRITABLE)
     for (unsigned i = 0; i < P8_CART_BYTES; i++) p8_cart[i] = p8_rom_u8(&p8_cart_rom[i]);
 #endif
+    P8_SCREEN_WRITE();
     memset(p8_screen, 0, sizeof p8_screen);
     p8_gfx_reset();
     p8_input_reset();

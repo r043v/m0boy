@@ -6,6 +6,7 @@
 
 P8Gfx p8g;
 uint8_t p8_screen[(P8_W * P8_H) / 2] __attribute__((aligned(4)));
+volatile uint8_t p8_screen_busy;
 uint16_t p8_buttons, p8_btnp;
 uint32_t p8_frames;
 unsigned p8_fps = 30;
@@ -59,6 +60,7 @@ void p8_gfx_pal_changed(void) {
 
 /* ---- pixels ---- */
 static inline void put(int x, int y, unsigned col) { /* screen coordinates, colour 0-15 */
+    P8_SCREEN_WRITE();
     uint8_t *b = &p8_screen[y * 64 + (x >> 1)];
     *b = (x & 1) ? (uint8_t)((col << 4) | (*b & 0x0f)) : (uint8_t)((*b & 0xf0) | col);
 }
@@ -91,6 +93,7 @@ static inline unsigned draw_color(int col) {
 
 void p8_gfx_cls(int color) {
     const unsigned c = p8g.pal_draw[color & 15] & 15u;
+    P8_SCREEN_WRITE();
     fill_pairs(p8_screen, sizeof p8_screen, (uint8_t)(c | (c << 4)));
     p8g.clip_x0 = 0; p8g.clip_y0 = 0; p8g.clip_x1 = P8_W; p8g.clip_y1 = P8_H;
     p8g.cur_x = 0; p8g.cur_y = 0;
@@ -134,9 +137,11 @@ void p8_gfx_rectfill(int x0, int y0, int x1, int y1, int col) {
     }
     const uint8_t pair = (uint8_t)(c | (c << 4));
     if (x0 == 0 && x1 == P8_W - 1) { /* whole rows: one fill */
+        P8_SCREEN_WRITE();
         fill_pairs(&p8_screen[y0 * 64], (unsigned)(y1 - y0 + 1) * 64, pair);
         return;
     }
+    P8_SCREEN_WRITE();
     for (int y = y0; y <= y1; y++) fill_row(&p8_screen[y * 64], x0, x1, c, pair);
 }
 
@@ -150,6 +155,7 @@ static void hline(int x0, int x1, int y, unsigned c) {
     if (x0 < p8g.clip_x0) x0 = p8g.clip_x0;
     if (x1 >= p8g.clip_x1) x1 = p8g.clip_x1 - 1;
     c &= 15;
+    P8_SCREEN_WRITE();
     if (x0 <= x1) fill_row(&p8_screen[y * 64], x0, x1, c, (uint8_t)(c | c << 4));
 }
 static void vline(int x, int y0, int y1, unsigned c) {
@@ -298,6 +304,7 @@ void p8_gfx_sprite(int n, int left, int top, int flip_x, int flip_y) {
     const int from = p8g.clip_y0 > dy ? p8g.clip_y0 - dy : 0, to = p8g.clip_y1 - dy < 8 ? p8g.clip_y1 - dy : 8;
     const uint8_t *source = sheet + (flip_y ? 7 - from : from) * 64;
     const int step = flip_y ? -64 : 64;
+    P8_SCREEN_WRITE();
     uint32_t *row = (uint32_t *)(void *)&p8_screen[(dy + from) * 64];
     const int simple = p8g.pal_simple;
     for (int y = from; y < to; y++, source += step, row += 16) {
@@ -520,6 +527,7 @@ void p8_input_update(uint16_t mask) {
 
 void p8_gfx_state_io(p8_state_fn io, void *ctx) {
     io(&p8g, sizeof p8g, ctx);
+    P8_SCREEN_WRITE();
     io(p8_screen, sizeof p8_screen, ctx);
 #ifdef P8_CART_WRITABLE
     io(p8_cart, sizeof p8_cart, ctx);

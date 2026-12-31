@@ -77,6 +77,12 @@ static inline Hdr *hdr_at(uint32_t unit) { return (Hdr *)&heap[unit]; }
 static inline Hdr *hdr_of(const void *payload) { return (Hdr *)payload - 1; }
 static inline int in_heap(const void *p) { return (const uintptr_t *)p > heap && (const uintptr_t *)p < heap + HEAP_UNITS; }
 static inline uint32_t unit_of(const void *payload) { return (uint32_t)((const uintptr_t *)payload - heap); }
+/* a bound method: the table's unit, the method, and the odd bit */
+static inline struct Clo *method_value(const void *tab, unsigned method) {
+    return (struct Clo *)(((uintptr_t)unit_of(tab) << 16) | ((uintptr_t)method << 1) | 1u);
+}
+static inline void *method_tab(const void *value) { return &heap[(uintptr_t)value >> 16]; }
+static inline unsigned method_index(const void *value) { return (unsigned)((uintptr_t)value & 0xffffu) >> 1; }
 #define FREE_NEXT(h) (*(uint32_t *)((h) + 1))
 
 void p8_heap_init(void) {
@@ -279,6 +285,35 @@ static inline void node_set_next(const Tab *t, Node *n, const Node *to) {
     n->meta = (n->meta & 0xffffu) | ((uint32_t)(uint16_t)(to ? to - n : 0) << 16);
 }
 #endif
+/* A record keeps the values of the keys the compiler predicted for it (the
+ * shape, in ROM) in front of its nodes, in the same buffer: [Rec][values]
+ * [types, padded][nodes].  The last two bytes before the nodes repeat the size
+ * of that prefix.  SHAPED marks such a table in hcap; other keys use the nodes. */
+static inline int str_eq(const Str *a, const Str *b);
+typedef struct { uint8_t shape, methods; uint16_t units; } Rec;
+static inline unsigned rec_units(unsigned n) { return (unsigned)(1u + (n * (sizeof(VU) + 1u) + 2u + UNIT - 1u) / UNIT); }
+static inline Rec *rec_of(const Tab *t) { return (Rec *)((uintptr_t *)t->node - ((const uint16_t *)t->node)[-1]); }
+static inline VU *rec_values(const Rec *r) { return (VU *)((uintptr_t *)r + 1); }
+static inline uint8_t *rec_types(const Rec *r) { return (uint8_t *)(rec_values(r) + p8_shapes[r->shape].n); }
+static inline void *node_block(const Tab *t) { return SHAPED(t) ? (void *)rec_of(t) : (void *)t->node; }
+static inline int rec_slot(const Tab *t, const Str *k) {
+    const P8Shape *const s = &p8_shapes[rec_of(t)->shape];
+    for (int i = 0; i < s->n; i++)
+        if (s->keys[i] == k) return i;
+    for (int i = 0; i < s->n; i++)
+        if (s->keys[i] && str_eq(s->keys[i], k)) return i;
+    return -1;
+}
+static inline Val rec_get(const Tab *t, int i) {
+    const Rec *const r = rec_of(t);
+    Val v; v.u = rec_values(r)[i]; v.t = rec_types(r)[i];
+    return v;
+}
+static inline void rec_set(Tab *t, int i, Val v) {
+    const Rec *const r = rec_of(t);
+    rec_values(r)[i] = v.u; rec_types(r)[i] = (uint8_t)v.t;
+}
+
 static inline Val node_key(const Node *n) { Val v; v.u = node_ku(n); v.t = node_kt(n); return v; }
 static inline Val node_val(const Node *n) { Val v; v.u = node_vu(n); v.t = node_vt(n); return v; }
 
@@ -289,8 +324,10 @@ void p8_node_usage(size_t *used, size_t *total) {
         if (i == buf_hi) { i = imm_lo; if (i >= HEAP_UNITS) break; }
         Hdr *h = hdr_at(i);
         if (H_KIND(h) == K_NODES) {
-            const Node *nd = (const Node *)(h + 1);
-            const size_t n = (size_t)(H_UNITS(h) - 1) * UNIT / sizeof(Node);
+            const Tab *const owner = (const Tab *)&heap[H_OWNER(h)];
+            const unsigned skip = SHAPED(owner) ? ((const Rec *)(h + 1))->units : 0;
+            const Node *nd = (const Node *)((const uintptr_t *)(h + 1) + skip);
+            const size_t n = (size_t)(H_UNITS(h) - 1 - skip) * UNIT / sizeof(Node);
             *total += n;
             for (size_t k = 0; k < n; k++) *used += node_vt(&nd[k]) != P8_NIL;
         }
@@ -338,7 +375,7 @@ static void mark_vu(unsigned type, VU u) {
     switch (type) {
     case P8_STR: mark_block(u.s); break;
     case P8_THREAD: case P8_TAB: mark_block(u.t); break;
-    case P8_FUN: mark_block(u.c); break;
+    case P8_FUN: mark_block(P8_IS_METHOD(u.c) ? method_tab(u.c) : u.c); break;
     case P8_SAVED_UPVAL: mark_block(u.uv); break;
     default: break;
     }
@@ -366,7 +403,7 @@ static void scan_block(Hdr *h) {
     case K_TAB: {
         Tab *t = payload;
         mark_block(t->arr);
-        mark_block(t->node);
+        if (t->node) mark_block(node_block(t));
         mark_block(p8_tab_meta(t));
         break;
     }
@@ -382,8 +419,15 @@ static void scan_block(Hdr *h) {
         break;
     }
     case K_NODES: {
-        Node *nd = payload;
-        for (size_t i = 0, n = (size_t)(H_UNITS(h) - 1) * UNIT / sizeof(Node); i < n; i++) {
+        const Tab *const owner = (const Tab *)&heap[H_OWNER(h)];
+        unsigned skip = 0;
+        if (SHAPED(owner)) {
+            const Rec *const r = payload;
+            for (unsigned i = 0; i < p8_shapes[r->shape].n; i++) mark_vu(rec_types(r)[i], rec_values(r)[i]);
+            skip = r->units;
+        }
+        Node *nd = (Node *)((uintptr_t *)payload + skip);
+        for (size_t i = 0, n = (size_t)(H_UNITS(h) - 1 - skip) * UNIT / sizeof(Node); i < n; i++) {
             mark_vu(node_kt(&nd[i]), node_ku(&nd[i]));
             mark_vu(node_vt(&nd[i]), node_vu(&nd[i]));
         }
@@ -422,7 +466,8 @@ static void mark_root(const Val *v) {
 static void relocate(Hdr *moved) {
     void *owner = &heap[H_OWNER(moved)];
     if (H_KIND(moved) == K_VALS) ((Tab *)owner)->arr = (Val *)(moved + 1);
-    else if (H_KIND(moved) == K_NODES) ((Tab *)owner)->node = (Node *)(moved + 1);
+    else if (H_KIND(moved) == K_NODES)
+        ((Tab *)owner)->node = (Node *)((uintptr_t *)(moved + 1) + (SHAPED((Tab *)owner) ? ((const Rec *)(moved + 1))->units : 0));
     else ((Str *)owner)->s = (const char *)(moved + 1);
     H_SET(moved, H_UNITS(moved), H_KIND(moved), 0, H_OWNER(moved));
 }
@@ -508,10 +553,12 @@ static void pin_keys(void) {
         if (i == buf_hi) { i = imm_lo; if (i >= HEAP_UNITS) break; }
         Hdr *h = hdr_at(i);
         if (H_KIND(h) != K_NODES) continue;
-        const Node *nd = (const Node *)(h + 1);
-        for (size_t k = 0, n = (size_t)(H_UNITS(h) - 1) * UNIT / sizeof(Node); k < n; k++) {
+        const unsigned skip = SHAPED((const Tab *)&heap[H_OWNER(h)]) ? ((const Rec *)(h + 1))->units : 0;
+        const Node *nd = (const Node *)((const uintptr_t *)(h + 1) + skip);
+        for (size_t k = 0, n = (size_t)(H_UNITS(h) - 1 - skip) * UNIT / sizeof(Node); k < n; k++) {
             const unsigned t = node_kt(&nd[k]);
-            if ((t == P8_TAB || t == P8_FUN || t == P8_THREAD) && in_heap(node_ku(&nd[k]).t))
+            if (t == P8_FUN && P8_IS_METHOD(node_ku(&nd[k]).c)) H_ADD_FLAG(hdr_of(method_tab(node_ku(&nd[k]).c)), F_PIN);
+            else if ((t == P8_TAB || t == P8_FUN || t == P8_THREAD) && in_heap(node_ku(&nd[k]).t))
                 H_ADD_FLAG(hdr_of(node_ku(&nd[k]).t), F_PIN);
         }
     }
@@ -534,6 +581,11 @@ static void forward_vu(unsigned type, VU *u) {
     case P8_FUN: from = u->c; break;
     case P8_SAVED_UPVAL: from = u->uv; break;
     default: return;
+    }
+    if (type == P8_FUN && P8_IS_METHOD(from)) {
+        void *const tab = method_tab(from), *const now = forwarded(tab);
+        if (now != tab) u->c = method_value(now, method_index(from));
+        return;
     }
     to = forwarded(from);
     if (to == from) return;
@@ -564,8 +616,14 @@ static void forward_block(Hdr *h) {
             Val *v = payload;
             for (size_t i = 0, n = (size_t)(H_UNITS(h) - 1) * UNIT / sizeof(Val); i < n; i++) forward_vu(v[i].t, &v[i].u);
         } else if (H_KIND(h) == K_NODES) {
-            Node *nd = payload;
-            for (size_t i = 0, n = (size_t)(H_UNITS(h) - 1) * UNIT / sizeof(Node); i < n; i++) {
+            unsigned skip = 0;
+            if (SHAPED((const Tab *)&heap[H_OWNER(h)])) {
+                Rec *const r = payload;
+                for (unsigned i = 0; i < p8_shapes[r->shape].n; i++) forward_vu(rec_types(r)[i], &rec_values(r)[i]);
+                skip = r->units;
+            }
+            Node *nd = (Node *)((uintptr_t *)payload + skip);
+            for (size_t i = 0, n = (size_t)(H_UNITS(h) - 1 - skip) * UNIT / sizeof(Node); i < n; i++) {
                 Val k = node_key(&nd[i]), v = node_val(&nd[i]);
                 forward_vu(k.t, &k.u);
                 forward_vu(v.t, &v.u);
@@ -698,6 +756,20 @@ Tab *p8_tab_new(unsigned narr, unsigned nhash) {
     return t;
 }
 
+/* a table of a shape: its predicted keys start absent */
+Tab *p8_tab_rec(unsigned shape, unsigned narr, unsigned nhash) {
+    Tab *t = alloc_imm(sizeof(Tab), K_TAB);
+    if (nhash > P8_MAX_NODES) nhash = P8_MAX_NODES;
+    if (narr) t->arr = ROOTED(V_TAB(t), alloc_buf(t, (size_t)narr * sizeof(Val), K_VALS));
+    const unsigned units = rec_units(p8_shapes[shape].n);
+    Rec *const r = ROOTED(V_TAB(t), alloc_buf(t, (size_t)units * UNIT + (size_t)nhash * sizeof(Node), K_NODES));
+    r->shape = (uint8_t)shape; r->units = (uint16_t)units;
+    t->node = (Node *)((uintptr_t *)r + units);
+    ((uint16_t *)t->node)[-1] = (uint16_t)units;
+    t->hcap = (uint16_t)(nhash | P8_SHAPED);
+    return t;
+}
+
 static uint32_t key_hash(Val k) {
     switch (k.t) {
     case P8_NUM: return (uint32_t)k.u.n * 2654435761u >> 8;
@@ -720,7 +792,7 @@ static int key_eq(Val a, Val b) {
 /* any node count, not only powers of two (so a table built with n fields has n
  * nodes): a 16-bit hash scaled to the count, a multiplication and a shift */
 static inline uint32_t node_index(uint32_t hash, uint32_t count) { return (((hash ^ (hash >> 16)) & 0xffffu) * count) >> 16; }
-static inline Node *main_position(const Tab *t, Val k) { return &t->node[node_index(key_hash(k), t->hcap)]; }
+static inline Node *main_position(const Tab *t, Val k) { return &t->node[node_index(key_hash(k), HCAP(t))]; }
 
 #ifdef P8_PROFILE_SITES
 P8SiteStats p8_total, p8_outside;
@@ -729,7 +801,7 @@ P8SiteStats *p8_current_site = &p8_outside;
 
 static Node *hash_find(const Tab *t, Val k) {
     P8_COUNT_SITE(lookups);
-    if (!t->hcap) return 0;
+    if (!HCAP(t)) return 0;
     Node *n = main_position(t, k);
     for (;;) {
         if (node_kt(n) == k.t && key_eq(node_key(n), k)) return n;
@@ -754,7 +826,7 @@ Val p8_tab_geti(const Tab *t, int32_t i) {
 
 /* the highest node that never held a key */
 static Node *free_position(Tab *t) {
-    for (unsigned i = t->hcap; i > 0;)
+    for (unsigned i = HCAP(t); i > 0;)
         if (node_kt(&t->node[--i]) == P8_NIL) return &t->node[i];
     return 0;
 }
@@ -762,7 +834,7 @@ static Node *free_position(Tab *t) {
 /* Lua 5.2's luaH_newkey on a table that has a free node (or is empty of
  * keys): the key is not in the table. */
 static int newkey(Tab *t, Val k, Val v) {
-    if (!t->hcap) return 0;
+    if (!HCAP(t)) return 0;
     Node *mp = main_position(t, k);
     if (node_vt(mp) != P8_NIL) { /* the main position is taken */
         Node *f = free_position(t);
@@ -789,7 +861,7 @@ static int newkey(Tab *t, Val k, Val v) {
 
 static void hash_rehash(Tab *t, Val root_t, Val k, Val v) {
     unsigned live = 0;
-    for (unsigned i = 0; i < t->hcap; i++) live += node_vt(&t->node[i]) != P8_NIL;
+    for (unsigned i = 0; i < HCAP(t); i++) live += node_vt(&t->node[i]) != P8_NIL;
     /* some room for the keys a table keeps adding: an eighth on a small heap, where
      * the spare nodes of a game's objects cost more than another rehash */
     uint32_t cap = live + 1 + (P8_COMPACT_NODES ? live / 8 : live / 2);
@@ -797,17 +869,23 @@ static void hash_rehash(Tab *t, Val root_t, Val k, Val v) {
         if (live >= P8_MAX_NODES) p8_error("out of memory", "(table keys)");
         cap = P8_MAX_NODES;
     }
-    Node *fresh = ROOTED(root_t, alloc_buf(t, (size_t)cap * sizeof(Node), K_NODES));
+    const unsigned prefix = SHAPED(t) ? rec_of(t)->units : 0;
+    uintptr_t *const block = ROOTED(root_t, alloc_buf(t, (size_t)prefix * UNIT + (size_t)cap * sizeof(Node), K_NODES));
+    if (prefix) memcpy(block, rec_of(t), (size_t)prefix * UNIT); /* after the allocation: it may have moved */
     Node *old = t->node;
-    const unsigned old_cap = t->hcap;
-    t->node = fresh;
-    t->hcap = (uint16_t)cap;
+    const unsigned old_cap = HCAP(t);
+    t->node = (Node *)(block + prefix);
+    t->hcap = (uint16_t)(cap | (t->hcap & P8_SHAPED));
     for (unsigned i = 0; i < old_cap; i++)
         if (node_vt(&old[i]) != P8_NIL) newkey(t, node_key(&old[i]), node_val(&old[i]));
     newkey(t, k, v);
 }
 
 static void hash_set(Tab *t, Val root_t, Val k, Val v) {
+    if (SHAPED(t) && k.t == P8_STR) {
+        const int slot = rec_slot(t, k.u.s);
+        if (slot >= 0) { rec_set(t, slot, v); return; }
+    }
     Node *n = hash_find(t, k);
     if (n) { node_set_val(n, v); return; }
     if (v.t == P8_NIL) return;
@@ -837,7 +915,7 @@ static void set_int(Tab *t, Val root_t, int32_t i, Val v) {
     } else if (i >= 1 && (uint32_t)i == (uint32_t)t->asize + 1u) {
         if (v.t == P8_NIL) { hash_set(t, root_t, V_NUM(fix32_from_int(i)), v); return; }
         arr_append(t, root_t, v);
-        if (t->hcap) { /* the next keys may be waiting in the hash part */
+        if (HCAP(t)) { /* the next keys may be waiting in the hash part */
             for (;;) {
                 Node *n = hash_find(t, V_NUM(fix32_from_int((int32_t)t->asize + 1)));
                 if (!n || node_vt(n) == P8_NIL) break;
@@ -854,16 +932,34 @@ static void set_int(Tab *t, Val root_t, int32_t i, Val v) {
 void p8_tab_seti(Tab *t, int32_t i, Val v) { set_int(t, V_TAB(t), i, v); }
 int32_t p8_tab_len(const Tab *t) { return t->asize; }
 
-static Val raw_get_str(const Tab *t, const Str *k) {
+static Val field_str(const Tab *t, const Str *k) {
     P8_COUNT_SITE(lookups);
-    if (!t->hcap) return V_NIL;
-    const Node *n = &t->node[node_index(k->hash, t->hcap)];
+    if (SHAPED(t)) {
+        const int slot = rec_slot(t, k);
+        if (slot >= 0) return rec_get(t, slot);
+    }
+    if (!HCAP(t)) return V_NIL;
+    const Node *n = &t->node[node_index(k->hash, HCAP(t))];
     for (;;) {
         if (node_kt(n) == P8_STR && str_eq(node_ku(n).s, k)) return node_val(n);
         n = node_next(t, n);
         if (!n) return V_NIL;
         P8_COUNT_SITE(collisions);
     }
+}
+
+static const P8MethodSet *method_set(const Tab *t) {
+    return SHAPED(t) && rec_of(t)->methods ? &p8_method_sets[rec_of(t)->methods - 1] : 0;
+}
+
+static Val raw_get_str(const Tab *t, const Str *k) {
+    const Val v = field_str(t, k);
+    if (v.t != P8_NIL) return v;
+    const P8MethodSet *const m = method_set(t);
+    if (!m) return v;
+    for (unsigned i = m->first; i < (unsigned)m->first + m->count; i++)
+        if (str_eq(p8_methods[i].name, k)) return V_FUN(method_value(t, i));
+    return v;
 }
 
 /* A function-valued metamethod: called above the running frame, where the
@@ -1033,22 +1129,49 @@ void p8_set(Val tv, Val k, Val v) {
 }
 
 int p8_tab_next(const Tab *t, Val k, Val *key, Val *val) {
-    unsigned pos = 0; /* 0..asize-1 array, then nodes */
+    /* positions: the array, then the record's keys, the nodes, the methods */
+    const unsigned fields = SHAPED(t) ? p8_shapes[rec_of(t)->shape].n : 0;
+    const unsigned nodes = t->asize + fields, methods = nodes + HCAP(t);
+    const P8MethodSet *const m = method_set(t);
+    unsigned pos = 0;
     if (k.t != P8_NIL) {
         int32_t i;
+        int slot;
         if (int_key(k, &i) && i >= 1 && (uint32_t)i <= t->asize) pos = (unsigned)i;
+        else if (SHAPED(t) && k.t == P8_STR && (slot = rec_slot(t, k.u.s)) >= 0) pos = t->asize + (unsigned)slot + 1u;
         else {
             Node *n = hash_find(t, k);
-            if (!n) return 0;
-            pos = t->asize + (unsigned)(n - t->node) + 1u;
+            if (n) pos = nodes + (unsigned)(n - t->node) + 1u;
+            else {
+                unsigned at = 0;
+                while (m && k.t == P8_STR && at < m->count && !str_eq(p8_methods[m->first + at].name, k.u.s)) at++;
+                if (!m || k.t != P8_STR || at == m->count) return 0;
+                pos = methods + at + 1u;
+            }
         }
     }
     for (; pos < t->asize; pos++)
         if (t->arr[pos].t != P8_NIL) { *key = V_NUM(fix32_from_int((int32_t)pos + 1)); *val = t->arr[pos]; return 1; }
-    for (unsigned h = pos - t->asize; h < t->hcap; h++)
-        if (node_vt(&t->node[h]) != P8_NIL) { *key = node_key(&t->node[h]); *val = node_val(&t->node[h]); return 1; }
+    for (; pos < nodes; pos++) {
+        const int slot = (int)(pos - t->asize);
+        if (rec_get(t, slot).t != P8_NIL) { *key = V_STR(p8_shapes[rec_of(t)->shape].keys[slot]); *val = rec_get(t, slot); return 1; }
+    }
+    for (; pos < methods; pos++) {
+        const Node *const n = &t->node[pos - nodes];
+        if (node_vt(n) != P8_NIL) { *key = node_key(n); *val = node_val(n); return 1; }
+    }
+    for (unsigned at = pos - methods; m && at < m->count; at++) {
+        const Str *const name = p8_methods[m->first + at].name;
+        if (field_str(t, name).t != P8_NIL) continue; /* overwritten by a computed key: already listed */
+        *key = V_STR(name);
+        *val = (Val)V_FUN(method_value(t, m->first + at));
+        return 1;
+    }
     return 0;
 }
+
+/* t is a record: the compiler makes every table that has methods one */
+void p8_tab_methods(Tab *t, int set) { rec_of(t)->methods = (uint8_t)(set + 1); }
 
 /* -------------------------------------------------------------- closures */
 Clo *p8_clo_new(P8Fn fn, uint32_t nup) {
@@ -1091,7 +1214,11 @@ const char *p8_typename(Val v) {
 int p8_call(Val *fn, int nargs) {
     int n;
     switch (fn->t) {
-    case P8_FUN: P8_COUNT_SITE(indirect_lua); n = fn->u.c->fn(fn + 1, nargs, (Clo *)fn->u.c); break;
+    case P8_FUN:
+        P8_COUNT_SITE(indirect_lua);
+        if (P8_IS_METHOD(fn->u.c)) n = p8_methods[method_index(fn->u.c)].fn(fn + 1, nargs, (Clo *)method_tab(fn->u.c));
+        else n = fn->u.c->fn(fn + 1, nargs, (Clo *)fn->u.c);
+        break;
     case P8_CFN: P8_COUNT_SITE(indirect_native); n = fn->u.f(fn + 1, nargs, 0); break;
     default: {
         const Val handler = meta_of(*fn, "__call");
@@ -1325,22 +1452,108 @@ const Val p8_k_nil = { { 0 }, P8_NIL };
 const Val p8_k_true = { { .b = 1 }, P8_BOOL };
 const Val p8_k_false = { { .b = 0 }, P8_BOOL };
 
-const char *p8_get_p(Val *d, const Val *t, const Val *k) { return table_get(d, *t, *k); }
-const char *p8_gets_p(Val *d, const Val *t, const Str *k) {
-    /* the usual field read: the constant itself is the key */
-    if (t->t == P8_TAB && t->u.t->hcap) {
-        const Node *n = &t->u.t->node[node_index(k->hash, t->u.t->hcap)];
-        for (;;) {
-            if (node_ku(n).s == k && node_kt(n) == P8_STR) {
-                if (node_vt(n) == P8_NIL) break;
-                *d = node_val(n);
-                return 0;
-            }
-            n = node_next(t->u.t, n);
-            if (!n) break;
+const char *p8_get_p(Val *d, const Val *t, const Val *k) {
+    if (t->t == P8_TAB && k->t == P8_NUM && !(k->u.n & 0xffff)) { /* an element of the array */
+        const Tab *const tab = t->u.t;
+        const unsigned i = (unsigned)(k->u.n >> 16) - 1u;
+        if (i < tab->asize && tab->arr[i].t != P8_NIL) { *d = tab->arr[i]; return 0; }
+    }
+    return table_get(d, *t, *k);
+}
+void p8_scan_p(const Val *t, Val *loop, const Str *k, unsigned slot, const Val *want, int skip_nil) {
+    if (t->t != P8_TAB || loop[2].u.n != fix32_from_int(1) || (loop[0].u.n & 0xffff)) return;
+    const Tab *const tab = t->u.t;
+    int i = loop[0].u.n >> 16;
+    const int last = loop[1].u.n >> 16;
+    const int end = last <= (int)tab->asize ? last : (int)tab->asize + 1;
+    if (i < 1) return;
+    /* objects of one kind come in runs: the last shape that holds the field,
+     * and the last value turned down, need no second look */
+    unsigned held = ~0u, values_n = 0;
+    VU turned = { 0 };
+    int any = 0;
+    const unsigned wanted = want->t;
+    const VU w = want->u;
+    for (const Val *e = &tab->arr[i - 1]; i < end; i++, e++) {
+        if (e->t == P8_NIL) {
+            if (skip_nil) continue;
+            break;
+        }
+        if (e->t != P8_TAB || !SHAPED(e->u.t)) break;
+        const Rec *const r = rec_of(e->u.t);
+        if (r->shape != held) {
+            const P8Shape *const s = &p8_shapes[r->shape];
+            if (slot >= s->n || s->keys[slot] != k) break;
+            held = r->shape;
+            values_n = s->n;
+        }
+        const unsigned type = ((const uint8_t *)(rec_values(r) + values_n))[slot];
+        if (type == P8_NIL) break;
+        if (type != wanted) continue;
+        const VU v = rec_values(r)[slot];
+        if (type == P8_NUM) { if (v.n == w.n) break; }
+        else if (type == P8_BOOL) { if (v.b == w.b) break; }
+        else if (any && v.t == turned.t) continue;
+        else {
+            if (type == P8_STR ? str_eq(v.s, w.s) : v.t == w.t || (type == P8_TAB && p8_tab_meta(v.t))) break;
+            turned = v;
+            any = 1;
         }
     }
+    loop[0].u.n = loop[3].u.n = fix32_from_int(i);
+}
+const char *p8_gets_p(Val *d, const Val *t, const Str *k, unsigned slot) {
+    /* k is a constant of the cartridge: a record holds it at `slot` or not at all */
+    if (t->t == P8_TAB) {
+        const Tab *const tab = t->u.t;
+        const Rec *r = 0;
+        if (SHAPED(tab)) {
+            r = rec_of(tab);
+            const P8Shape *const s = &p8_shapes[r->shape];
+            if (slot < s->n && s->keys[slot] == k) {
+                const unsigned type = ((const uint8_t *)(rec_values(r) + s->n))[slot];
+                if (type != P8_NIL) { d->u = rec_values(r)[slot]; d->t = type; return 0; }
+            }
+        }
+        if (HCAP(tab)) {
+            const Node *n = &tab->node[node_index(k->hash, HCAP(tab))];
+            do {
+                if (node_kt(n) == P8_STR && str_eq(node_ku(n).s, k)) {
+                    if (node_vt(n) == P8_NIL) break;
+                    *d = node_val(n);
+                    return 0;
+                }
+                n = node_next(tab, n);
+            } while (n);
+        }
+        /* a method kept in ROM: its name is the constant itself */
+        if (r && r->methods) {
+            const P8MethodSet *const m = &p8_method_sets[r->methods - 1];
+            for (unsigned i = m->first; i < (unsigned)m->first + m->count; i++)
+                if (p8_methods[i].name == k) { *d = V_FUN(method_value(tab, i)); return 0; }
+        }
+        if (!p8_tab_meta(tab)) { *d = V_NIL; return 0; }
+    }
     return table_get(d, *t, V_STR(k));
+}
+/* A field the record already holds is written in place: __newindex only sees
+ * absent keys. */
+static int set_field(const Val *t, const Str *k, const Val *v, unsigned slot) {
+    if (t->t != P8_TAB || !SHAPED(t->u.t)) return 0;
+    const Rec *const r = rec_of(t->u.t);
+    const P8Shape *const s = &p8_shapes[r->shape];
+    if (slot >= s->n || s->keys[slot] != k) return 0;
+    uint8_t *const type = (uint8_t *)(rec_values(r) + s->n) + slot;
+    if (*type == P8_NIL) return 0;
+    rec_values(r)[slot] = v->u;
+    *type = (uint8_t)v->t;
+    return 1;
+}
+void p8_setf_p(const Val *t, const Str *k, const Val *v, unsigned slot) {
+    if (!set_field(t, k, v, slot)) p8_set(*t, V_STR(k), *v);
+}
+const char *p8_trysetf_p(const Val *t, const Str *k, const Val *v, unsigned slot) {
+    return set_field(t, k, v, slot) ? 0 : table_set(*t, V_STR(k), *v);
 }
 void p8_set_p(const Val *t, const Val *k, const Val *v) { p8_set(*t, *k, *v); }
 const char *p8_tryset_p(const Val *t, const Val *k, const Val *v) { return table_set(*t, *k, *v); }
@@ -1349,8 +1562,10 @@ void p8_unm_p(Val *d, const Val *v) { *d = p8_unm(*v); }
 void p8_len_p(Val *d, const Val *v) { *d = p8_len(*v); }
 void p8_concat_p(Val *d, const Val *first, int count) { *d = p8_concat(first, count); }
 void p8_newtab_p(Val *d, unsigned narr, unsigned nhash) { *d = V_TAB(p8_tab_new(narr, nhash)); }
+void p8_newrec_p(Val *d, unsigned shape, unsigned narr, unsigned nhash) { *d = V_TAB(p8_tab_rec(shape, narr, nhash)); }
 /* __eq only between two tables that share the same function */
 int p8_eq_p(const Val *a, const Val *b) {
+    if (a->t == P8_TAB && b->t == P8_TAB && a->u.t != b->u.t && !p8_tab_meta(a->u.t)) return 0;
     if (p8_eq(*a, *b)) return 1;
     if (a->t != P8_TAB || b->t != P8_TAB) return 0;
     const Val fn = meta_of(*a, "__eq");

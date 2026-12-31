@@ -89,6 +89,26 @@ typedef struct Tab {
     uint16_t asize, hcap; /* elements in use; number of nodes (0: none) */
 } Tab;
 
+/* hcap also says whether the table is a record (see p8rt.c) */
+#define P8_SHAPED 0x8000u
+#define HCAP(t) ((unsigned)((t)->hcap & (P8_SHAPED - 1u)))
+#define SHAPED(t) ((t)->hcap & P8_SHAPED)
+typedef struct { const struct Str *const *keys; uint8_t n; } P8Shape;
+extern const P8Shape p8_shapes[];
+void p8_newrec_p(struct Val *d, unsigned shape, unsigned narr, unsigned nhash);
+struct Tab *p8_tab_rec(unsigned shape, unsigned narr, unsigned nhash);
+
+/* Methods the compiler keeps in ROM: functions that differ from one table to
+ * the next only by that table.  A table names its set under p8_methods_key;
+ * reading a method gives a function value that holds the table and the method,
+ * with no allocation: P8_FUN whose pointer is odd. */
+typedef struct { P8Fn fn; const Str *name; } P8Method;
+typedef struct { uint16_t first, count; } P8MethodSet;
+extern const P8Method p8_methods[];
+extern const P8MethodSet p8_method_sets[];
+void p8_tab_methods(struct Tab *t, int set);
+#define P8_IS_METHOD(c) ((uintptr_t)(c) & 1u)
+
 #define V_NIL ((Val){{0}, P8_NIL})
 #define V_BOOL(x) ((Val){{.b = (x) ? 1 : 0}, P8_BOOL})
 #define V_NUM(x) ((Val){{.n = (x)}, P8_NUM})
@@ -138,7 +158,7 @@ struct Node {
     uint16_t meta; /* value type: bits 0-2, key type: bits 3-5, next + 1: bits 6-15 */
 };
 #else
-#define P8_MAX_NODES 65535u
+#define P8_MAX_NODES 32767u
 struct Node {
     VU key, val;
     uint32_t meta; /* value type: bits 0-2, key type: bits 3-5, next: bits 16-31 (signed) */
@@ -243,8 +263,32 @@ const char *p8_meta_resume_p(Val *d, int nargs);
 /* Generated reads, and the writes of a cartridge that resumes, return NULL on
  * success or a static error message. */
 const char *p8_get_p(Val *d, const Val *t, const Val *k);
-const char *p8_gets_p(Val *d, const Val *t, const Str *k);
+/* `slot` is where every record that has the field k keeps it (255: none). */
+const char *p8_gets_p(Val *d, const Val *t, const Str *k, unsigned slot);
+/* a field a record holds is read in line: no call, no search */
+__attribute__((always_inline)) static inline int p8_fld(Val *d, const Val *t, const Str *k, unsigned slot) {
+    if (t->t == P8_TAB && SHAPED(t->u.t)) {
+        const Node *const node = t->u.t->node;
+        const uintptr_t *const rec = (const uintptr_t *)node - ((const uint16_t *)(const void *)node)[-1];
+        const P8Shape *const s = &p8_shapes[*(const uint8_t *)rec];
+        const unsigned n = s->n;
+        if (slot < n && s->keys[slot] == k) {
+            const VU *const values = (const VU *)(rec + 1);
+            const unsigned type = ((const uint8_t *)(values + n))[slot];
+            if (type != P8_NIL) { d->u = values[slot]; d->t = type; return 1; }
+        }
+    }
+    return 0;
+}
+__attribute__((always_inline)) static inline const char *p8_gets_i(Val *d, const Val *t, const Str *k, unsigned slot) {
+    return p8_fld(d, t, k, slot) ? 0 : p8_gets_p(d, t, k, slot);
+}
+void p8_setf_p(const Val *t, const Str *k, const Val *v, unsigned slot);
+const char *p8_trysetf_p(const Val *t, const Str *k, const Val *v, unsigned slot);
 void p8_set_p(const Val *t, const Val *k, const Val *v);
+/* In a loop `loop` (the FORPREP registers): walks past the elements of t whose
+ * field k differs from want, never past the last iteration. */
+void p8_scan_p(const Val *t, Val *loop, const Str *k, unsigned slot, const Val *want, int skip_nil);
 const char *p8_tryset_p(const Val *t, const Val *k, const Val *v);
 void p8_arith_p(int op, Val *d, const Val *a, const Val *b);
 void p8_unm_p(Val *d, const Val *v);
@@ -265,7 +309,12 @@ P8_ARITH_INLINE(p8_sub_p, P8_OP_SUB, fix32_sub)
 P8_ARITH_INLINE(p8_mul_p, P8_OP_MUL, fix32_mul)
 P8_ARITH_INLINE(p8_div_p, P8_OP_DIV, fix32_div)
 P8_ARITH_INLINE(p8_mod_p, P8_OP_MOD, fix32_mod)
-static inline int p8_eqi_p(const Val *a, const Val *b) { return (a->t == P8_NUM && b->t == P8_NUM) ? a->u.n == b->u.n : p8_eq_p(a, b); }
+static inline int p8_eqi_p(const Val *a, const Val *b) {
+    if (a->t != b->t) return 0;
+    if (a->u.n == b->u.n) return 1;
+    if (a->t == P8_NUM || a->t == P8_BOOL) return 0;
+    return p8_eq_p(a, b); /* strings by content, tables through __eq */
+}
 static inline int p8_lti_p(const Val *a, const Val *b) { return (a->t == P8_NUM && b->t == P8_NUM) ? a->u.n < b->u.n : p8_lt_p(a, b); }
 static inline int p8_lei_p(const Val *a, const Val *b) { return (a->t == P8_NUM && b->t == P8_NUM) ? a->u.n <= b->u.n : p8_le_p(a, b); }
 /* numeric for: the three control values must be numbers */

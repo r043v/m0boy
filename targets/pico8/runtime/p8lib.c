@@ -405,6 +405,25 @@ void p8_gfx_sspr(int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh,
 void p8_gfx_map(int celx, int cely, int sx, int sy, int celw, int celh, int layer);
 int p8_gfx_mget(int celx, int cely);
 
+/* count(t [, v]): #t, or how many of t[1..#t] equal v; nil without a table */
+int n_count(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs < 1 || base[0].t != P8_TAB) { base[0] = V_NIL; return 1; }
+    Val len;
+    p8_len_p(&len, &base[0]);
+    if (nargs < 2 || base[1].t == P8_NIL) { base[0] = len; return 1; }
+    const int n = len.t == P8_NUM ? fix32_to_int(len.u.n) : 0;
+    int found = 0;
+    for (int i = 1; i <= n; i++) {
+        const Val key = V_NUM(fix32_from_int(i));
+        Val value;
+        const char *err = p8_get_p(&value, &base[0], &key);
+        if (err) p8_error("attempt to index a", "value");
+        found += p8_eq_p(&value, &base[1]) == 1;
+    }
+    RET_INT(found);
+}
+
 int n_nop(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; return 0; }
 
 #define PEN(i) (nargs > (i) ? (p8g.pen = (uint8_t)INT(i, 0), INT(i, 0)) : p8g.pen)
@@ -855,7 +874,7 @@ static void mem_poke(unsigned a, uint8_t v) {
 #endif
         return;
     }
-    if (a >= 0x6000 && a < 0x8000) { p8_screen[a - 0x6000] = v; return; }
+    if (a >= 0x6000 && a < 0x8000) { P8_SCREEN_WRITE(); p8_screen[a - 0x6000] = v; return; }
     if (a >= 0x8000) {
 #if UINTPTR_MAX > 0xffffffffu
         mem_high[a - 0x8000] = v;

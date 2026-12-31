@@ -30,6 +30,10 @@ typedef struct P8Gfx {
 
 extern P8Gfx p8g;
 extern uint8_t p8_screen[(P8_W * P8_H) / 2];
+/* set while the platform is still sending p8_screen to the panel (META):
+ * whatever writes the screen waits for it first */
+extern volatile uint8_t p8_screen_busy;
+#define P8_SCREEN_WRITE() do { while (p8_screen_busy) {} } while (0)
 /* sprites (0x0000), map (0x2000, rows 32-63 in 0x1000), flags (0x3000),
  * music (0x3100) and sound effects (0x3200) as the cartridge holds them;
  * generated, in flash -- in RAM when the cartridge writes it (mset, sset, fset) */

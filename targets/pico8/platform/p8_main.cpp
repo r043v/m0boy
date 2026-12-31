@@ -282,7 +282,91 @@ static void colour_table(uint16_t *tab) {
     for (unsigned i = 0; i < 16; i++) tab[i] = M0_COLOR(p8_palette_rgb[p8g.pal_screen[i] & 15]);
 }
 
+/* The panel takes the screen bytes as they are: both pixels of a byte come from
+ * one table in ROM, for the screen palette games almost always leave alone. */
+#if M0_TARGET_META
+/* the left pixel is the byte's low nibble; one row per right colour */
+#define PAIR(l, r) ((uint32_t)M0_COLOR(l) | (uint32_t)M0_COLOR(r) << 16)
+#define PAIR_ROW(r)                                                                                     \
+    PAIR(0x000000, r), PAIR(0x1d2b53, r), PAIR(0x7e2553, r), PAIR(0x008751, r), PAIR(0xab5236, r),      \
+    PAIR(0x5f574f, r), PAIR(0xc2c3c7, r), PAIR(0xfff1e8, r), PAIR(0xff004d, r), PAIR(0xffa300, r),      \
+    PAIR(0xffec27, r), PAIR(0x00e436, r), PAIR(0x29adff, r), PAIR(0x83769c, r), PAIR(0xff77a8, r),      \
+    PAIR(0xffccaa, r)
+static const uint32_t default_pairs[256] = {
+    PAIR_ROW(0x000000),
+    PAIR_ROW(0x1d2b53),
+    PAIR_ROW(0x7e2553),
+    PAIR_ROW(0x008751),
+    PAIR_ROW(0xab5236),
+    PAIR_ROW(0x5f574f),
+    PAIR_ROW(0xc2c3c7),
+    PAIR_ROW(0xfff1e8),
+    PAIR_ROW(0xff004d),
+    PAIR_ROW(0xffa300),
+    PAIR_ROW(0xffec27),
+    PAIR_ROW(0x00e436),
+    PAIR_ROW(0x29adff),
+    PAIR_ROW(0x83769c),
+    PAIR_ROW(0xff77a8),
+    PAIR_ROW(0xffccaa),
+};
+#undef PAIR_ROW
+#undef PAIR
+#endif
+
+#define P8_ASYNC_LCD (M0_TARGET_META && META_LCD_DMA)
+
+#if M0_TARGET_META
+static void screen_row(uint32_t *out, unsigned y) {
+    const uint8_t *in = &p8_screen[y * 64];
+    for (uint32_t *const end = out + 64; out != end; out += 4, in += 4) {
+        out[0] = default_pairs[in[0]];
+        out[1] = default_pairs[in[1]];
+        out[2] = default_pairs[in[2]];
+        out[3] = default_pairs[in[3]];
+    }
+}
+#endif
+
+#if P8_ASYNC_LCD
+/* The picture goes out while the next frame runs: the DMA interrupt converts
+ * a row once the row before it has left, one buffer being enough. */
+static volatile uint8_t feed_row = P8_H;
+
+static void feed(void) {
+    const unsigned y = feed_row;
+    screen_row(reinterpret_cast<uint32_t *>(&line_buffers[0][0][0]), y);
+    feed_row = (uint8_t)(y + 1);
+    if (y == P8_H - 1) p8_screen_busy = 0; /* the panel has its copy of every row */
+    m0_lcd_send_rows(line_buffers[0][0], (uint8_t)y, 1);
+}
+
+extern "C" void p8_lcd_refill(void) {
+    if (feed_row < P8_H) feed();
+}
+#endif
+
 static void draw_screen(void) {
+#if M0_TARGET_META
+    unsigned same = 0;
+    while (same < 16 && p8g.pal_screen[same] == same) same++;
+    if (same == 16) {
+#if P8_ASYNC_LCD
+        m0_lcd_wait();
+        p8_screen_busy = 1;
+        feed_row = 0;
+        feed();
+#else
+        for (unsigned y = 0; y < P8_H; y++) {
+            uint16_t (*lines)[P8_OUT_WIDTH] = line_buffers[rows.slot];
+            screen_row(reinterpret_cast<uint32_t *>(&lines[0][0]), y);
+            m0_rows_send(&rows, lines, y, 1);
+        }
+#endif
+        return;
+    }
+    m0_lcd_wait(); /* the rows of the frame before have left the buffers */
+#endif
     uint16_t tab[16];
     colour_table(tab);
 #if M0_TARGET_POKITTO
@@ -420,8 +504,11 @@ int main() {
 #endif
     deadline = m0_micros();
     __asm__ volatile("" : : "r"(version));
+    uint8_t mb = M0_PAD(SG_PAD_RAW());
     for (;;) {
-        const uint8_t mb = M0_PAD(SG_PAD_RAW());
+#if !P8_ASYNC_LCD
+        mb = M0_PAD(SG_PAD_RAW());
+#endif
         SG_PAD_WDT();
         uint16_t buttons = game_buttons(mb);
 #if M0_TARGET_PC
@@ -432,16 +519,25 @@ int main() {
 #ifdef P8_STACK_CHECK
         stack_check();
 #endif
+#if P8_ASYNC_LCD
+        /* The pad shares the panel's bus: read it before the picture leaves,
+         * so that the next frame runs while it does. */
+        m0_lcd_end_frame();
+        mb = M0_PAD(SG_PAD_RAW());
+#endif
         draw_screen();
         /* a driver call makes the samples of one 1/60 s frame (59.7 Hz) */
         m0_audio_frame();
         if (p8_fps == 30) m0_audio_frame();
+#if !P8_ASYNC_LCD
         m0_lcd_end_frame();
+#endif
 #ifdef P8_STOP_AFTER_US /* debug: stop at a time and show the frame count (gm0 profiling) */
         if (m0_micros() > P8_STOP_AFTER_US) p8_error("stopped", "");
 #endif
         sg_menu_frame();
         sg_menu_poll(mb);
+        if (sg_menu_request) m0_lcd_end_frame(); /* the menu draws */
         sg_menu_tick();
 #if M0_TARGET_POKITTO
         /* MENU's role is SG_MENU_TAP's: a tap on C, already handled */

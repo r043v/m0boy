@@ -309,6 +309,12 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
                            "    lcd_x0 = x0;\n    lcd_x1 = x1;\n"
                            "    lcd_row_bytes = (uint32_t)(x1 - x0 + 1) * (LCD_ROW_BYTES / 160u);\n"
                            "    win_next = 0xFFFFu;\n}\n";
+                    /* the next row is converted as one leaves (p8_main.cpp) */
+                    const std::string irq = "lcdq_on_complete(); /* starts the next queued strip, if any */";
+                    const std::string handler = "/* From DMAC_Handler (meta_dma.cpp)";
+                    if (lcd.find(irq) == std::string::npos || lcd.find(handler) == std::string::npos)
+                        throw std::runtime_error("meta_lcd.cpp changed: the PICO-8 refill patch no longer applies");
+                    lcd = replace(replace(lcd, irq, irq + "\n    p8_lcd_refill();"), handler, "extern \"C\" void p8_lcd_refill(void);\n" + handler);
                     write(src / "meta_lcd.cpp", lcd);
                 }
                 project::write_meta_project(t, o.output, o.name, o.compiler);

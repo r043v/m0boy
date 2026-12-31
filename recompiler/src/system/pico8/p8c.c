@@ -191,6 +191,7 @@ static void emit_sites(void) {
 static int resumable;
 static int cart_writable;
 static int uses_mem, uses_reload, uses_run;
+static int in_slow_run;
 
 /* A failed access unwinds like error(), with no resume point of its own. */
 /* A metamethod can suspend: the access site is then a resume point, entered at
@@ -202,14 +203,23 @@ static void emit_access_end(int pc) {
     E("P8_LEAVE(); return p8_fail_access(err_); } }\n");
 }
 
+static int name_slot(int name);
+
+/* 255: a name no record holds */
+static int key_slot(const Proto *p, int rk) {
+    const TValue *k = &p->k[INDEXK(rk)];
+    const int slot = name_slot(str_id(svalue(k), tsvalue(k)->len));
+    return slot < 0 ? 255 : slot;
+}
+
 static void emit_get(const Proto *p, int pc, int dst, int src, int key, int upvalue) {
     int literal = rk_is_str(p, key);
     E("{ const char *err_; ");
     if (resumable) E("if (0) { meta%d: err_ = p8_meta_resume_p(&R[%d], 2); } else ", pc, dst);
-    E("err_ = %s(&R[%d], ", literal ? "p8_gets_p" : "p8_get_p", dst);
+    E("err_ = %s(&R[%d], ", literal ? (in_slow_run ? "p8_gets_p" : "p8_gets_i") : "p8_get_p", dst);
     if (upvalue) E("cl->up[%d]->v, ", up_index(p, src));
     else E("&R[%d], ", src);
-    if (literal) emit_str_key(p, key);
+    if (literal) { emit_str_key(p, key); E(", %d", key_slot(p, key)); }
     else emit_rk(p, key);
     emit_access_end(pc);
 }
@@ -217,11 +227,16 @@ static void emit_get(const Proto *p, int pc, int dst, int src, int key, int upva
 /* Only a coroutine can survive a failed write: other cartridges keep the
  * plain call. */
 static void emit_set(const Proto *p, int pc, int dst, int key, int val, int upvalue) {
-    if (resumable) E("{ const char *err_; if (0) { meta%d: err_ = p8_meta_resume_p(0, 3); } else err_ = p8_tryset_p(", pc);
-    else E("p8_set_p(");
+    const int literal = rk_is_str(p, key);
+    if (resumable) E("{ const char *err_; if (0) { meta%d: err_ = p8_meta_resume_p(0, 3); } else err_ = %s(", pc,
+                     literal ? "p8_trysetf_p" : "p8_tryset_p");
+    else E(literal ? "p8_setf_p(" : "p8_set_p(");
     if (upvalue) E("cl->up[%d]->v, ", up_index(p, dst));
     else E("&R[%d], ", dst);
-    emit_rk(p, key); E(", "); emit_rk(p, val);
+    if (literal) emit_str_key(p, key);
+    else emit_rk(p, key);
+    E(", "); emit_rk(p, val);
+    if (literal) E(", %d", key_slot(p, key));
     if (resumable) emit_access_end(pc);
     else E(");\n");
 }
@@ -320,6 +335,512 @@ static void emit_raw(const Proto *p, int rk) {
     else E("R[%d].u.n", rk);
 }
 
+/* ------------------------------------------------------------ method sets */
+/* A run of `obj.name = function ... end` whose functions capture only obj, on a
+ * table made here, with names assigned nowhere else: the functions never differ
+ * from one object to the next but by obj. They stay in ROM and the table only
+ * records which set it has; no closure, no upvalue, no field per method. */
+typedef struct { int proto, pc, reg, first, count; } MethodSet;
+static MethodSet method_sets[64];
+static struct { int proto, name; } methods[512];
+static int n_method_sets, n_methods;
+
+static int is_method_proto(int id) {
+    for (int i = 0; i < n_methods; i++) if (methods[i].proto == id) return 1;
+    return 0;
+}
+
+static int const_string_key(const Proto *p, int rk) { return ISK(rk) && ttisstring(&p->k[INDEXK(rk)]); }
+
+/* how many instructions of the whole program assign the field `name` */
+static int field_writes(const TValue *name) {
+    int count = 0;
+    for (int id = 0; id < n_protos; id++) {
+        const Proto *p = protos[id];
+        for (int pc = 0; pc < p->sizecode; pc++) {
+            const Instruction i = p->code[pc];
+            const int op = GET_OPCODE(i);
+            /* assigning a global is not a field of a table */
+            if (op == OP_SETTABUP && is_env_upvalue(p, GETARG_A(i))) continue;
+            if ((op == OP_SETTABLE || op == OP_SETTABUP) && const_string_key(p, GETARG_B(i)) &&
+                !strcmp(svalue(&p->k[INDEXK(GETARG_B(i))]), svalue(name)))
+                count++;
+        }
+    }
+    return count;
+}
+
+/* the closure at pc, stored at pc+1 into R[obj] under a name of its own */
+static int method_pair(const Proto *p, int pc, int obj) {
+    if (pc + 1 >= p->sizecode) return 0;
+    const Instruction c = p->code[pc], s = p->code[pc + 1];
+    if (GET_OPCODE(c) != OP_CLOSURE || GET_OPCODE(s) != OP_SETTABLE) return 0;
+    if (GETARG_A(s) != obj || GETARG_C(s) != GETARG_A(c) || GETARG_A(c) == obj) return 0;
+    if (!const_string_key(p, GETARG_B(s)) || field_writes(&p->k[INDEXK(GETARG_B(s))]) != 1) return 0;
+    const Proto *f = p->p[GETARG_Bx(c)];
+    int u = -1;
+    for (int i = 0; i < f->sizeupvalues; i++) {
+        if (is_env_upvalue(f, i)) continue;
+        if (u >= 0) return 0;
+        u = i;
+    }
+    if (u < 0 || !f->upvalues[u].instack || f->upvalues[u].idx != obj) return 0;
+    for (int at = 0; at < f->sizecode; at++)
+        if (GET_OPCODE(f->code[at]) == OP_SETUPVAL && GETARG_B(f->code[at]) == u) return 0;
+    for (int k = 0; k < f->sizep; k++)
+        for (int i = 0; i < f->p[k]->sizeupvalues; i++)
+            if (!f->p[k]->upvalues[i].instack && f->p[k]->upvalues[i].idx == u) return 0;
+    return 1;
+}
+
+static int writes_register(Instruction i, int obj) {
+    const int op = GET_OPCODE(i), a = GETARG_A(i);
+    if (op == OP_CALL || op == OP_TAILCALL || op == OP_VARARG) return obj >= a;
+    if (op == OP_LOADNIL) return obj >= a && obj <= a + GETARG_B(i);
+    if (op == OP_SELF) return obj == a || obj == a + 1;
+    if (op == OP_TFORCALL) return obj >= a + 3;
+    if (op == OP_FORLOOP || op == OP_FORPREP) return obj >= a && obj <= a + 3;
+    return testAMode(op) && a == obj;
+}
+
+/* R[obj] is the local a NEWTABLE made before pc: nothing calls between the two,
+ * and nothing writes the register afterwards (earlier instructions used it for
+ * something else, before the local existed) */
+static int fresh_table(const Proto *p, int obj, int pc) {
+    int made = -1;
+    for (int at = 0; at < pc; at++)
+        if (GET_OPCODE(p->code[at]) == OP_NEWTABLE && GETARG_A(p->code[at]) == obj) made = at;
+    if (made < 0) return 0;
+    for (int at = made + 1; at < p->sizecode; at++) {
+        const Instruction i = p->code[at];
+        const int op = GET_OPCODE(i);
+        if (at < pc && (op == OP_CALL || op == OP_TAILCALL || op == OP_TFORCALL || op == OP_JMP)) return 0;
+        if (writes_register(i, obj)) return 0;
+    }
+    return 1;
+}
+
+static void find_method_sets(void) {
+    const char *generic = getenv("P8C_GENERIC");
+    if (env_table || (generic && *generic == '1')) return;
+    for (int id = 0; id < n_protos; id++) {
+        const Proto *p = protos[id];
+        unsigned char *target = calloc((size_t)p->sizecode + 2, 1);
+        for (int pc = 0; pc < p->sizecode; pc++) {
+            const Instruction i = p->code[pc];
+            switch (GET_OPCODE(i)) {
+            case OP_JMP: case OP_FORLOOP: case OP_FORPREP: case OP_TFORLOOP: target[pc + 1 + GETARG_sBx(i)] = 1; break;
+            case OP_EQ: case OP_LT: case OP_LE: case OP_TEST: case OP_TESTSET: target[pc + 2] = 1; break;
+            case OP_LOADBOOL: if (GETARG_C(i)) target[pc + 2] = 1; break;
+            default: break;
+            }
+        }
+        for (int pc = 0; pc + 1 < p->sizecode; pc++) {
+            if (GET_OPCODE(p->code[pc]) != OP_CLOSURE || GET_OPCODE(p->code[pc + 1]) != OP_SETTABLE) continue;
+            const int obj = GETARG_A(p->code[pc + 1]);
+            int count = 0;
+            while (method_pair(p, pc + 2 * count, obj) && (!count || !target[pc + 2 * count]) && !target[pc + 2 * count + 1] &&
+                   n_methods + count < (int)(sizeof methods / sizeof *methods))
+                count++;
+            /* one method would cost as much as it saves */
+            if (count < 2 || n_method_sets == 63 || !fresh_table(p, obj, pc)) continue;
+            method_sets[n_method_sets++] = (MethodSet){ id, pc, obj, n_methods, count };
+            for (int m = 0; m < count; m++) {
+                const Instruction c = p->code[pc + 2 * m], s = p->code[pc + 2 * m + 1];
+                const TValue *name = &p->k[INDEXK(GETARG_B(s))];
+                methods[n_methods].proto = proto_id(p->p[GETARG_Bx(c)]);
+                methods[n_methods++].name = str_id(svalue(name), tsvalue(name)->len);
+            }
+            pc += 2 * count - 1;
+        }
+        free(target);
+    }
+}
+
+static int method_set_at(int proto, int pc) {
+    for (int i = 0; i < n_method_sets; i++)
+        if (method_sets[i].proto == proto && method_sets[i].pc == pc) return i;
+    return -1;
+}
+
+/* ----------------------------------------------------------------- shapes */
+/* The constant keys a function stores into a table it has just made, up to the
+ * next write of the register.  A wrong guess only costs the slot: any other key
+ * goes to the table's hash part, and an unset slot reads as nil. */
+#define SHAPE_KEYS 32
+typedef struct { int proto, pc, n, keys[SHAPE_KEYS]; } Shape;
+static Shape shapes[255];
+static int n_shapes;
+
+static int method_name(int proto, int obj, int name) {
+    for (int s = 0; s < n_method_sets; s++)
+        if (method_sets[s].proto == proto && method_sets[s].reg == obj)
+            for (int m = method_sets[s].first; m < method_sets[s].first + method_sets[s].count; m++)
+                if (methods[m].name == name) return 1;
+    return 0;
+}
+
+static void find_shapes(void) {
+    const char *generic = getenv("P8C_GENERIC");
+    if (env_table || (generic && *generic == '1')) return;
+    for (int id = 0; id < n_protos; id++) {
+        const Proto *p = protos[id];
+        for (int pc = 0; pc < p->sizecode && n_shapes < 255; pc++) {
+            if (GET_OPCODE(p->code[pc]) != OP_NEWTABLE) continue;
+            const int obj = GETARG_A(p->code[pc]);
+            int has_methods = 0;
+            Shape s = { id, pc, 0, { 0 } };
+            for (int at = pc + 1; at < p->sizecode; at++) {
+                const Instruction i = p->code[at];
+                if (writes_register(i, obj)) break;
+                if (GET_OPCODE(i) != OP_SETTABLE || GETARG_A(i) != obj || !const_string_key(p, GETARG_B(i))) continue;
+                if (method_set_at(id, at - 1) >= 0) has_methods = 1;
+                const TValue *key = &p->k[INDEXK(GETARG_B(i))];
+                const int name = str_id(svalue(key), tsvalue(key)->len);
+                int k = 0;
+                while (k < s.n && s.keys[k] != name) k++;
+                if (k == s.n && s.n < SHAPE_KEYS && !method_name(id, obj, name)) s.keys[s.n++] = name;
+            }
+            /* one key costs about the same in a node */
+            if (s.n >= 2 || has_methods) shapes[n_shapes++] = s;
+        }
+    }
+}
+
+/* Each field name gets one slot, the same in every shape that holds it: a read
+ * or a write compares one key, and another name there means the field is not in
+ * the record.  Names that live in the same shape get different slots, the most
+ * widely shared ones first so that small records stay dense. */
+static int *slot_of; /* name id -> slot, -1 when it has none */
+static int n_slot_of;
+
+static int name_slot(int name) { return name < n_slot_of ? slot_of[name] : -1; }
+
+static void place_shapes(void) {
+    n_slot_of = n_strs;
+    slot_of = malloc((size_t)n_strs * sizeof *slot_of + 1);
+    int *uses = calloc((size_t)n_strs + 1, sizeof *uses);
+    for (int i = 0; i < n_strs; i++) slot_of[i] = -1;
+    for (int s = 0; s < n_shapes; s++)
+        for (int k = 0; k < shapes[s].n; k++) uses[shapes[s].keys[k]]++;
+    for (;;) {
+        int best = -1;
+        for (int i = 0; i < n_strs; i++)
+            if (uses[i] && (best < 0 || uses[i] > uses[best])) best = i;
+        if (best < 0) break;
+        uses[best] = 0;
+        unsigned long long taken = 0;
+        for (int s = 0; s < n_shapes; s++) {
+            int here = 0;
+            for (int k = 0; k < shapes[s].n; k++) here |= shapes[s].keys[k] == best;
+            if (here)
+                for (int k = 0; k < shapes[s].n; k++)
+                    if (slot_of[shapes[s].keys[k]] >= 0) taken |= 1ull << slot_of[shapes[s].keys[k]];
+        }
+        int slot = 0;
+        while (slot < 64 && taken >> slot & 1) slot++;
+        if (slot < 64) slot_of[best] = slot; /* else the name stays in the hash part */
+    }
+    free(uses);
+}
+
+static int shape_at(int proto, int pc) {
+    for (int i = 0; i < n_shapes; i++)
+        if (shapes[i].proto == proto && shapes[i].pc == pc) return i;
+    return -1;
+}
+
+/* ------------------------------------------------------------ loop filters */
+/* for i=a,b do [local t = ...] local o = t[i]; if [o ~= nil and] o.field == x ...
+ * A rejected element has no effect but on registers the next iteration writes
+ * again, so the runtime walks past them without running the body. */
+typedef struct { int at, loop, table, want, key, skip_nil; } Filter;
+
+static int jump_to(const Proto *p, int pc, int loop) {
+    for (int depth = 0; depth < 8 && pc < p->sizecode; depth++) {
+        const Instruction i = p->code[pc];
+        if (pc == loop) return 1;
+        if (GET_OPCODE(i) != OP_JMP || GETARG_A(i)) return 0;
+        pc += 1 + GETARG_sBx(i);
+    }
+    return 0;
+}
+
+/* the filter of the loop whose body starts at pc */
+static int loop_filter(const Proto *p, int pc, Filter *f) {
+    if (pc < 1 || GET_OPCODE(p->code[pc - 1]) != OP_FORPREP || pc + 6 >= p->sizecode) return 0;
+    const int base = GETARG_A(p->code[pc - 1]), index = base + 3;
+    const int loop = pc + GETARG_sBx(p->code[pc - 1]);
+    int at = pc, loaded = -1;
+    const Instruction first = p->code[at];
+    if (GET_OPCODE(first) == OP_GETUPVAL || (GET_OPCODE(first) == OP_GETTABUP && global_of(p, GETARG_B(first), GETARG_C(first), 0) >= 0)) {
+        loaded = GETARG_A(first);
+        at++;
+    }
+    const Instruction get = p->code[at];
+    if (GET_OPCODE(get) != OP_GETTABLE || GETARG_C(get) != index || (loaded >= 0 && GETARG_B(get) != loaded)) return 0;
+    const int element = GETARG_A(get);
+    f->at = at;
+    f->loop = loop;
+    f->table = GETARG_B(get);
+    f->skip_nil = 0;
+    if (element == f->table || (element >= base && element <= index)) return 0;
+    at++;
+    Instruction i = p->code[at];
+    if (GET_OPCODE(i) == OP_EQ && GETARG_A(i) == 1 && GETARG_B(i) == element && ISK(GETARG_C(i)) &&
+        ttisnil(&p->k[INDEXK(GETARG_C(i))])) { /* o ~= nil */
+        if (!jump_to(p, at + 1, loop)) return 0;
+        f->skip_nil = 1;
+        at += 2;
+    }
+    i = p->code[at];
+    if (GET_OPCODE(i) != OP_GETTABLE || GETARG_B(i) != element || !const_string_key(p, GETARG_C(i))) return 0;
+    const int field = GETARG_A(i);
+    f->key = GETARG_C(i);
+    if (field == element || (field == f->table && loaded < 0) || (field >= base && field <= index)) return 0;
+    const Instruction eq = p->code[at + 1];
+    if (GET_OPCODE(eq) != OP_EQ || GETARG_A(eq) != 0 || !jump_to(p, at + 2, loop)) return 0;
+    if (GETARG_B(eq) == field) f->want = GETARG_C(eq);
+    else if (GETARG_C(eq) == field) f->want = GETARG_B(eq);
+    else return 0;
+    if (!ISK(f->want) && (f->want == field || f->want == element || f->want == loaded || (f->want >= base && f->want <= index))) return 0;
+    return 1;
+}
+
+static void emit_filter(const Proto *p, const Filter *f) {
+    const int base = GETARG_A(p->code[f->loop]);
+    E("    p8_scan_p(&R[%d], &R[%d], ", f->table, base);
+    emit_str_key(p, f->key);
+    E(", %d, ", key_slot(p, f->key));
+    emit_rk(p, f->want);
+    E(", %d);\n", f->skip_nil);
+}
+
+/* ------------------------------------------------------- fused comparisons */
+/* A run of field reads and sums that ends in a comparison, such as
+ * a.x+a.box.x+a.box.w > b.x+ox, is computed in C locals: each field is read once
+ * and no register is written but those still read later.  Any value of another
+ * kind leaves for the plain code, before anything was written. */
+static void use_reg(Regs *s, int r) { if (r >= 0 && r < 256) s->w[r >> 5] |= 1u << (r & 31); }
+static void use_rk(Regs *s, int rk) { if (!ISK(rk)) use_reg(s, rk); }
+static void use_from(Regs *s, int r) { for (; r < 256; r++) use_reg(s, r); }
+
+/* registers that may be read from pc on (a superset) */
+static Regs *live_flow(const Proto *p) {
+    const int n = p->sizecode;
+    Regs *live = calloc((size_t)n + 3, sizeof *live);
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (int pc = n - 1; pc >= 0; pc--) {
+            const Instruction i = p->code[pc];
+            const int a = GETARG_A(i), b = GETARG_B(i), c = GETARG_C(i), op = GET_OPCODE(i);
+            int next[2] = { pc + 1, -1 };
+            switch (op) {
+            case OP_JMP: case OP_FORPREP: next[0] = pc + 1 + GETARG_sBx(i); break;
+            case OP_FORLOOP: case OP_TFORLOOP: next[1] = pc + 1 + GETARG_sBx(i); break;
+            case OP_EQ: case OP_LT: case OP_LE: case OP_TEST: case OP_TESTSET: next[1] = pc + 2; break;
+            case OP_LOADBOOL: if (c) next[0] = pc + 2; break;
+            case OP_RETURN: next[0] = -1; break;
+            default: break;
+            }
+            Regs in, def;
+            memset(&in, 0, sizeof in);
+            memset(&def, 0, sizeof def);
+            for (int e = 0; e < 2; e++)
+                if (next[e] >= 0 && next[e] < n)
+                    for (int w = 0; w < 8; w++) in.w[w] |= live[next[e]].w[w];
+            Regs use;
+            memset(&use, 0, sizeof use);
+            switch (op) {
+            case OP_MOVE: case OP_UNM: case OP_NOT: case OP_LEN: use_reg(&use, b); use_reg(&def, a); break;
+            case OP_LOADK: case OP_LOADKX: case OP_LOADBOOL: case OP_GETUPVAL: case OP_NEWTABLE: use_reg(&def, a); break;
+            case OP_LOADNIL: for (int r = a; r <= a + b; r++) use_reg(&def, r); break;
+            case OP_GETTABUP: use_rk(&use, c); use_reg(&def, a); break;
+            case OP_GETTABLE: use_reg(&use, b); use_rk(&use, c); use_reg(&def, a); break;
+            case OP_SETTABUP: use_rk(&use, b); use_rk(&use, c); break;
+            case OP_SETUPVAL: case OP_TEST: use_reg(&use, a); break;
+            case OP_SETTABLE: use_reg(&use, a); use_rk(&use, b); use_rk(&use, c); break;
+            case OP_SELF: use_reg(&use, b); use_rk(&use, c); use_reg(&def, a); use_reg(&def, a + 1); break;
+            case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD: use_rk(&use, b); use_rk(&use, c); use_reg(&def, a); break;
+            case OP_EQ: case OP_LT: case OP_LE: use_rk(&use, b); use_rk(&use, c); break;
+            case OP_TESTSET: use_reg(&use, b); break;
+            case OP_JMP: break;
+            case OP_CALL: case OP_TAILCALL:
+                if (b) for (int r = a; r < a + b; r++) use_reg(&use, r);
+                else use_from(&use, a);
+                break;
+            case OP_RETURN:
+                if (b) for (int r = a; r < a + b - 1; r++) use_reg(&use, r);
+                else use_from(&use, a);
+                break;
+            case OP_FORPREP: case OP_FORLOOP: case OP_TFORCALL: for (int r = a; r < a + 3; r++) use_reg(&use, r); break;
+            case OP_TFORLOOP: use_reg(&use, a + 1); break;
+            case OP_CONCAT: for (int r = b; r <= c; r++) use_reg(&use, r); use_reg(&def, a); break;
+            case OP_SETLIST:
+                if (b) for (int r = a; r <= a + b; r++) use_reg(&use, r);
+                else use_from(&use, a);
+                break;
+            case OP_CLOSURE: { /* the captured registers are live everywhere (see below) */
+                use_reg(&def, a);
+                break;
+            }
+            default: use_from(&use, 0); break;
+            }
+            for (int w = 0; w < 8; w++) {
+                const uint32_t v = use.w[w] | (in.w[w] & ~def.w[w]);
+                if (v != live[pc].w[w]) { live[pc].w[w] = v; changed = 1; }
+            }
+        }
+    }
+    return live;
+}
+
+static int fusable_read(const Proto *p, Instruction i) {
+    const int op = GET_OPCODE(i);
+    if (op == OP_GETTABLE) return const_string_key(p, GETARG_C(i));
+    if (op == OP_GETTABUP) return const_string_key(p, GETARG_C(i));
+    return 0;
+}
+
+/* the comparison that ends a fusable run from s, or -1 */
+static int fuse_end(const Proto *p, const unsigned char *target, int s) {
+    int reads = 0;
+    for (int pc = s; pc + 1 < p->sizecode && pc < s + 64; pc++) {
+        const Instruction i = p->code[pc];
+        const int op = GET_OPCODE(i);
+        if (pc > s && target[pc]) return -1;
+        if (fusable_read(p, i)) { reads++; continue; }
+        if (op == OP_ADD || op == OP_SUB) continue;
+        if (op == OP_EQ || op == OP_LT || op == OP_LE)
+            return reads >= 2 && GET_OPCODE(p->code[pc + 1]) == OP_JMP && !target[pc + 1] ? pc : -1;
+        return -1;
+    }
+    return -1;
+}
+
+#define FUSE_VALS 64
+typedef struct {
+    int reg[256]; /* register -> local holding it, -1: the register itself */
+    struct { char source[48]; int key; int local; } read[FUSE_VALS];
+    int reads, locals, number[FUSE_VALS], table[FUSE_VALS];
+} Fuse;
+
+static void fuse_source(const Fuse *f, int r, char *text) {
+    if (f->reg[r] < 0) sprintf(text, "R[%d]", r);
+    else sprintf(text, "v%d", f->reg[r]);
+}
+
+/* a number operand: constant, or a value checked to be a number */
+static void fuse_number(const Proto *p, Fuse *f, int rk, int fail, char *text) {
+    if (ISK(rk)) {
+        sprintf(text, "(fix32_t)0x%xu", (unsigned)(uint32_t)(int32_t)nvalue(&p->k[INDEXK(rk)]));
+        return;
+    }
+    char at[24];
+    fuse_source(f, rk, at);
+    const int local = f->reg[rk];
+    if (local < 0 || !f->number[local]) {
+        E("        if (%s.t != P8_NUM) goto U%d;\n", at, fail);
+        if (local >= 0) f->number[local] = 1;
+    }
+    sprintf(text, "%s.u.n", at);
+}
+
+static int fuse_fits(const Proto *p, int s, int e) {
+    if (e - s > FUSE_VALS - 2) return 0;
+    for (int pc = s; pc <= e; pc++) {
+        const Instruction i = p->code[pc];
+        const int op = GET_OPCODE(i), b = GETARG_B(i), c = GETARG_C(i);
+        if (op == OP_GETTABLE || op == OP_GETTABUP) continue;
+        if (ISK(b) && !ttisnumber(&p->k[INDEXK(b)])) return 0;
+        if (ISK(c) && !ttisnumber(&p->k[INDEXK(c)])) return 0;
+    }
+    return 1;
+}
+
+static void emit_fused(const Proto *p, int s, int e, const Regs *live, int first_site) {
+    Fuse f;
+    memset(&f, 0, sizeof f);
+    for (int r = 0; r < 256; r++) f.reg[r] = -1;
+    E("    { /* %d..%d in C */\n        Val ", s, e);
+    for (int v = 0; v < e - s; v++) E("%sv%d", v ? ", " : "", v);
+    E(";\n");
+    for (int pc = s; pc < e; pc++) {
+        const Instruction i = p->code[pc];
+        const int a = GETARG_A(i), b = GETARG_B(i), c = GETARG_C(i), op = GET_OPCODE(i);
+        if (op == OP_GETTABLE || op == OP_GETTABUP) {
+            char source[48];
+            const int g = op == OP_GETTABUP ? global_of(p, b, c, 0) : -1;
+            if (op == OP_GETTABLE) fuse_source(&f, b, source);
+            else if (g < 0) sprintf(source, "(*cl->up[%d]->v)", up_index(p, b));
+            else source[0] = 0;
+            const int name = g < 0 ? str_id(svalue(&p->k[INDEXK(c)]), tsvalue(&p->k[INDEXK(c)])->len) : -1;
+            int local = -1;
+            for (int m = 0; g < 0 && m < f.reads; m++)
+                if (f.read[m].key == name && !strcmp(f.read[m].source, source)) local = f.read[m].local;
+            if (local < 0) {
+                local = f.locals++;
+                if (g >= 0) {
+                    if (globals[g].native >= 0 && !globals[g].set) E("        v%d.u.f = %s; v%d.t = P8_CFN;\n", local, native_fns[globals[g].native], local);
+                    else if (globals[g].constant >= 0 && !globals[g].set) E("        v%d.u.n = (fix32_t)0x%xu; v%d.t = P8_NUM;\n", local, const_globals[globals[g].constant].raw, local);
+                    else E("        v%d = G%d;\n", local, g);
+                } else {
+                    E("        if (!p8_fld(&v%d, &%s, ", local, source);
+                    emit_str_key(p, c);
+                    E(", %d)) goto U%d;\n", key_slot(p, c), s);
+                    snprintf(f.read[f.reads].source, sizeof f.read[0].source, "%s", source);
+                    f.read[f.reads].key = name;
+                    f.read[f.reads++].local = local;
+                }
+            }
+            f.reg[a] = local;
+        } else {
+            char x[40], y[40];
+            fuse_number(p, &f, b, s, x);
+            fuse_number(p, &f, c, s, y);
+            const int local = f.locals++;
+            E("        v%d.u.n = %s(%s, %s); v%d.t = P8_NUM;\n", local, op == OP_ADD ? "fix32_add" : "fix32_sub", x, y, local);
+            f.number[local] = 1;
+            f.reg[a] = local;
+        }
+    }
+    const Instruction i = p->code[e];
+    const int op = GET_OPCODE(i);
+    char x[40], y[40];
+    fuse_number(p, &f, GETARG_B(i), s, x);
+    fuse_number(p, &f, GETARG_C(i), s, y);
+    for (int r = 0; r < 256; r++)
+        if (f.reg[r] >= 0 && (reg_in(&live[e + 1], r) || reg_in(&live[e + 2], r))) E("        R[%d] = v%d;\n", r, f.reg[r]);
+    for (int pc = s; pc <= e; pc++) E("        P8_HIT(%d);\n", first_site + pc);
+    E("        if ((%s %s %s) != %d) goto L%d;\n        goto L%d;\n    }\nU%d:;\n", x,
+      op == OP_EQ ? "==" : op == OP_LT ? "<" : "<=", y, GETARG_A(i), e + 2, e + 1, s);
+}
+
+/* --------------------------------------------------------- inline natives */
+/* A call of a built-in the cartridge never redefines, on numbers: the C
+ * operation in line, the plain call for anything else. */
+static const struct { const char *name, *fn; int args; } INLINE_NATIVE[] = {
+    { "count", "p8_len_p", 1 }, /* a table: its length */
+    { "abs", "fix32_abs", 1 }, { "flr", "fix32_flr", 1 }, { "max", "fix32_max", 2 }, { "min", "fix32_min", 2 },
+};
+
+static int inline_native(const Proto *p, const unsigned char *target, int pc) {
+    const Instruction call = p->code[pc];
+    const int a = GETARG_A(call);
+    if (GETARG_C(call) != 2 || !GETARG_B(call)) return -1;
+    for (int at = pc; at > 0 && !target[at]; at--) {
+        const Instruction i = p->code[at - 1];
+        if (!writes_register(i, a)) continue;
+        if (GET_OPCODE(i) != OP_GETTABUP || GETARG_A(i) != a) return -1;
+        const int g = global_of(p, GETARG_B(i), GETARG_C(i), 0);
+        if (g < 0 || globals[g].native < 0 || globals[g].set) return -1;
+        for (unsigned n = 0; n < sizeof INLINE_NATIVE / sizeof *INLINE_NATIVE; n++)
+            if (!strcmp(globals[g].name, INLINE_NATIVE[n].name) && INLINE_NATIVE[n].args == GETARG_B(call) - 1) return (int)n;
+        return -1;
+    }
+    return -1;
+}
+
 static void emit_proto(const Proto *p, int id, int first_site) {
     const int n = p->sizecode;
     unsigned char *target = calloc((size_t)n + 2, 1);
@@ -342,9 +863,28 @@ static void emit_proto(const Proto *p, int id, int first_site) {
     const char *generic = getenv("P8C_GENERIC");
     Regs *const numbers = generic && *generic == '1' ? NULL : number_flow(p);
     const int vararg = p->is_vararg != 0;
+    const int fusing = !(generic && *generic == '1') && !env_table;
+    Regs *const live = fusing ? live_flow(p) : NULL;
+    /* registers a closure holds are read behind the code's back */
+    if (live)
+        for (int k = 0; k < p->sizep; k++)
+            for (int u = 0; u < p->p[k]->sizeupvalues; u++)
+                if (p->p[k]->upvalues[u].instack)
+                    for (int pc = 0; pc < n + 3; pc++) use_reg(&live[pc], p->p[k]->upvalues[u].idx);
+    int *const fused = calloc((size_t)n + 1, sizeof *fused); /* end + 1 of the run from pc */
+    for (int pc = 0; fusing && pc < n; pc++) {
+        const int e = fusable_read(p, p->code[pc]) ? fuse_end(p, target, pc) : -1;
+        if (e < 0 || !fuse_fits(p, pc, e)) continue;
+        fused[pc] = e + 1;
+        target[e + 1] = 1;
+        pc = e;
+    }
+    int slow_until = -1; /* the plain code of a fused run: out of line reads */
     const int maxstack = p->maxstacksize;
     E("static int f%d(Val *base, int nargs, Clo *cl) {\n", id);
     E("    P8_ENTER();\n");
+    if (is_method_proto(id)) /* cl is the table itself: give the body its upvalue */
+        E("    Val self_ = V_TAB((Tab *)cl); UpV up_ = { &self_ }; struct { P8Fn fn; UpV *up[1]; } env_ = { 0, { &up_ } }; cl = (Clo *)&env_;\n");
     E("    Val *R = %s; Val *const old_top = p8_top; int top = 0; (void)cl; (void)top;\n", vararg ? "base + nargs" : "base");
     if (vararg) E("    const int nvar = nargs > %d ? nargs - %d : 0; (void)nvar;\n", p->numparams, p->numparams);
     E("    if (R + %d > p8_stack + P8_STACK_VALS) p8_error(\"stack overflow\", \"\");\n", maxstack);
@@ -372,9 +912,21 @@ static void emit_proto(const Proto *p, int id, int first_site) {
         const int a = GETARG_A(i), b = GETARG_B(i), c = GETARG_C(i), bx = GETARG_Bx(i), sbx = GETARG_sBx(i);
         const OpCode op = GET_OPCODE(i);
         if (target[pc]) E("L%d:;\n", pc);
+        {
+            Filter filter;
+            const char *off = getenv("P8C_GENERIC");
+            /* before the element is read: the table is in its register by then */
+            for (int start = pc - 1; start <= pc; start++)
+                if (!(off && *off == '1') && start >= 0 && loop_filter(p, start, &filter) && filter.at == pc) emit_filter(p, &filter);
+        }
         const int both = numbers && (op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_MOD ||
                                      op == OP_BAND || op == OP_BOR || op == OP_BXOR || op == OP_EQ || op == OP_LT || op == OP_LE) &&
                          rk_num(p, &numbers[pc], b) && rk_num(p, &numbers[pc], c);
+        if (fused[pc]) {
+            emit_fused(p, pc, fused[pc] - 1, live, first_site);
+            slow_until = fused[pc] - 1;
+        }
+        in_slow_run = pc <= slow_until;
         E("    P8_HIT(%d); ", first_site + pc);
         E("/* %d %s %d %d %d */ ", pc, luaP_opnames[op], a, b, c);
         switch (op) {
@@ -406,7 +958,13 @@ static void emit_proto(const Proto *p, int id, int first_site) {
         }
         case OP_SETUPVAL: E("*cl->up[%d]->v = R[%d];\n", up_index(p, b), a); break;
         case OP_SETTABLE: emit_set(p, pc, a, b, c, 0); break;
-        case OP_NEWTABLE: E("p8_newtab_p(&R[%d], %d, %d);\n", a, luaO_fb2int(b), luaO_fb2int(c)); break;
+        case OP_NEWTABLE: {
+            const int shape = shape_at(id, pc);
+            const int hinted = luaO_fb2int(c);
+            if (shape < 0) E("p8_newtab_p(&R[%d], %d, %d);\n", a, luaO_fb2int(b), hinted);
+            else E("p8_newrec_p(&R[%d], %d, %d, %d);\n", a, shape, luaO_fb2int(b), hinted > shapes[shape].n ? hinted - shapes[shape].n : 0);
+            break;
+        }
         case OP_SELF:
             E("R[%d] = R[%d]; ", a + 1, b);
             emit_get(p, pc, a, a + 1, c, 0);
@@ -464,7 +1022,18 @@ static void emit_proto(const Proto *p, int id, int first_site) {
         }
         case OP_TEST: E("if (P8_TRUTHY(R[%d]) != %d) goto L%d;\n", a, c, pc + 2); break;
         case OP_TESTSET: E("if (P8_TRUTHY(R[%d]) != %d) goto L%d; else R[%d] = R[%d];\n", b, c, pc + 2, a, b); break;
-        case OP_CALL:
+        case OP_CALL: {
+            const int native = fusing ? inline_native(p, target, pc) : -1;
+            if (native >= 0 && !strcmp(INLINE_NATIVE[native].name, "count"))
+                E("if (R[%d].t == P8_TAB) p8_len_p(&R[%d], &R[%d]); else ", a + 1, a, a + 1);
+            else if (native >= 0) {
+                const int args = INLINE_NATIVE[native].args;
+                E("if (R[%d].t == P8_NUM", a + 1);
+                if (args == 2) E(" && R[%d].t == P8_NUM", a + 2);
+                E(") { R[%d].u.n = %s(R[%d].u.n", a, INLINE_NATIVE[native].fn, a + 1);
+                if (args == 2) E(", R[%d].u.n", a + 2);
+                E("); R[%d].t = P8_NUM; } else ", a);
+            }
             if (resumable) E("resume%d: ", pc);
             E("{ int n_ = p8_call(&R[%d], ", a);
             if (b) E("%d", b - 1); else E("top - %d", a + 1);
@@ -475,6 +1044,7 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             /* c == 1: the results are dropped, and p8_call returns n_ >= 0 */
             E(" }\n");
             break;
+        }
         case OP_TAILCALL:
             if (has_closure_upvals) E("p8_upval_close(R); ");
             if (resumable) E("resume%d: ", pc);
@@ -513,6 +1083,12 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             break;
         }
         case OP_CLOSURE: {
+            const int set = method_set_at(id, pc);
+            if (set >= 0) {
+                E("p8_tab_methods(R[%d].u.t, %d);\n", method_sets[set].reg, set);
+                pc += 2 * method_sets[set].count - 1;
+                break;
+            }
             const Proto *child = p->p[bx];
             const int cid = proto_id(child), nup = up_count(child);
             if (nup == 0) E("R[%d] = V_FUN(&C%d);\n", a, cid);
@@ -701,6 +1277,9 @@ int p8c_main(int argc, char **argv) {
     const Proto *main_proto = clLvalue(L->top - 1)->p;
     collect(main_proto);
     env_table = needs_env_table();
+    find_method_sets();
+    find_shapes();
+    place_shapes();
     if (env_table) /* any name can be reached: go by the strings the cartridge holds */
         for (int f = 0; f < n_protos; f++)
             for (int k = 0; k < protos[f]->sizek; k++)
@@ -755,6 +1334,30 @@ int p8c_main(int argc, char **argv) {
         else E("static const Val K%d = {{ .s = &S%d }, P8_STR};\n", i, konsts[i].str);
     }
     E("\n");
+    for (int i = 0; i < n_shapes; i++) {
+        int key_at[64], width = 0;
+        for (int k = 0; k < 64; k++) key_at[k] = -1;
+        for (int k = 0; k < shapes[i].n; k++) {
+            const int name = shapes[i].keys[k], slot = name_slot(name);
+            if (slot < 0) continue;
+            key_at[slot] = name;
+            if (slot >= width) width = slot + 1;
+        }
+        E("static const Str *const H%d[] = {", i);
+        for (int k = 0; k < width; k++)
+            if (key_at[k] < 0) E(" 0,");
+            else E(" &S%d,", key_at[k]);
+        E("%s };\n", width ? "" : " 0");
+        shapes[i].n = width;
+    }
+    E("const P8Shape p8_shapes[] = {");
+    for (int i = 0; i < n_shapes; i++) E(" { H%d, %d },", i, shapes[i].n);
+    E("%s };\n", n_shapes ? "" : " { 0, 0 }");
+    E("const P8Method p8_methods[] = {");
+    for (int i = 0; i < n_methods; i++) E("\n    { f%d, &S%d },", methods[i].proto, methods[i].name);
+    E("%s };\nconst P8MethodSet p8_method_sets[] = {", n_methods ? "" : " { 0, 0 }");
+    for (int i = 0; i < n_method_sets; i++) E(" { %d, %d },", method_sets[i].first, method_sets[i].count);
+    E("%s };\n\n", n_method_sets ? "" : " { 0, 0 }");
     /* a global the cartridge never assigns and that is one of ours is a constant in the code */
     for (int i = 0; i < n_globals; i++) {
         const Global *g = &globals[i];
