@@ -267,6 +267,10 @@ const char *p8_get_p(Val *d, const Val *t, const Val *k);
 const char *p8_gets_p(Val *d, const Val *t, const Str *k, unsigned slot);
 /* a field a record holds is read in line: no call, no search */
 __attribute__((always_inline)) static inline int p8_fld(Val *d, const Val *t, const Str *k, unsigned slot) {
+#ifdef P8_PROFILE_SITES
+    /* a profile counts every lookup: they all take the counted path */
+    return (void)d, (void)t, (void)k, (void)slot, 0;
+#endif
     if (t->t == P8_TAB && SHAPED(t->u.t)) {
         const Node *const node = t->u.t->node;
         const uintptr_t *const rec = (const uintptr_t *)node - ((const uint16_t *)(const void *)node)[-1];

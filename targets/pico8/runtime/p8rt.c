@@ -694,7 +694,20 @@ void p8_gc_between_frames(void) {
 #ifdef P8_GC_STRESS
     want_compact = 1;
 #endif
-    if (want_compact && p8_top == p8_stack && !p8_open_upvals) compact_objects();
+    if (want_compact && p8_top == p8_stack && !p8_open_upvals) {
+#ifdef P8_PROFILE_SITES
+        /* no instruction asked for the two collections of a compaction */
+        P8SiteStats *const site = p8_current_site;
+        p8_current_site = &p8_outside;
+#ifdef P8_GC_STRESS
+        P8_COUNT_SITE(gc_stress); P8_COUNT_SITE(gc_stress);
+#else
+        P8_COUNT_SITE(gc_pressure); P8_COUNT_SITE(gc_pressure);
+#endif
+        p8_current_site = site;
+#endif
+        compact_objects();
+    }
 }
 
 /* Allocation can collect: the object being built is made reachable first. */
@@ -1504,6 +1517,9 @@ void p8_scan_p(const Val *t, Val *loop, const Str *k, unsigned slot, const Val *
 }
 const char *p8_gets_p(Val *d, const Val *t, const Str *k, unsigned slot) {
     /* k is a constant of the cartridge: a record holds it at `slot` or not at all */
+#ifdef P8_PROFILE_SITES
+    (void)slot;
+#else
     if (t->t == P8_TAB) {
         const Tab *const tab = t->u.t;
         const Rec *r = 0;
@@ -1534,11 +1550,15 @@ const char *p8_gets_p(Val *d, const Val *t, const Str *k, unsigned slot) {
         }
         if (!p8_tab_meta(tab)) { *d = V_NIL; return 0; }
     }
+#endif
     return table_get(d, *t, V_STR(k));
 }
 /* A field the record already holds is written in place: __newindex only sees
  * absent keys. */
 static int set_field(const Val *t, const Str *k, const Val *v, unsigned slot) {
+#ifdef P8_PROFILE_SITES
+    return (void)t, (void)k, (void)v, (void)slot, 0;
+#endif
     if (t->t != P8_TAB || !SHAPED(t->u.t)) return 0;
     const Rec *const r = rec_of(t->u.t);
     const P8Shape *const s = &p8_shapes[r->shape];
