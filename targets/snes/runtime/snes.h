@@ -438,6 +438,10 @@ typedef struct {
     uint8_t dsp_idle;     /* no DSP register write since reset: the clock
                            * updates only the state its idle chart touches */
     uint32_t dsp_idle_pending; /* idle DSP clocks deferred to a frame edge */
+    uint32_t dsp_block_owed; /* DSP clocks owed to the block renderer
+                              * (SNES_DSP_BLOCK, the portage builds: the
+                              * samples render in one pass at the next
+                              * boundary, cf. snes_dsp.c) */
     snes_dsp1_t dsp1;
     uint8_t dsp1_attached; /* the header declared a DSP-1 */
     snes_fx_t fx;
@@ -637,6 +641,9 @@ static inline void snes_dsp_tick(void) {
 void snes_dsp_sample(void);
 void snes_dsp_snapshot(void);
 void snes_dsp_restore(void);
+int snes_dsp_echo_hit(uint16_t at); /* the addresses the echo writes; an
+                                     * S-SMP access there flushes the block
+                                     * first (SNES_DSP_BLOCK, cf. snes_dsp.c) */
 
 int32_t snes_cpu_virt_hc(void);
 extern unsigned snes_hdma_last_clocks;

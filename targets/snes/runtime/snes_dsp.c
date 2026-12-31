@@ -18,6 +18,10 @@
  * around those of the echo unit (pitch at T23, header at T26, level at T31). */
 #include "snes.h"
 
+#if __has_include("snes_config.h") /* a generated project's: SNES_DSP_BLOCK */
+#include "snes_config.h"
+#endif
+
 #include <stddef.h>
 #include <string.h>
 
@@ -69,6 +73,7 @@ static struct {
     uint16_t ring_w;
     uint8_t idle;
     uint32_t idle_pending;
+    uint32_t block_owed;
     unsigned writes;
     struct { uint16_t at; uint8_t old; } echo[16];
 } undo;
@@ -78,6 +83,7 @@ void snes_dsp_snapshot(void) {
     undo.ring_w = machine.dsp.ring_w;
     undo.idle = machine.dsp_idle;
     undo.idle_pending = machine.dsp_idle_pending;
+    undo.block_owed = machine.dsp_block_owed;
     undo.writes = 0;
 }
 
@@ -90,6 +96,7 @@ void snes_dsp_restore(void) {
     machine.dsp.ring_w = undo.ring_w;
     machine.dsp_idle = undo.idle;
     machine.dsp_idle_pending = undo.idle_pending;
+    machine.dsp_block_owed = undo.block_owed;
 }
 
 static void echo_store(unsigned at, uint8_t v) {
@@ -616,8 +623,67 @@ static void dsp_idle_advance(snes_dsp_t *d, uint32_t n) {
     }
 }
 
+/* ---- the block model (étape 4, SNES_DSP_BLOCK: the portage builds) ----
+ * The owed samples render in one pass at the next boundary instead of
+ * grinding clock by clock inside the S-SMP's loops: the 32 chart phases of
+ * a sample run straight-line in one frame — the same operations in the
+ * same order, the phase number is a literal so the chart lookups and the
+ * slot tests fold away.  A $F2/$F3 access or the frame edge flushes the
+ * debt first: a register write is dated to the sample, and ENVX, OUTX and
+ * ENDX answer what the driver expects.  The fidèle machine never defines
+ * SNES_DSP_BLOCK.  The echo writes land at the flush, so an S-SMP access
+ * inside the echo window flushes first too (snes_dsp_echo_hit, wired in
+ * the S-SMP's A-RAM paths). */
+
+int snes_dsp_echo_hit(uint16_t at) {
+    const snes_dsp_t *d = &machine.dsp;
+    const uint16_t base = (uint16_t)(d->esa * 0x100u);
+    return (uint16_t)(at - base) < d->echo_size;
+}
+
+#ifdef SNES_DSP_BLOCK
+
+/* one sample on the block grid: 32 phases from the reset's alignment
+ * (d->clock == 1; an idle episode that moved it runs the generic path) */
+static void dsp_sample_fold(snes_dsp_t *d) {
+    dsp_tick(d, 1);  dsp_tick(d, 2);  dsp_tick(d, 3);  dsp_tick(d, 4);
+    dsp_tick(d, 5);  dsp_tick(d, 6);  dsp_tick(d, 7);  dsp_tick(d, 8);
+    dsp_tick(d, 9);  dsp_tick(d, 10); dsp_tick(d, 11); dsp_tick(d, 12);
+    dsp_tick(d, 13); dsp_tick(d, 14); dsp_tick(d, 15); dsp_tick(d, 16);
+    dsp_tick(d, 17); dsp_tick(d, 18); dsp_tick(d, 19); dsp_tick(d, 20);
+    dsp_tick(d, 21); dsp_tick(d, 22); dsp_tick(d, 23); dsp_tick(d, 24);
+    dsp_tick(d, 25); dsp_tick(d, 26); dsp_tick(d, 27); dsp_tick(d, 28);
+    dsp_tick(d, 29); dsp_tick(d, 30); dsp_tick(d, 31); dsp_tick(d, 0);
+}
+
+static void dsp_block_flush(void) {
+    snes_dsp_t *d = &machine.dsp;
+    const uint32_t owed = machine.dsp_block_owed;
+    if (!owed) return;
+    const uint32_t n = owed >> 5;
+    machine.dsp_block_owed = owed & 31u;   /* the partial sample's clocks stay owed */
+    if (!n) return;
+    const unsigned t = d->clock & 31u;
+    if (t == 1) {                 /* the reset alignment: whole folds */
+        for (uint32_t s = 0; s < n; s++) dsp_sample_fold(d);
+        return;
+    }
+    /* an idle episode moved the alignment: the first sample runs
+     * generically to the grid edge, the tail returns there */
+    for (unsigned k = t; ; k = (k + 1) & 31u) {
+        dsp_tick(d, k);
+        if (k == 0) break;
+    }
+    for (uint32_t s = 1; s < n; s++) dsp_sample_fold(d);
+    for (unsigned k = 1; k < t; k++) dsp_tick(d, k);
+}
+#endif
+
 void snes_dsp_flush_idle(void) {
     snes_dsp_t *d = &machine.dsp;
+#ifdef SNES_DSP_BLOCK
+    dsp_block_flush();
+#endif
     if (!machine.dsp_idle_pending) return;
     const uint32_t n = machine.dsp_idle_pending;
     machine.dsp_idle_pending = 0;
@@ -630,6 +696,15 @@ void snes_dsp_flush_idle(void) {
 
 void snes_dsp_clock(void) {
     snes_dsp_t *d = &machine.dsp;
+#ifdef SNES_DSP_BLOCK
+    if (__builtin_expect(machine.dsp_idle, 0) && d->regs[R_FLG] == 0xE0) {
+        machine.dsp_idle_pending++;   /* the idle chart catches up at the flush */
+        return;
+    }
+    machine.dsp_idle = 0;
+    machine.dsp_block_owed++;
+    return;
+#endif
     if (__builtin_expect(machine.dsp_idle, 0)) {
         if (d->regs[R_FLG] == 0xE0) {
             if (machine.dsp_idle_pending) {
@@ -653,16 +728,33 @@ void snes_dsp_clock(void) {
 }
 
 void snes_dsp_sample(void) {
+#ifdef SNES_DSP_BLOCK
+    if (machine.dsp_idle && machine.dsp.regs[R_FLG] == 0xE0) {
+        machine.dsp_idle_pending += 32;
+        return;
+    }
+    machine.dsp_idle = 0;
+    machine.dsp_block_owed += 32;
+    return;
+#endif
     for (unsigned i = 0; i < 32; i++) snes_dsp_clock();
 }
 
 /* ---- the S-SMP's side ($F2/$F3) ---- */
 
-uint8_t snes_dsp_read(uint8_t at) { return machine.dsp.regs[at & 0x7F]; }
+uint8_t snes_dsp_read(uint8_t at) {
+#ifdef SNES_DSP_BLOCK
+    dsp_block_flush();   /* ENVX, OUTX and ENDX answer at the boundary */
+#endif
+    return machine.dsp.regs[at & 0x7F];
+}
 
 void snes_dsp_write(uint8_t at, uint8_t v) {
     snes_dsp_t *d = &machine.dsp;
     if (at & 0x80) return; /* the upper half only mirrors reads */
+#ifdef SNES_DSP_BLOCK
+    dsp_block_flush();   /* the write lands on the sample boundary */
+#endif
     if (machine.dsp_idle_pending) snes_dsp_flush_idle();
     machine.dsp_idle = 0;
     d->regs[at] = v;

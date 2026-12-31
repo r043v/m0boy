@@ -200,6 +200,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         if (!o.interpret) config += "#ifndef SNES_NATIVE\n#define SNES_NATIVE 1\n#endif\n";
         if (!o.spx.empty()) config += "#ifndef SNES_SMP_NATIVE\n#define SNES_SMP_NATIVE 1\n#endif\n";
         if (o.port) config += "#ifndef SNES_PORT\n#define SNES_PORT 1\n#endif\n";
+        if (o.port) config += "#ifndef SNES_DSP_BLOCK\n#define SNES_DSP_BLOCK 1\n#endif\n";
         write(src / "snes_config.h", config);
 
         for (const char* name :
