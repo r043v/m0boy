@@ -240,16 +240,16 @@ Chaque étape de cible se fait en deux commits : **a** migration à comportement
 **b** gain : activer les motifs de la base que la cible n'avait pas, un type à la fois, mesuré (couverture des
 attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec la raison écrite de son absence.
 
-- [ ] **E0 — Relevés**, une sous-étape par cible (Z80 d'abord). Option commune d'inventaire : `patterns.txt`
+- [ ] **E0 — Relevés**, une sous-étape par cible (6502 d'abord : risque faible, gain visible). Option commune d'inventaire : `patterns.txt`
       (adresse, type ou raison du refus) à partir des détecteurs **actuels**, sans changer le code généré ; corpus ;
       interrupteur `--no-pattern` ; sort de chaque reconnaissance du runtime (2.1) ; lignes incertaines confirmées.
 - [ ] **E1 — Analyseur.** `patterns/` avec `PatternIns`, `PlatformPatterns`, motifs `wait_forever`, `wait_event`,
       `wait_timed`, `delay`, `wait_counted`, `may_wait`, garde `runtime`, tests unitaires. Base : le graphe de blocs
       de `saturn_port.h` et les conditions de `detect_spin_loops`.
-- [ ] **E2 — Z80** (premier client : le plus de consoles). Adaptateur, comparaison des relevés, retrait de
-      `detect_port_waits` et `poll_skip`.
-- [ ] **E3 — 6502** (NES, PC Engine) : retrait des deux détecteurs, et de `poll_bytes` si le runtime peut lire la
+- [ ] **E2 — 6502** (NES, PC Engine) : retrait des deux détecteurs, et de `poll_bytes` si le runtime peut lire la
       table générée.
+- [ ] **E3 — Z80** (le plus de consoles). Adaptateur, comparaison des relevés, retrait de `detect_port_waits` et
+      `poll_skip`.
 - [ ] **Bilan.** Après E3 : deux familles de CPU migrées. Mesurer lignes retirées, lignes ajoutées et gains obtenus ;
       si la base coûte plus qu'elle ne rend, s'arrêter là et l'écrire.
 - [ ] **E4 — SM83** (GB, GBC) : retrait de `detect_spin_loops`.
@@ -275,8 +275,11 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 ## 8. État
 
 - Plan écrit le 31/12/2026. Aucune étape commencée.
-- **Prochaine action** : E0 pour le Z80 seul. Vérification : générer deux fois le même projet, avec et sans
-  inventaire, et comparer les sources (`diff -r`, identiques hors `patterns.txt`).
+- **E0, 6502 : en cours.** Relevé avant : `port_waits.txt` (déjà écrit en portage ; les raisons de refus viendront de
+  l'analyseur). Interrupteur `--no-pattern=wait_event|wait_forever` (`m0boy/patterns.h`). Corpus local, hors dépôt :
+  `deepeel-data/patterns-corpus` (2 NES, 5 PC Engine, couverture deepeel à 200 M instructions).
+- **Prochaine action** : générer les sept projets en portage avec et sans motifs, garder `port_waits.txt` et les
+  empreintes comme référence.
 
 ## 9. Journal
 
