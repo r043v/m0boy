@@ -715,6 +715,7 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
  * prove, what the budget left out — is interpreted one instruction at a
  * time.  pce_native = 0 is the reference (--interp). */
 #include "pce_gen.h"
+#include "huc6280_poll.h"
 
 M0_TL int pce_native = 1;
 #ifdef PCE_GEN_STATS
@@ -773,7 +774,7 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
             if (b) {
                 const unsigned at = cpu->pc & 0x1FFFu;
                 const uint8_t op = b[at];
-                if ((op & 0x0Fu) == 0x0Fu && b[(at + 2) & 0x1FFFu] == 0xFDu) {
+                if (HUC_POLL_BIT(op) && HUC_POLL_BACK(3, b[(at + 2) & 0x1FFFu])) {
                     const uint8_t *zp = cpu->rbase[1];
                     if (zp && ((zp[b[(at + 1) & 0x1FFFu]] >> ((op >> 4) & 7)) & 1) == op >> 7) {
                         cpu->p &= (uint8_t)~PCE_P_T;
@@ -781,13 +782,12 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
                         continue;
                     }
                 }
-                unsigned size = 0; /* instruction bytes up to the branch */
-                if (op == 0xA5u || op == 0xB5u || op == 0xC5u) size = 2; /* zp / zp,X */
-                else if (op == 0xADu || op == 0xCDu) size = 3;           /* abs */
+                unsigned size = 0;
+                if (HUC_POLL_ZP(op)) size = 2;
+                else if (HUC_POLL_ABS(op)) size = 3;
                 if (size) {
                     const uint8_t bop = b[(at + size) & 0x1FFFu];
-                    if ((bop == 0xF0u || bop == 0xD0u) &&       /* BEQ / BNE */
-                        b[(at + size + 1) & 0x1FFFu] == (uint8_t)(0u - size - 2u)) {
+                    if (HUC_POLL_BRANCH(bop) && HUC_POLL_BACK(size + 2, b[(at + size + 1) & 0x1FFFu])) {
                         const int compare = (op & 0xE0u) == 0xC0u;
                         const int32_t load = size == 3 ? 5 : 4;
                         const uint16_t br_at = (uint16_t)(cpu->pc + size);

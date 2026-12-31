@@ -290,8 +290,8 @@ attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec
 - [x] **E1b — Analyseur** : `patterns/`, motifs `wait_forever`, `wait_event`, `wait_timed`, `delay`, `wait_counted`,
       `may_wait`, garde `runtime`, tests unitaires et différentiels contre les détecteurs actuels. Base : le graphe de
       blocs de `saturn_port.h` et les conditions de `detect_spin_loops`.
-- [ ] **E2 — 6502** (NES puis PC Engine, séparément, chacun avec son gain mesuré) : retrait des deux détecteurs, et de `poll_bytes` si le runtime peut lire la
-      table générée. NES terminée, PC Engine à vérifier.
+- [x] **E2 — 6502** (NES puis PC Engine). Analyse statique commune, décodeur court HuC6280
+      partagé avec le runtime. Mesures séparées dans le journal.
 - [ ] **E3 — Z80** (le plus de consoles). Adaptateur, comparaison des relevés, retrait de `detect_port_waits` et
       `poll_skip`.
 - [ ] **Bilan.** Après E3 : deux familles de CPU migrées. Mesurer lignes retirées, lignes ajoutées et gains obtenus ;
@@ -318,8 +318,8 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 
 ## 8. État
 
-- **E2 NES terminée**. Prochaine action après la pause, E2 PC Engine, vérifier les contextes
-  MPR et la possibilité de remplacer `poll_bytes` par la table générée.
+- **E2 terminée** sur les deux jeux NES et les cinq HuCards. Prochaine étape après la pause,
+  E3 Z80. Conserver l’exclusion de `AND A` sur port d’état (journal du 31/12).
 
 - **E7 migrée** depuis `1f34a81c`. Empreintes conservées sur cinq jeux, avec un correctif de
   compilation commun aux deux exécutions M0+. E2 NES terminée depuis (voir journal).
@@ -394,8 +394,8 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 - **DuckTales (corrigé)** : le saut sur `JAM` venait d'un second NMI imbriqué par la soupape ; boucle
   d'ordonnanceur reconnue (journal).
 - **PC Engine** : `BBR`/`BBS` sur elles-mêmes reconnues ; l'essai des branches internes ne gagnait rien, annulé.
-- **E3 reporté** (mutualisation seule, aucun gain de performance mesuré, huit consoles à prouver) : il passe après
-  les plans qui apportent une fonction. Les portages mesurés passent leur temps dans le rendu, pas dans les attentes.
+- **E3 relancée** à la demande du propriétaire. La mesure SMS du 31/12 sert de point
+  de départ pour les huit consoles.
 
 ## 9. Journal
 
@@ -619,3 +619,37 @@ ordre alterné, médianes murales avant et après.
 Aucun gain de vitesse établi sur cette migration, les plages de temps se recouvrent.
 Les deux compteurs de divergence restent nuls. Tests ciblés réussis avec
 `ctest --test-dir build -R '^(patterns|nes_port_io|nes_port_end_to_end)$' --output-on-failure`.
+
+### 31/12/2026 — E2 PC Engine, référence `dd629ffd`
+
+L’analyse statique des branches utilise déjà `loop_of` et `analyse`. Le répartiteur teste
+aussi des adresses hors couverture et la RAM avant la recherche d’entrée compilée. Une
+table des seules attentes du portage ne couvre donc pas ses décisions. Le petit décodeur C
+`huc6280_poll.h` partage désormais les règles BBR/BBS et LDA/CMP suivi de BEQ/BNE entre
+le runtime, les entrées précises et les appels directs. L’émetteur garde la lecture sous
+le contexte MPR de l’appel et renvoie les fins de fenêtre au répartiteur. Celui-ci garde
+les fenêtres actives, les tests du bus et le budget de cycles.
+
+Corpus E0 hors dépôt, `m0recomp ROM --system pce --target desktop --coverage r.cov --output-prefix game -o SORTIE --pce-port`.
+Pour chaque jeu, comparaison de `pce_waits.txt`, `port_waits.txt`, des sources du jeu et
+de l’hôte. Réutilisation des objets inchangés après comparaison des sources. Clang
+`-O0`, `game_host --frames 3600 --ppm end.ppm --wav audio.wav` sans commandes.
+Empreinte, PC, cycles, image finale et WAV identiques avant et après.
+
+Pour isoler le coût du décodeur, recompiler seulement `huc6280.c` à `-O2` des deux côtés
+et mesurer `perf stat -e instructions:u game_host --frames 3600`. La première variante
+ajoutait 1 027 instructions hôte par trame sur Bonk III. Avec les prédicats finaux,
+objets HuC6280 et exécutables de mesure identiques octet pour octet. Gain nul sur ce
+changement. Les mesures portent sur ce montage local, sans extrapolation au firmware.
+
+| Jeu | Attentes avant et après | run_hash commun | Instructions hôte/trame avant | Après |
+|---|---:|---|---:|---:|
+| Bonk III | 5 | `3aa79eaa` | 4 049 939 | 4 049 939 |
+| Legend of Hero Tonma | 28 | `bb8b4adf` | 4 555 954 | 4 555 954 |
+| Neutopia | 24 | `ead20fa4` | 3 763 485 | 3 763 485 |
+| Raiden | 130 | `c09f0f7d` | 5 363 090 | 5 363 090 |
+| Shinobi | 43 | `cc18090f` | 4 495 433 | 4 495 432 |
+
+Sur Shinobi, l’écart d’une instruction par trame après arrondi relève du bruit de mesure.
+Quatre tests ciblés réussis avec
+`ctest --test-dir build -R '^(patterns|pce_(port_end_to_end|end_to_end|cd_end_to_end))$' --output-on-failure`.

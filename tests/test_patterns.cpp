@@ -1,6 +1,7 @@
 /* The common loop analyser on hand-written instruction sequences: one accepted
  * and one refused case per condition of the plan's table. */
 #include "m0boy/pattern_loop.h"
+#include "../targets/pce/runtime/huc6280_poll.h"
 #include "../recompiler/src/cpu/m68k/patterns.h"
 #include "../recompiler/src/cpu/armv4t/patterns.h"
 #include "m0boy/patterns.h"
@@ -104,6 +105,14 @@ int main() {
         scan.body[1] = store(1, A);
         CHECK(!idle_scan(scan));
     }
+    for (unsigned bit = 0; bit < 16; ++bit)
+        CHECK(huc_poll_length(uint8_t((bit << 4) | 15)) == 3);
+    CHECK(huc_poll_length(0xB5) == 4 && huc_poll_length(0xC5) == 4);
+    CHECK(huc_poll_length(0xAD) == 5 && huc_poll_length(0xCD) == 5);
+    CHECK(!huc_poll_length(0x85) && !huc_poll_length(0xBD));
+    CHECK(HUC_POLL_BRANCH(0xD0) && HUC_POLL_BRANCH(0xF0) && !HUC_POLL_BRANCH(0x10));
+    CHECK(HUC_POLL_BACK(3, 0xFD) && HUC_POLL_BACK(4, 0xFC) && HUC_POLL_BACK(5, 0xFB));
+    CHECK(!HUC_POLL_BACK(4, 0xFB));
     arm_polls();
     {
         using namespace m0boy::m68k;

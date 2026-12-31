@@ -9,6 +9,7 @@
  * target called directly, constant registers as native helpers, waits as
  * exits to the line-event driver, and no cycle accounting. */
 #include "m0boy/patterns.h"
+#include "../../../../targets/pce/runtime/huc6280_poll.h"
 #include "m0boy/cpu/m6502/patterns.h"
 #include "m0boy/pce_emitter.h"
 #include "m0boy/call.h"
@@ -65,7 +66,7 @@ public:
                in.info.shape == Shape::block;
     }
     bool return_site_allowed(const Ins& call, const Ins&) const override {
-        return !poll_bytes(call.next, call.ctx);
+        return !dispatcher_may_poll(call.next, call.ctx);
     }
 
     std::string label(const Ins& in) const override { return "L_" + hex(in.addr, 4).substr(2); }
@@ -197,7 +198,7 @@ private:
     }
 
     bool poll_head(const Ins& head) const;
-    bool poll_bytes(uint16_t at, uint64_t ctx) const;
+    bool dispatcher_may_poll(uint16_t at, uint64_t ctx) const;
     std::string host_call_to(const Ins& jsr) const;
     const Ins* return_site(const Ins& jsr) const;
     std::string go(const Ins& from, uint16_t to) const;
@@ -209,12 +210,12 @@ private:
 };
 
 bool PcePlatform::poll_head(const Ins& head) const {
-    if ((head.code & 0x0F) == 0x0F) return head.target == head.addr;
-    if (head.code != 0xA5 && head.code != 0xB5 && head.code != 0xAD &&
-        head.code != 0xC5 && head.code != 0xCD) return false;
+    const unsigned length = huc_poll_length(head.code);
+    if (!length) return false;
+    if (length == 3) return head.target == head.addr;
     auto b = view_->ins.find(Key{head.next, head.ctx});
     if (b == view_->ins.end()) return false;
-    return (b->second.code == 0xF0 || b->second.code == 0xD0) && b->second.target == head.addr;
+    return HUC_POLL_BRANCH(b->second.code) && b->second.target == head.addr;
 }
 
 /* Recognise simple polling loops (a backward branch whose straight-line body
@@ -270,16 +271,18 @@ void PcePlatform::detect_waits() {
 
 /* whether the dispatcher may run `at` as a wait loop (huc6280.c, the bytes it
  * matches), or cannot tell from here: such an address is left to it */
-bool PcePlatform::poll_bytes(uint16_t at, uint64_t ctx) const {
+bool PcePlatform::dispatcher_may_poll(uint16_t at, uint64_t ctx) const {
     if ((at & 0x1FFFu) >= 0x1FF8u) return true; /* its window wraps */
     const auto op = ctx_byte(ctx, at);
     if (!op) return true;
-    if ((*op & 0x0F) == 0x0F) return ctx_byte(ctx, uint16_t(at + 2)).value_or(0xFD) == 0xFD;
-    const unsigned size = *op == 0xA5 || *op == 0xB5 || *op == 0xC5 ? 2 : *op == 0xAD || *op == 0xCD ? 3 : 0;
-    if (!size) return false;
-    const auto branch = ctx_byte(ctx, uint16_t(at + size));
-    if (!branch || (*branch != 0xF0 && *branch != 0xD0)) return false;
-    return ctx_byte(ctx, uint16_t(at + size + 1)).value_or(uint8_t(0u - size - 2u)) == uint8_t(0u - size - 2u);
+    const unsigned length = huc_poll_length(*op);
+    if (!length) return false;
+    if (length > 3) {
+        const auto branch = ctx_byte(ctx, uint16_t(at + length - 2));
+        if (!branch || !HUC_POLL_BRANCH(*branch)) return false;
+    }
+    const auto offset = ctx_byte(ctx, uint16_t(at + length - 1));
+    return !offset || HUC_POLL_BACK(length, *offset);
 }
 
 /* the entry after a JSR or BSR when an RTS may go there without the
@@ -293,7 +296,7 @@ const Ins* PcePlatform::return_site(const Ins& jsr) const { return view_->return
 std::string PcePlatform::host_call_to(const Ins& jsr) const {
     auto to = view_->ins.find(Key{jsr.target, jsr.ctx});
     if (to == view_->ins.end() || !to->second.label || to->second.region == jsr.region || !return_site(jsr) ||
-        poll_bytes(jsr.target, jsr.ctx)) /* the dispatcher runs a wait loop at once */
+        dispatcher_may_poll(jsr.target, jsr.ctx)) /* the dispatcher runs a wait loop at once */
         return "";
     if (opt_.port) {
         /* direct C call to the subroutine's function, resumed by its RTS */
