@@ -163,6 +163,12 @@ typedef struct {
     unsigned (*stable_read)(const S3c2400Bus *, uint32_t, uint32_t *);
     unsigned wait_span;       /* out: wait until this read changes or an earlier event */
     unsigned port_spins;      /* true-port safety valve: back edges since an advance */
+    /* Port, handler under a streaming IIS: left stays 1, so fused and formed
+       paths stay closed, and the code goes on one instruction at a time while
+       stream_step() grants it, without returning to the machine. */
+    unsigned stream_mode;     /* CPSR mode of the handler, 0 outside this case */
+    uint64_t stream_left;     /* instructions it may still begin */
+    uint64_t chained;         /* out: instructions granted this way */
 } Arm920tAot;
 
 /* Defined by the generated file of a recompiled build. Runs one or more

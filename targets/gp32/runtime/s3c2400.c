@@ -1667,6 +1667,10 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
                               .interpreted = &s->interpreted_steps, .pc = s->cpu.r[15]};
 #ifdef M0_ARM_PORT
             m0_arm_port_run = streaming && handler ? NULL : &run;
+            if (streaming && handler) {
+                run.stream_mode = mode;
+                run.stream_left = steps;
+            }
 #endif
             result = arm920t_aot_run(&s->cpu, &run);
 #ifdef M0_ARM_PORT
@@ -1675,7 +1679,7 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
                Writes to IIS control or mode call s3c2400_sync, clearing
                idle_budget before streaming can change. */
             if (streaming && handler) {
-                while (result == ARM920T_INSTRUCTION && steps > 1 && !run.wait_span &&
+                while (result == ARM920T_INSTRUCTION && steps - run.chained > 1 && !run.wait_span &&
                        s->idle_budget > cost && !s->hle_waiting && !s->hle_exited &&
                        s->frames == frame && (s->cpu.cpsr & 31u) == mode && !gp32_interp_only) {
                     ++s->steps;
@@ -1683,12 +1687,13 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
                     s->idle_budget -= cost;
                     run.pc = s->cpu.r[15];
                     run.port_spins = 0;
+                    run.stream_left = steps - run.chained;
                     result = arm920t_aot_run(&s->cpu, &run);
                 }
             }
             m0_arm_port_run = NULL;
 #endif
-            const uint64_t retired = granted - run.left;
+            uint64_t retired = granted - run.left;
             s->steps += retired;
             steps -= retired;
             /* Wake at the first device edge, even if the read stays stable. */
@@ -1701,6 +1706,9 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
                 elapsed = s->idle_budget + 1;
             if (handler && (retired + 1) * cost > elapsed)
                 elapsed = (unsigned)(retired + 1) * cost;
+            /* Already debited by stream_step(). */
+            s->steps += run.chained;
+            steps -= run.chained;
 #endif
             result = completed(s, result);
         } else

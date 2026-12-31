@@ -198,8 +198,10 @@ std::string port_tokens(std::string text, bool port) {
         replace_all("@EXEC_BUDGET_STOP@", "");
         replace_all("@EXEC_WAIT_STOP@", " || run->wait_span");
         replace_all("@EXEC_BUDGET_DEBIT@", "");
+        replace_all("@EXEC_LEFT@", "(run->left <= 1 && !stream_step(cpu, run))");
+        replace_all("@EXEC_ADVANCE@", "if (run->left > 1) { --run->left; }");
         replace_all("@EXEC_PORT_VALVE@",
-            "    if (__builtin_expect(++run->port_spins >= 4096u, 0)) { \\\n"
+            "    if (__builtin_expect(!run->stream_mode && ++run->port_spins >= 4096u, 0)) { \\\n"
             "        run->port_spins = 0; \\\n"
             "        run->pc = (at); \\\n"
             "        run->wait_span = 16384u * run->cost; \\\n"
@@ -208,8 +210,10 @@ std::string port_tokens(std::string text, bool port) {
         replace_all("@COMPACT_BUDGET_STOP@", "");
         replace_all("@COMPACT_WAIT_STOP@", " || run->wait_span");
         replace_all("@COMPACT_BUDGET_DEBIT@", "");
+        replace_all("@COMPACT_LEFT@", "(run->left <= 1 && !stream_step(cpu, run))");
+        replace_all("@COMPACT_ADVANCE@", "if (run->left > 1) { --run->left; }");
         replace_all("@COMPACT_PORT_VALVE@",
-            "        if (__builtin_expect(++run->port_spins >= 4096u, 0)) {\n"
+            "        if (__builtin_expect(!run->stream_mode && ++run->port_spins >= 4096u, 0)) {\n"
             "            run->port_spins = 0;\n"
             "            run->pc = at;\n"
             "            run->wait_span = 16384u * run->cost;\n"
@@ -222,10 +226,14 @@ std::string port_tokens(std::string text, bool port) {
         replace_all("@EXEC_WAIT_STOP@", "");
         replace_all("@EXEC_BUDGET_DEBIT@", "    *run->budget -= run->cost; \\\n");
         replace_all("@EXEC_PORT_VALVE@", "");
+        replace_all("@EXEC_LEFT@", "run->left <= 1");
+        replace_all("@EXEC_ADVANCE@", "--run->left;");
         replace_all("@COMPACT_BUDGET_STOP@", " || run->cost > *run->budget");
         replace_all("@COMPACT_WAIT_STOP@", "");
         replace_all("@COMPACT_BUDGET_DEBIT@", "        *run->budget -= run->cost;\n");
         replace_all("@COMPACT_PORT_VALVE@", "");
+        replace_all("@COMPACT_LEFT@", "run->left <= 1");
+        replace_all("@COMPACT_ADVANCE@", "--run->left;");
     }
     return text;
 }
