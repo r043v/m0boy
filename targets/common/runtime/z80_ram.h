@@ -83,6 +83,7 @@ static inline int z80_ram_guard(uint16_t a, const char *bytes, unsigned len) {
     return memcmp(z80r.ram + Z80_RAM_MAP(a), bytes, len) != 0;
 }
 static int sg_event(uint16_t pc) { z80r.cpu->pc = pc; return 1; }
+static int sg_step(uint16_t after);
 static inline void sg_halt(void) {}
 static inline void sg_exec(void) {} /* a CALL out of the translated code: back to the dispatcher */
 
@@ -95,8 +96,22 @@ static inline unsigned sg_ram_op(uint16_t pc) {
     return z80_execute(&Z, &d);
 }
 
+/* What EI does not inline (a CALL after it) runs here as one decoded
+ * instruction; a second EI, or a run that is over, is left to the interpreter.
+ * True when execution carries on at `after`. */
+static int sg_step(uint16_t after) {
+    z80_decoded_t d;
+    const uint16_t pc = Z.pc;
+    if (EVT() || Z.read(Z.user, pc) == 0xfbu) return 0;
+    if (!z80_decode(&Z, &d)) { Z.pc = pc; return 0; }
+    CY(z80_execute(&Z, &d));
+    EI_DONE();
+    return Z.pc == after;
+}
+
 /* Native code from cpu->pc until cpu->cycles reaches stop or nothing
- * translated applies.  The caller has checked that no interrupt is due. */
+ * translated applies.  The caller has checked that no interrupt is due; the
+ * loop stops as soon as EI leaves one due, or its delay still running. */
 #ifndef Z80_RAM_STACK_GUARD
 #define Z80_RAM_STACK_GUARD 1
 #endif
@@ -119,7 +134,7 @@ void z80_ram_bind(z80_t *cpu, uint8_t *ram) { z80r.cpu = cpu; z80r.ram = ram; }
         Z80_RAM_BIND(cpu, ram); \
         Z80_RAM_STACK_INIT(); \
         z80r.next = stop; \
-        while (Z80_CYC < stop) { \
+        while (Z80_CYC < stop && !cpu->ei_delay && !(cpu->irq && cpu->iff1)) { \
             const sg_fn f = sg_gen_lookup(cpu->pc); \
             if (!f) break; \
             const uint64_t before = Z80_CYC; \

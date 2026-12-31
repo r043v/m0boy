@@ -149,9 +149,9 @@ public:
         return false;
     }
     bool may_read_q() const override { return true; }
-    /* HALT, EI, the ports and RETI/RETN change what the run loop watches */
+    /* HALT, the ports and RETI/RETN change what the run loop watches */
     bool translatable(unsigned group, unsigned op) const override {
-        if (group == 0) return op != 0x76 && op != 0xfb && op != 0xd3 && op != 0xdb;
+        if (group == 0) return op != 0x76 && op != 0xd3 && op != 0xdb;
         if (group != 2) return true;
         const unsigned x = op >> 6, y = (op >> 3) & 7, z = op & 7;
         if (x == 1) return z != 0 && z != 1 && z != 5;
