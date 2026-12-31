@@ -65,6 +65,16 @@ L'analyseur est en C++ dans le recompilateur : il ne remplace pas ces reconnaiss
 
 ## 3. Cible
 
+**Règle directrice.** La base commune rassemble les motifs **génériques**. Chaque plateforme **l'inclut** et **garde
+toujours ses motifs propres** (matériel, BIOS, idiomes du CPU ou des jeux de la console). La base n'a pas vocation à
+les absorber, et un motif propre n'est pas un défaut à résorber.
+
+- Est générique : un motif qui se décrit sans nommer une console et sert, ou peut servir, à au moins deux.
+- Est propre : tout le reste. Il vit dans le dossier de sa plateforme.
+- La plateforme compose : motifs communs plus les siens, les siens essayés d'abord ; ils peuvent préciser ou refuser un
+  motif commun (effet de bord, registre particulier).
+- Un motif propre qui se révèle utile à une deuxième plateforme monte dans la base, avec ses tests.
+
 Trois pièces, dans `recompiler/` pour l'analyse et `targets/common/` pour l'exécution.
 
 ### 3.1 Description neutre d'une instruction
@@ -96,7 +106,7 @@ possible, voir `may_wait`).
 
 ### 3.2 Un seul analyseur de boucles
 
-`recompiler/src/patterns/` : à partir des `PatternIns`, il construit le **graphe des blocs** de chaque boucle (arêtes
+`recompiler/src/patterns/`, avec un point d'extension par plateforme : à partir des `PatternIns`, il construit le **graphe des blocs** de chaque boucle (arêtes
 arrière ; branches internes et sorties admises, comme sur Saturn ; taille bornée) et calcule par flot de données ce qui
 est porté d'un tour à l'autre. Limites à écrire et à compter : boucle à cheval sur deux régions de traduction (coupées
 à 128 instructions sur certaines cibles) ou sur un changement de banque. Il rend un motif :
@@ -202,17 +212,18 @@ accepté et un cas refusé par condition du tableau 3.2.
 - [ ] **E7 — ARM** (GBA, GP32, M0+) ; GP32 gagne des motifs au lieu de sa seule soupape.
 - [ ] **E8 — SH-2, x86, V30MZ, TLCS-900, 6809.**
 - [ ] **E9 — `fill` et `copy`** dans l'analyseur et `m0_pattern.h`, activés cible par cible avec mesure.
-- [ ] **E10 — Bouclage.** Plus aucun détecteur statique propre à une cible ; rapport commun « motifs reconnus / refusés » ;
-      `AGENTS.md` : tout nouveau motif s'ajoute à l'analyseur, jamais dans un émetteur.
+- [ ] **E10 — Bouclage.** Plus de copie propre d'un motif générique dans une cible ; les motifs propres restent, rangés
+      et déclarés par leur plateforme ; rapport commun « motifs reconnus / refusés », avec leur origine (commun ou
+      plateforme) ; `AGENTS.md` : un motif générique s'ajoute à la base, un motif propre à sa plateforme.
 
 Coordination : avant E5 (SPC700), E6 (68000) et E7 (ARM), vérifier qu'aucun autre agent ne travaille sur les mêmes
 fichiers (`git log`, journaux des plans de ces cibles) ; sinon passer à l'étape suivante.
 
-Abandon : si une cible ne peut pas tenir les preuves 2 à 4 après extension de l'analyseur, garder son détecteur,
-écrire la raison technique ici et continuer.
+Abandon : si une cible ne peut pas tenir les preuves 2 à 4 après extension de l'analyseur, laisser la cible hors de la
+base, écrire la raison technique ici et continuer.
 
-Une cible dont le détecteur actuel reconnaît un cas que l'analyseur ne sait pas exprimer **étend l'analyseur** ;
-elle ne garde pas un second détecteur.
+Quand le détecteur actuel d'une cible reconnaît un cas que la base n'exprime pas : s'il est générique, la base
+s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas rien n'est perdu.
 
 ## 8. État
 
@@ -228,3 +239,4 @@ elle ne garde pas un second détecteur.
   blocs (le « corps droit » aurait perdu des attentes Saturn) ; adresses par registre ; `may_wait` (le relevé Z80
   `port_spin` et la soupape GP32 n'avaient pas de motif) ; trois comportements et non deux (SM83 précis sans
   détecteur) ; interrupteur de bissection, corpus, contraintes embarquées, code en RAM, coordination, abandon.
+- 31/12/2026 — précision de l'utilisateur : base commune pour le générique, motifs propres conservés par plateforme.
