@@ -344,9 +344,12 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   d'une instruction tombait dans l'interpréteur (nouvelle entrée) ; le portage NES pouvait geler le temps sur une
   boucle interprétée (soupape : une ligne tous les 2048 blocs, `JMP` sur soi reconnu). DuckTales, 600 trames :
   blocage → 0,19 s.
-- **Ouvert** : DuckTales en portage saute sur un opcode JAM (`$829C`) vers la trame 3700, à l'identique avant et
-  après ces changements ; à traquer contre le mode interprété.
-- **Prochaine action** : PC Engine, gain sur les branches internes, puis E3 (Z80).
+- **DuckTales (corrigé)** : le saut sur `JAM` venait d'un second NMI imbriqué par la soupape ; boucle
+  d'ordonnanceur reconnue (journal).
+- **PC Engine** : `BBR`/`BBS` sur elles-mêmes reconnues ; l'essai des branches internes ne gagnait rien, annulé.
+- **E3 reporté** (mutualisation seule, aucun gain de performance mesuré, huit consoles à prouver) : il passe après
+  les plans qui apportent une fonction. Les portages mesurés passent leur temps dans le rendu, pas dans les attentes.
+
 ## 9. Journal
 
 - 31/12/2026 — inventaire des détecteurs (section 2), à partir de la lecture du code ; aucun code modifié. Les lignes
