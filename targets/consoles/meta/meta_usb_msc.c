@@ -423,7 +423,7 @@ static void poll_exit_controls(void) {
 void USB_Handler(void) { meta_usb_msc_handler(); }
 #endif
 
-__attribute__((used)) void meta_usb_msc_run(uint8_t *sector_buffer) {
+__attribute__((used, externally_visible)) void meta_usb_msc_run(uint8_t *sector_buffer) {
     sector = sector_buffer;
 #if META_USB_SERIAL
     desc = meta_usb_msc_descriptors();
@@ -454,6 +454,6 @@ __attribute__((used)) void meta_usb_msc_run(uint8_t *sector_buffer) {
 }
 
 __attribute__((naked, noreturn)) void meta_usb_msc_enter(uint8_t *sector_buffer) {
-    __asm__ volatile("ldr r1, =__StackTop\n mov sp, r1\n b meta_usb_msc_run\n");
+    __asm__ volatile("ldr r1, =__StackTop\n mov sp, r1\n ldr r1, =meta_usb_msc_run\n bx r1\n .ltorg\n");
 }
 #endif
