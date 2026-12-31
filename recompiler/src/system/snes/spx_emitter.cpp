@@ -640,9 +640,12 @@ void SpxEmitter::emit_body(std::ostream& o, const SpxIns& in) {
     case 0xEF: o << "        machine.smp.halted = 1;\n"; break;
     case 0xFF: o << "        machine.smp.halted = 2;\n"; break;
 
-    default: break;   /* NOP, and SET1/CLR1 below */
+    default: break;   /* NOP, TCALL and SET1/CLR1 below */
     }
 
+    if ((op & 0x0F) == 0x01) {   /* TCALL reads the live vector before pushing the return PC. */
+        o << "        SMP_CALL(SMP_WORD(" << hex4(0xFFDEu - 2u * (op >> 4)) << "));\n";
+    }
     if ((op & 0x0F) == 0x02) {   /* SET1/CLR1 dp.bit */
         o << "        { const uint16_t at = SMP_DP(SMP_P8());\n"
           << "          SMP_WR(at, SMP_RD(at) " << (op & 0x10 ? "& " : "| ")
