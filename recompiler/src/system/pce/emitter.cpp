@@ -237,7 +237,7 @@ void PcePlatform::detect_waits() {
     for (const auto& [key, br] : view_->ins) {
         const Op bop = br.info.op;
         if (!is_branch(bop) && bop != Op::bbr && bop != Op::bbs) continue;
-        if (!br.has_target || br.target >= br.addr) continue;
+        if (!br.has_target || br.target > br.addr) continue;
         mp::Loop loop;
         if (!loop_of(*view_, br, br.ctx, nature, loop)) continue;
         loop.port = true;
@@ -246,9 +246,10 @@ void PcePlatform::detect_waits() {
          * reads a fixed address. may_wait is a wait that churns registers (a
          * random seed) while its exit still hangs on a watched read. */
         bool straight = true, stores = false, fixed_read = false;
-        for (size_t i = 0; i + 1 < loop.body.size(); i++) {
-            const mp::Ins& in = loop.body[i];
-            straight &= in.flow == mp::Flow::seq && in.effect == mp::Effect::none;
+        for (size_t i = 0; i < loop.body.size(); i++) {
+            const mp::Ins& in = loop.body[i]; /* the branch reads too: BBRn onto itself */
+            if (i + 1 < loop.body.size())
+                straight &= in.flow == mp::Flow::seq && in.effect == mp::Effect::none;
             stores |= in.mem[0].write;
             fixed_read |= in.mem[0].read && !in.mem[0].address_regs && in.mem[0].nature != mp::Nature::runtime;
         }
@@ -734,10 +735,14 @@ bool PcePlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool t_z
                   << "; goto portwait; } }\n";
                 return true;
             }
+            const bool spin = opt_.port && in.target <= in.addr;
+            if (spin) o << "    { static unsigned spin_;\n";
             o << "    if (" << take << ") {" << t_clear;
             if (!opt_.port) o << " budget -= 8;";
-            o << " " << go(in, in.target) << " }\n"
-              << "   " << t_clear;
+            if (spin) o << " " << m0::port_spin(in.target);
+            o << " " << go(in, in.target) << " }\n";
+            if (spin) o << "    spin_ = 0; }\n";
+            o << "   " << t_clear;
             if (!opt_.port) o << " budget -= 6;";
             if (opt_.precise && !opt_.port && !fall_exits) o << budget_exit();
             o << " }\n";

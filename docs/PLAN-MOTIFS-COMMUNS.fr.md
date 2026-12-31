@@ -365,3 +365,14 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
   (sémantique de `PatternIns`, trois décisions, débordements de `delay`, interruptions, destination de `fill`/`copy`,
   mapping), protocole à quatre configurations, étapes E0a-c et E1a-b.
 - 31/12/2026 — E2a commité ; E2b (NES, attentes sur RAM) en mesure. Décision de l'utilisateur : « perf perf perf ».
+
+### 2026-12-31 — PC Engine : boucles sur elles-mêmes (BBR/BBS)
+
+- Un port PCE du corpus tournait sans fin : `BBR0 $22,*` compilé en `goto` sur elle-même. La détection écartait
+  les branches sur elles-mêmes (`target >= addr`) et `BBR`/`BBS` n'avaient pas la soupape `port_spin`. Corrigé.
+- Attentes reconnues (avant → après) : 4 → 28, 24 → 24, 24 → 130, 19 → 43. Le port bloqué fait 1200 trames en
+  145 ms. Cinq images comparées à `--interp` : cohérentes (décalages de rythme attendus en portage).
+- Essai rejeté : autoriser les branches internes dans le corps (veto « corps droit ») ne gagne rien
+  (204 contre 207 ms sur 1200 trames) et change le rythme.
+- Tests `^(patterns|pce_)` : 10/10.
+
