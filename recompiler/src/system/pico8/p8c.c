@@ -816,6 +816,195 @@ static void emit_fused(const Proto *p, int s, int e, const Regs *live, int first
       op == OP_EQ ? "==" : op == OP_LT ? "<" : "<=", y, GETARG_A(i), e + 2, e + 1, s);
 }
 
+/* ------------------------------------------------- loops of rejected elements */
+/* The body of `for i ... do o=t[i] if <tests on o> then ... end end` up to its
+ * last test only reads fields, adds and compares, and every failing test goes to
+ * the next iteration.  Nothing is written that anything else reads, so the whole
+ * run of rejected elements is walked in C: what does not depend on the element
+ * is computed once, and the loop stops at the first element that passes, or at
+ * anything that is not a plain read. */
+#define SKIP_LEN 60
+typedef struct { int base, end, element; } Skip;
+
+static int skip_reads(int *read_first, const int *written, int rk, int index) {
+    if (ISK(rk)) return 1;
+    if (rk == index) return 0;
+    if (!written[rk]) read_first[rk] = 1;
+    return 1;
+}
+
+static int skip_loop(const Proto *p, const unsigned char *target, int s, Skip *k) {
+    if (s < 1 || GET_OPCODE(p->code[s - 1]) != OP_FORPREP) return 0;
+    const int base = GETARG_A(p->code[s - 1]), index = base + 3, loop = s + GETARG_sBx(p->code[s - 1]);
+    int written[256] = { 0 }, read_first[256] = { 0 }, element = -1, at = -1, tests = 0, end = 0;
+    for (int pc = s; pc < loop && pc < s + SKIP_LEN; pc++) {
+        const Instruction i = p->code[pc];
+        const int a = GETARG_A(i), b = GETARG_B(i), c = GETARG_C(i), op = GET_OPCODE(i);
+        if (pc > s && target[pc] && pc != end) break; /* a test skips its jump to here */
+        if (op == OP_EQ || op == OP_LT || op == OP_LE || op == OP_TEST) {
+            if (op == OP_TEST ? !skip_reads(read_first, written, a, index)
+                              : !skip_reads(read_first, written, b, index) || !skip_reads(read_first, written, c, index)) break;
+            if (op != OP_TEST && op != OP_EQ && ((ISK(b) && !ttisnumber(&p->k[INDEXK(b)])) || (ISK(c) && !ttisnumber(&p->k[INDEXK(c)])))) break;
+            if (GET_OPCODE(p->code[pc + 1]) != OP_JMP || !jump_to(p, pc + 1, loop)) break;
+            tests++;
+            end = ++pc + 1;
+            continue;
+        }
+        if (op == OP_GETTABLE && c == index && element < 0) {
+            if (!skip_reads(read_first, written, b, index)) break;
+            element = a;
+            at = pc;
+        } else if (op == OP_GETTABLE) {
+            if (!const_string_key(p, c) || !skip_reads(read_first, written, b, index)) break;
+        } else if (op == OP_GETTABUP) {
+            if (global_of(p, b, c, 0) < 0 && !const_string_key(p, c)) break;
+        } else if (op == OP_ADD || op == OP_SUB) {
+            if ((ISK(b) && !ttisnumber(&p->k[INDEXK(b)])) || (ISK(c) && !ttisnumber(&p->k[INDEXK(c)]))) break;
+            if (!skip_reads(read_first, written, b, index) || !skip_reads(read_first, written, c, index)) break;
+        } else if (op != OP_GETUPVAL) break;
+        /* a local that outlives the loop must be written by every iteration */
+        if (read_first[a] || (a >= base && a <= index) || (a < base && tests)) break;
+        written[a] = 1;
+    }
+    if (element < 0 || at >= end || tests < 2) return 0;
+    k->base = base;
+    k->end = end;
+    k->element = at;
+    return 1;
+}
+
+typedef struct { Fuse f; int varies[FUSE_VALS]; } SkipEmit;
+
+/* a number operand of the loop: its fix32 expression, checked once */
+static void skip_number(const Proto *p, SkipEmit *e, int rk, int emit, const char *fail, char *text) {
+    if (ISK(rk)) { sprintf(text, "(fix32_t)0x%xu", (unsigned)(uint32_t)(int32_t)nvalue(&p->k[INDEXK(rk)])); return; }
+    char at[24];
+    fuse_source(&e->f, rk, at);
+    const int local = e->f.reg[rk];
+    if (emit && (local < 0 || !e->f.number[local])) E("            if (%s.t != P8_NUM) %s;\n", at, fail);
+    sprintf(text, "%s.u.n", at);
+}
+
+/* the operand of an equality: a pointer to the value */
+static void skip_pointer(const Proto *p, SkipEmit *e, int rk) {
+    if (ISK(rk)) emit_rk(p, rk);
+    else if (e->f.reg[rk] < 0) E("&R[%d]", rk);
+    else E("&v%d", e->f.reg[rk]);
+}
+
+/* one pass over the body: the invariant part (inside 0) or the loop (inside 1) */
+static void skip_pass(const Proto *p, const Skip *k, int s, int inside) {
+    SkipEmit e;
+    memset(&e, 0, sizeof e);
+    for (int r = 0; r < 256; r++) e.f.reg[r] = -1;
+    char leave[24];
+    sprintf(leave, inside ? "break" : "goto S%d", s);
+    for (int pc = s; pc < k->end; pc++) {
+        const Instruction i = p->code[pc];
+        const int a = GETARG_A(i), b = GETARG_B(i), c = GETARG_C(i), op = GET_OPCODE(i);
+        if (op == OP_EQ || op == OP_LT || op == OP_LE) {
+            if (inside) {
+                const int nil = ISK(c) && ttisnil(&p->k[INDEXK(c)]) && !ISK(b);
+                if (op == OP_EQ && nil) {
+                    char at[24];
+                    fuse_source(&e.f, b, at);
+                    E("            if (%s.t %s P8_NIL) continue;\n", at, a ? "==" : "!=");
+                } else if (op == OP_EQ) {
+                    E("            { const int q_ = p8_pure_eq(");
+                    skip_pointer(p, &e, b);
+                    E(", ");
+                    skip_pointer(p, &e, c);
+                    E("); if (q_ < 0) break; if (q_ == %d) continue; }\n", a);
+                } else {
+                    char x[40], y[40];
+                    skip_number(p, &e, b, 1, leave, x);
+                    skip_number(p, &e, c, 1, leave, y);
+                    E("            if ((%s %s %s) == %d) continue;\n", x, op == OP_LT ? "<" : "<=", y, a);
+                }
+            }
+            pc++;
+            continue;
+        }
+        if (op == OP_TEST) {
+            if (inside) {
+                char at[24];
+                fuse_source(&e.f, a, at);
+                E("            if ((%s.t != P8_NIL && (%s.t != P8_BOOL || %s.u.b)) == %d) continue;\n", at, at, at, c);
+            }
+            pc++;
+            continue;
+        }
+        if (op == OP_ADD || op == OP_SUB) {
+            int varies = 0;
+            if (!ISK(b) && e.f.reg[b] >= 0) varies |= e.varies[e.f.reg[b]];
+            if (!ISK(c) && e.f.reg[c] >= 0) varies |= e.varies[e.f.reg[c]];
+            char x[40], y[40];
+            const int emit = varies == inside;
+            skip_number(p, &e, b, emit, leave, x);
+            skip_number(p, &e, c, emit, leave, y);
+            const int local = e.f.locals++;
+            if (emit) E("            v%d.u.n = %s(%s, %s); v%d.t = P8_NUM;\n", local, op == OP_ADD ? "fix32_add" : "fix32_sub", x, y, local);
+            e.f.number[local] = 1;
+            e.varies[local] = varies;
+            e.f.reg[a] = local;
+            continue;
+        }
+        char source[48];
+        int local = e.f.locals, varies = 0;
+        const int g = op == OP_GETTABUP ? global_of(p, b, c, 0) : -1;
+        if (op == OP_GETUPVAL) {
+            if (!inside) E("            v%d = *cl->up[%d]->v;\n", local, up_index(p, b));
+        } else if (op == OP_GETTABLE && pc == k->element) {
+            char table[24];
+            fuse_source(&e.f, b, table);
+            varies = 1;
+            if (inside) {
+                E("            if (%s.t != P8_TAB || (unsigned)(i_ - 1) >= %s.u.t->asize) break;\n", table, table);
+                E("            v%d = %s.u.t->arr[i_ - 1];\n", local, table);
+                E("            if (v%d.t == P8_NIL && p8_tab_meta(%s.u.t)) break;\n", local, table);
+            }
+        } else if (g >= 0) {
+            if (!inside) {
+                if (globals[g].native >= 0 && !globals[g].set) E("            v%d.u.f = %s; v%d.t = P8_CFN;\n", local, native_fns[globals[g].native], local);
+                else if (globals[g].constant >= 0 && !globals[g].set) E("            v%d.u.n = (fix32_t)0x%xu; v%d.t = P8_NUM;\n", local, const_globals[globals[g].constant].raw, local);
+                else E("            v%d = G%d;\n", local, g);
+            }
+        } else {
+            if (op == OP_GETTABLE) {
+                fuse_source(&e.f, b, source);
+                varies = e.f.reg[b] >= 0 && e.varies[e.f.reg[b]];
+            } else sprintf(source, "(*cl->up[%d]->v)", up_index(p, b));
+            const int name = str_id(svalue(&p->k[INDEXK(c)]), tsvalue(&p->k[INDEXK(c)])->len);
+            int found = -1;
+            for (int m = 0; m < e.f.reads; m++)
+                if (e.f.read[m].key == name && !strcmp(e.f.read[m].source, source)) found = e.f.read[m].local;
+            if (found >= 0) { e.f.reg[a] = found; continue; }
+            if (varies == inside) {
+                E("            if (!p8_fld(&v%d, &%s, ", local, source);
+                emit_str_key(p, c);
+                E(", %d)) %s;\n", key_slot(p, c), leave);
+            }
+            snprintf(e.f.read[e.f.reads].source, sizeof e.f.read[0].source, "%s", source);
+            e.f.read[e.f.reads].key = name;
+            e.f.read[e.f.reads++].local = local;
+        }
+        e.f.locals++;
+        e.varies[local] = varies;
+        e.f.reg[a] = local;
+    }
+}
+
+static void emit_skip(const Proto *p, const Skip *k, int s) {
+    E("    { /* %d..%d: rejected elements, in C */\n        int i_, last_;\n        Val ", s, k->end - 1);
+    for (int v = 0; v < k->end - s; v++) E("%sv%d", v ? ", " : "", v);
+    E(";\n        if (p8_loop_span(&R[%d], &i_, &last_)) {\n", k->base);
+    skip_pass(p, k, s, 0);
+    E("          for (; i_ < last_; i_++) {\n");
+    skip_pass(p, k, s, 1);
+    E("            break;\n          }\n");
+    E("          R[%d].u.n = R[%d].u.n = fix32_from_int(i_);\n        }\n    }\nS%d:;\n", k->base, k->base + 3, s);
+}
+
 /* --------------------------------------------------------- inline natives */
 /* A call of a built-in the cartridge never redefines, on numbers: the C
  * operation in line, the plain call for anything else. */
@@ -915,7 +1104,10 @@ static void emit_proto(const Proto *p, int id, int first_site) {
         {
             Filter filter;
             const char *off = getenv("P8C_GENERIC");
+            Skip skip;
+            if (fusing && skip_loop(p, target, pc, &skip)) emit_skip(p, &skip, pc);
             /* before the element is read: the table is in its register by then */
+            else if (!(fusing && (skip_loop(p, target, pc - 1, &skip) || skip_loop(p, target, pc - 2, &skip))))
             for (int start = pc - 1; start <= pc; start++)
                 if (!(off && *off == '1') && start >= 0 && loop_filter(p, start, &filter) && filter.at == pc) emit_filter(p, &filter);
         }

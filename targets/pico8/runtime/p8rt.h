@@ -297,6 +297,26 @@ void p8_len_p(Val *d, const Val *v);
 void p8_concat_p(Val *d, const Val *first, int count);
 void p8_newtab_p(Val *d, unsigned narr, unsigned nhash);
 int p8_eq_p(const Val *a, const Val *b);
+/* a == b when finding out runs no code: 1, 0, or -1 (tables with a metatable) */
+__attribute__((always_inline)) static inline int p8_pure_eq(const Val *a, const Val *b) {
+    if (a->t != b->t) return 0;
+    switch (a->t) {
+    case P8_NIL: return 1;
+    case P8_NUM: return a->u.n == b->u.n;
+    case P8_BOOL: return a->u.b == b->u.b;
+    case P8_STR: return p8_eq_p(a, b) == 1;
+    case P8_TAB: return a->u.t == b->u.t ? 1 : p8_tab_meta(a->u.t) || p8_tab_meta(b->u.t) ? -1 : 0;
+    default: return p8_eq_p(a, b) == 1;
+    }
+}
+/* the iterations of the FORPREP registers `loop` that can be walked without
+ * running their body: from *i up to, never including, *last */
+static inline int p8_loop_span(const Val *loop, int *i, int *last) {
+    if (loop[2].u.n != fix32_from_int(1) || (loop[0].u.n & 0xffff)) return 0;
+    *i = loop[0].u.n >> 16;
+    *last = loop[1].u.n >> 16;
+    return *i >= 1;
+}
 int p8_lt_p(const Val *a, const Val *b);
 int p8_le_p(const Val *a, const Val *b);
 #define P8_ARITH_INLINE(name, op, fn) \
