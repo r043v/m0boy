@@ -751,3 +751,19 @@ Rejeu E0c restreint à `nes1` (9 000 trames), `pce3` et `sms1` (3 600 chacune)
 avec reconstruction et rapport activé. Trois comparaisons identiques, relevé trié,
 sortie hôte, image et audio compris. 988 lignes TSV à neuf champs (321, 561 et 106).
 Ce contrôle d’équivalence ne mesure aucun gain.
+
+### 31/12/2026 — boucles résiduelles : déclenchements de la soupape (NES, PC Engine, SMS)
+
+Base `d2c8c959`, jeux et couvertures du corpus E0c. Le C produit est instrumenté hors dépôt (une ligne écrite à chaque
+déclenchement, c'est-à-dire tous les 1 024 tours non reconnus), puis compté par site.
+
+| Cas | Trames | Déclenchements | Site le plus fréquent |
+|---|---|---|---|
+| nes1, nes2 | 9 000 | 194, 42 | 61, 42 |
+| sms1, sms2 | 3 600 | 24, 6 | 15, 2 |
+| pce3 à pce7 | 3 600 | 520, 170, 226, 449, 794 | 72, 28, 43, 60, 715 |
+
+Au pire 0,2 déclenchement par trame, soit de l'ordre de quinze mille instructions hôtes perdues à chaque fois : moins
+d'un millième du travail d'une trame émulée (estimation, pas une mesure de temps). **Aucun site ne justifie un nouveau
+motif sur ces trois portages.** La soupape reste telle quelle. Non mesurés : GB, Mega Drive, SNES et ARM, dont les
+soupapes sont différentes.
