@@ -8,6 +8,15 @@
 #ifndef MD_PORT
 #define MD_PORT 0
 #endif
+/* The AKA's second core renders the sound (md_audio_thread.h): the machine
+ * accumulates and posts, the audio task owns the chip.  It needs the true
+ * port's accumulation. */
+#ifndef MD_AUDIO_THREAD
+#define MD_AUDIO_THREAD 0
+#endif
+#if MD_AUDIO_THREAD && !MD_PORT
+#error "MD_AUDIO_THREAD renders on the audio core: the machine must accumulate (MD_PORT)"
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include "z80.h"

@@ -61,8 +61,10 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     copy_template(o.targets_dir / "common/runtime/m0_train.h", src / "m0_train.h");
     copy_template(o.targets_dir / "common/runtime/m0_partial_cov.h", src / "m0_partial_cov.h");
     copy_template(o.targets_dir / "common/runtime/m0_desync.h", src / "m0_desync.h");
-    if (o.target == TargetId::aka)
+    if (o.target == TargetId::aka) {
         copy_template(tpl / "runtime/md_video_asm.S", src / "md_video_asm.S");
+        copy_template(tpl / "runtime/md_audio_thread.h", src / "md_audio_thread.h");
+    }
     for (const char *n : {"z80.h", "z80.c", "z80_ops.h", "z80_fast.h"})
         copy_template(o.targets_dir / "sg1000/runtime" / n, src / n);
     for (const char *n : {"z80_ram.h", "z80_region.h", "m0_idle.h"})
@@ -290,15 +292,22 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         write(src / "md_config.h",
               "#pragma once\n#define MD_ROM_SIZE " + std::to_string(rom.size()) + "u\n"
               "#define MD_ROWS 224u\n#define MD_PANEL_ROW0 8u\n"
+              /* this file replaces the port's one written above */
+              + std::string(o.port ? "#ifndef MD_PORT\n#define MD_PORT 1\n#endif\n" : "") +
               /* AKA only: the tile-run kernel is Xtensa there (md_video_asm.S,
-               * copied below), and the second core renders one batch behind.
-               * Both keep #ifndef so a bench build can override them: a headless
-               * run then needs -DMD_RENDER_THREAD=0 -DAKA_EMU_SYNC=1 (the
-               * emulator never fires the transfers' done interrupt, see
+               * copied below), the second core renders one batch behind, and
+               * it also renders the sound (the machine posts its dated
+               * writes, md_audio_thread.h).  They keep #ifndef so a bench
+               * build can override them: a headless run then needs
+               * -DMD_RENDER_THREAD=0 -DAKA_EMU_SYNC=1 (the emulator never
+               * fires the transfers' done interrupt, see
                * docs/AKA_EMU_PROBLEMES.fr.md). */
-              + std::string(o.target == TargetId::aka ?
+              std::string(o.target == TargetId::aka ?
                     "#ifndef MD_VIDEO_ASM\n#define MD_VIDEO_ASM 1\n#endif\n"
-                    "#ifndef MD_RENDER_THREAD\n#define MD_RENDER_THREAD 1\n#endif\n" : ""));
+                    "#ifndef MD_RENDER_THREAD\n#define MD_RENDER_THREAD 1\n#endif\n"
+                    : "")
+              + std::string(o.target == TargetId::aka && o.port ?
+                    "#ifndef MD_AUDIO_THREAD\n#define MD_AUDIO_THREAD MD_RENDER_THREAD\n#endif\n" : ""));
         fs::create_directories(o.output / "boards");
         copy_template(platform / "boards" / "gamebuino_aka.json", o.output / "boards" / "gamebuino_aka.json");
         std::error_code list_error;

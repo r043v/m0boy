@@ -1292,6 +1292,18 @@ if(BUILD_TESTS)
         targets/megadrive/runtime/md_ym2612.c)
     target_include_directories(test_md_chip_state PRIVATE targets/megadrive/runtime)
     add_test(NAME megadrive_md_chip_state COMMAND test_md_chip_state)
+    # the AKA's second core (md_audio_thread.h): the split — machine posts,
+    # consumer renders — against the single-core port path, statuses
+    # included; the tight build wraps both rings
+    add_executable(test_md_audio_thread tests/test_md_audio_thread.c
+        targets/megadrive/runtime/md_ym2612.c)
+    target_include_directories(test_md_audio_thread PRIVATE targets/megadrive/runtime)
+    add_test(NAME megadrive_md_audio_thread COMMAND test_md_audio_thread)
+    add_executable(test_md_audio_thread_tight tests/test_md_audio_thread.c
+        targets/megadrive/runtime/md_ym2612.c)
+    target_include_directories(test_md_audio_thread_tight PRIVATE targets/megadrive/runtime)
+    target_compile_definitions(test_md_audio_thread_tight PRIVATE MD_AUDIO_RING=4)
+    add_test(NAME megadrive_md_audio_thread_tight COMMAND test_md_audio_thread_tight)
     # the shared PSG library: the computed spans against the tick-by-tick
     # stepping, the three variants (Mega Drive, Game Gear, SG-1000 AN)
     add_executable(test_psg76489 tests/test_psg76489.c)

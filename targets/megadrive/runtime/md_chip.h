@@ -254,21 +254,44 @@ static inline uint8_t md_chip_status(MdChip *c, uint64_t date) {
     return c->ym.status;
 }
 
-/* The YM reset the Z80 reset line carries: the queued writes dated at or
- * before it apply, the ones dated after it are dropped (the immediate path
- * applied them at issue, ahead of the reset, and the reset wiped what they
- * had done), the CSM sequences die with the counters, the timer stream
- * restarts at the renders. */
-static inline void md_chip_ym_reset(MdChip *c, uint64_t date) {
+/* The YM reset at `date`, the timer stream restarted at `date` (the caller
+ * picks the position: the renders for the machine's reset line, its own
+ * stream for the audio thread's status chip).  The queued writes dated at
+ * or before it apply, the ones dated after it are dropped (the immediate
+ * path applied them at issue, ahead of the reset, and the reset wiped what
+ * they had done — the flush's register effects land on state md_ym_reset
+ * zeroes right after, only the stream's own view survives through
+ * tim_reg), the CSM sequences die with the counters. */
+static inline void md_chip_ym_reset_at(MdChip *c, uint64_t date) {
     md_chip_flush_timed(c, date);
     unsigned w = 0;
     for (unsigned i = 0; i < c->pend_n; ++i)
         if (c->pend[i].date <= date) c->pend[w++] = c->pend[i];
     c->pend_n = w;
     c->csm_n = 0;
-    if (c->timed > c->count) c->timed = c->count;
+    c->timed = date;
     md_ym_reset(&c->ym);
     memcpy(c->tim_reg, c->ym.reg[0] + 0x24, 4);
+}
+
+/* The machine's reset line: the timer stream restarts at the renders. */
+static inline void md_chip_ym_reset(MdChip *c, uint64_t date) {
+    md_chip_ym_reset_at(c, date);
+    if (c->timed > c->count) c->timed = c->count;
+}
+
+/* Drops the queue entries the timer stream consumed (seen: dated at or
+ * before `timed`, their effects applied, the renders' flush is the only one
+ * left to read them).  The status chip never renders — without this its
+ * queue would only shrink at the 1024 fallback.  The status bytes do not
+ * depend on it: timers_to never looks at a seen entry again, and the
+ * flush's register applies of seen entries go through md_ym_write_regs,
+ * which repeats no 0x27 side effect. */
+static inline void md_chip_prune(MdChip *c) {
+    unsigned w = 0;
+    for (unsigned i = 0; i < c->pend_n; ++i)
+        if (!c->pend[i].seen) c->pend[w++] = c->pend[i];
+    c->pend_n = w;
 }
 
 #endif

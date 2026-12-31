@@ -259,7 +259,7 @@ void md_ym_write(MdYm2612 *y, unsigned bank, uint8_t reg, uint8_t v) {
 }
 
 /* SSG-EG, once the attenuation has crossed 0x200: repeat, alternate, hold. */
-static void ssg_step(MdFmOperator *o) {
+static inline __attribute__((always_inline)) void ssg_step(MdFmOperator *o) {
     const unsigned ssg = o->ssg;
     if (!(ssg & 8u)) { o->ssg_invert = 0; return; }
     if (!(o->att & 0x200u)) return;
@@ -274,7 +274,7 @@ static void ssg_step(MdFmOperator *o) {
     if (o->state == EG_RELEASE) o->att = 0x3ff;
 }
 
-static void envelope_step(MdFmOperator *o, uint32_t counter) {
+static inline __attribute__((always_inline)) void envelope_step(MdFmOperator *o, uint32_t counter) {
     if (o->state == EG_ATTACK && o->att == 0) o->state = EG_DECAY;
     if (o->state == EG_DECAY && o->att >= o->sl) o->state = EG_SUSTAIN;
     const unsigned rate = o->rate[o->state], shift = rate >> 2;
@@ -546,10 +546,23 @@ void md_ym_clock_opnb(MdYm2612 *y)
 
 /* One operator's per-sample state: a silent operator keeps only its
  * envelope running to the floor, the others take SSG-EG, envelope and
- * phase — the channel's F-num, or their own special-mode one. */
+ * phase — the channel's F-num, or their own special-mode one.  The block's
+ * F-num and the LFO-PM table are fixed between two register events, and
+ * phase_base is pure in (F-num, PM), so the block memoizes it per PM value
+ * (the per-sample reference stays the plain calls). */
+static inline unsigned ym_memo_base(unsigned *memo, uint8_t *has, MdYm2612 *y,
+                                    unsigned ch, unsigned bf, int lfo_pm) {
+    const unsigned k = (unsigned)(lfo_pm + 7);
+    if (!has[k]) {
+        has[k] = 1;
+        memo[k] = phase_base(y, ch, bf, lfo_pm);
+    }
+    return memo[k];
+}
 static inline __attribute__((always_inline))
 void ym_op_step(MdYm2612 *y, unsigned ch, unsigned op, int envelope, uint32_t env_count,
-                int lfo_pm, int sp3, unsigned bf) {
+                int lfo_pm, int sp3, unsigned bf,
+                unsigned *memo, uint8_t *has, unsigned (*smemo)[15], uint8_t (*shas)[15]) {
     MdFmOperator *const o = &y->op[ch][op];
     if (op_silent(o)) {
         if (envelope && o->att < EG_FLOOR) envelope_step(o, env_count);
@@ -557,10 +570,13 @@ void ym_op_step(MdYm2612 *y, unsigned ch, unsigned op, int envelope, uint32_t en
     }
     ssg_step(o);
     if (envelope) envelope_step(o, env_count);
-    unsigned b = phase_base(y, ch, bf, lfo_pm);
+    unsigned b;
     if (sp3 && special_fnum_of_op[op] >= 0)
-        b = phase_base(y, ch, (unsigned)y->special_block[special_fnum_of_op[op]] << 11
+        b = ym_memo_base(smemo[op], shas[op], y, ch,
+                         (unsigned)y->special_block[special_fnum_of_op[op]] << 11
                              | y->special_fnum[special_fnum_of_op[op]], lfo_pm);
+    else
+        b = ym_memo_base(memo, has, y, ch, bf, lfo_pm);
     phase_advance(o, b);
 }
 
@@ -581,6 +597,11 @@ void ym_channel_run(MdYm2612 *y, unsigned ch, unsigned n, int *out,
     const unsigned shift = opnb ? 1u : 5u;
     /* The DAC's output is one value for the block; the ladder around it too. */
     const int dac_out = ((int)y->reg[0][0x2a] - 128) * 2;
+    /* phase_base memoized per LFO-PM value (see ym_op_step): the block's
+     * F-num is fixed, the PM takes at most fifteen values, the special-mode
+     * operators carry one memo each. */
+    unsigned memo[15], smemo[4][15];
+    uint8_t has[15] = {0}, shas[4][15] = {{0}};
     uint32_t ec = ec0;
     for (unsigned i = 0; i < n; ++i) {
         ym_keys(y, ch, csm ? csm[i] : 0u);
@@ -592,7 +613,7 @@ void ym_channel_run(MdYm2612 *y, unsigned ch, unsigned n, int *out,
         int outv;
         if (dac) {
             for (unsigned op = 0; op < 4; ++op)
-                ym_op_step(y, ch, op, envelope, env_count, pm_tab[i], sp3, bf);
+                ym_op_step(y, ch, op, envelope, env_count, pm_tab[i], sp3, bf, memo, has, smemo, shas);
             outv = dac_out;
         } else {
             const unsigned am = (am_tab[i] << 1) >> am_shift;
@@ -600,7 +621,7 @@ void ym_channel_run(MdYm2612 *y, unsigned ch, unsigned n, int *out,
             for (unsigned op = 0; op < 4; ++op)
                 if (!op_silent(&y->op[ch][op])) { dead = 0; break; }
             for (unsigned op = 0; op < 4; ++op)
-                ym_op_step(y, ch, op, envelope, env_count, pm_tab[i], sp3, bf);
+                ym_op_step(y, ch, op, envelope, env_count, pm_tab[i], sp3, bf, memo, has, smemo, shas);
             if (dead) {
                 s1->next = 0;   /* every op_volume below would return 0 */
                 outv = 0;

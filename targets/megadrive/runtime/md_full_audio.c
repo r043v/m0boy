@@ -2,6 +2,9 @@
 #include <stdlib.h>
 #include "md_full.h"
 #include "m0_divide.h"
+#if MD_AUDIO_THREAD
+#include "md_audio_thread.h"
+#endif
 #ifdef MD_TRACE
 #include "md_trace.h"
 #else
@@ -12,7 +15,9 @@
 #define md_trace_sound_store(m, addr, value) ((void)0)
 #endif
 #include <string.h>
-#if !defined(MD_TRACE) && __has_include("m0_partial_cov.h")
+/* desktop only: the partial coverage writes a file */
+#if !defined(MD_TRACE) && (defined(__linux__) || defined(_WIN32) || defined(__APPLE__)) && \
+    __has_include("m0_partial_cov.h")
 #include "m0_partial_cov.h"
 #define MD_Z80_COV 1
 #endif
@@ -340,7 +345,14 @@ static void sound_store(MdFull *m, uint16_t addr, uint8_t value, uint64_t at) {
         if (!(addr & 1u)) m->chip.ym.addr[bank] = value;
         else {
             if (m->ym_log) m->ym_log(m->ym_log_user, date, bank, m->chip.ym.addr[bank], value);
+#if MD_AUDIO_THREAD
+            /* the second core renders: the write joins the ring for the
+             * audio task's chip, this one keeps the status stream */
+            md_audio_thread_post_ym(date, bank, m->chip.ym.addr[bank], value);
+            md_audio_thread_status_post(&m->chip, date, bank, m->chip.ym.addr[bank], value);
+#else
             md_chip_post(&m->chip, date, bank, m->chip.ym.addr[bank], value);
+#endif
             m->chip.ym.busy_until = at + 32u * 6u * 7u;   /* 32 internal clocks of fM/6 */
         }
         return;
@@ -364,7 +376,11 @@ static void sound_store(MdFull *m, uint16_t addr, uint8_t value, uint64_t at) {
 #if MD_PORT
         uint64_t pdate = at / FM_MASTER;
         if (pdate < m->audio.time / FM_MASTER) pdate = m->audio.time / FM_MASTER;
+#if MD_AUDIO_THREAD
+        md_audio_thread_post_psg_event(pdate, value);
+#else
         md_audio_psg_post(&m->audio, &m->psg, pdate, value);
+#endif
         if (m->snd_log) m->snd_log(m->snd_log_user, pdate, MD_SND_LOG_PSG, value);
 #else
         audio_run(m, at);
@@ -497,9 +513,24 @@ void md_full_sound_control(MdFull *m, unsigned reset_line, uint8_t value) {
     } else if (!value && m->z80_reset) {
         /* The YM2612 shares the Z80 reset line: the writes still queued
          * apply first (the machine's did at issue), then the chip resets. */
+#if MD_AUDIO_THREAD
+        /* the audio core renders the queued writes to the clock, then
+         * resets at the rendered position; this chip replays the render's
+         * flush and pull at the same target, then restarts its own status
+         * stream there */
+        const uint64_t began = m->audio.time;   /* where the render starts */
+        m->audio.time = now / FM_MASTER * FM_MASTER;
+        md_audio_thread_publish(m->audio.time, m->chip.timed);
+        md_audio_thread_post_reset_event(m->audio.time);
+        md_chip_flush(&m->chip, began / FM_MASTER);
+        md_chip_timers_to(&m->chip, m->audio.time / FM_MASTER);
+        md_chip_ym_reset_at(&m->chip, m->audio.time / FM_MASTER);
+        if (m->snd_log) m->snd_log(m->snd_log_user, m->audio.time / FM_MASTER, MD_SND_LOG_YM_RESET, 0);
+#else
         audio_run(m, now);
         if (m->snd_log) m->snd_log(m->snd_log_user, m->audio.time / FM_MASTER, MD_SND_LOG_YM_RESET, 0);
         md_chip_ym_reset(&m->chip, m->audio.time / FM_MASTER);
+#endif
     }
     m->z80_reset = value;
 }
@@ -526,7 +557,18 @@ void md_full_sound_frame(MdFull *m) {
     z80tab_now = m->frames;
     const uint64_t end = (uint64_t)m->frames * frame_master(m);
     z80_run(m, end);
+#if MD_AUDIO_THREAD
+    /* the second core renders: publish the clock with the reads done, and
+     * walk this chip through the render's own flush and pull (the single
+     * core's stream), keeping the rendered position the clamps use */
+    const uint64_t began = m->audio.time;   /* where the render starts */
+    m->audio.time = end / FM_MASTER * FM_MASTER;
+    md_audio_thread_publish(end, m->chip.timed);
+    md_chip_flush(&m->chip, began / FM_MASTER);
+    md_chip_timers_to(&m->chip, m->audio.time / FM_MASTER);
+#else
     audio_run(m, end);
+#endif
 }
 
 unsigned md_full_audio_read(MdFull *m, int16_t *samples, unsigned max) {
