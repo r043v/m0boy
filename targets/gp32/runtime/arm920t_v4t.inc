@@ -7,6 +7,7 @@
 static inline __attribute__((always_inline)) int gp32_access(void *, uint32_t, unsigned,
                                                             unsigned, uint32_t *);
 #define M0_ARMV4T_BLOCK_ACCESS(bus) gp32_access
+#define M0_ARMV4T_SPARSE_LIST 1
 #endif
 #ifdef M0_GP32_FLAT_RUNTIME
 #include "armv4t_bus.h"

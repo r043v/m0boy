@@ -75,8 +75,13 @@ M0_ARMV4T_SHARED Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus,
     int restore = user && load && (list & 0x8000);
     unsigned flags = load ? 0 : A4_WRITE;
     uint32_t target = 0;
+#ifdef M0_ARMV4T_SPARSE_LIST
+    for (unsigned bits = list & 0xffffu; bits; bits &= bits - 1) {
+        unsigned r = __builtin_ctz(bits);
+#else
     for (unsigned r = 0; r < 16; ++r) {
         if (!(list & (1u << r))) continue;
+#endif
         uint32_t *reg = user && !restore ? armv4t_user_reg(cpu, r) : &cpu->r[r];
         uint32_t v = r == 15 ? pc + (cpu->cpsr & A4_T ? 6 : 12) : *reg;
         if (!load && writeback && r == rn && reg == &cpu->r[rn] && (flags & A4_SEQUENTIAL))
@@ -106,6 +111,7 @@ M0_ARMV4T_SHARED Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus,
     return A4_REDIRECT;
 }
 #undef M0_ARMV4T_BLOCK_ACCESS
+#undef M0_ARMV4T_SPARSE_LIST
 
 M0_ARMV4T_FOLD Armv4tExit armv4t_arm_memory(Armv4tState *cpu, const Armv4tBus *bus,
                                          Armv4tArm t, uint32_t pc)
