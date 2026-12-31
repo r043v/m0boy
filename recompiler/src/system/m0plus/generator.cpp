@@ -331,7 +331,7 @@ bool write_native_pages(const fs::path& source,
             header << "int " << name.str() << "(M0Cpu *m, uint32_t pc, uint32_t room, uint32_t *steps);\n";
             dispatch << "    case 0x" << std::hex << page << "u: r = " << name.str() << "(m, pc, left, &steps); break;\n";
             out << "int " << name.str() << "(M0Cpu *m, uint32_t pc, uint32_t room, uint32_t *steps) {\n"
-                   "uint32_t c = 0, left = *steps; int hw = 0; (void)hw;\nswitch (pc) {\n";
+                   "uint32_t c = 0, left = *steps; int hw = 0; (void)hw;\nM0_STATE;\nM0_LOAD();\nswitch (pc) {\n";
             for (const Entry* e : list)
                 out << "case 0x" << std::hex << e->pc << "u: if (room < " << std::dec << bound[e->pc]
                     << "u) return 0; goto i_" << std::hex << e->pc << ";\n";
@@ -340,7 +340,7 @@ bool write_native_pages(const fs::path& source,
             header << "int " << name.str() << "(M0Cpu *m, uint32_t pc, uint32_t room);\n";
             dispatch << "    case 0x" << std::hex << page << "u: r = " << name.str() << "(m, pc, left); break;\n";
             out << "int " << name.str() << "(M0Cpu *m, uint32_t pc, uint32_t room) {\n"
-                   "uint32_t c = 0; int hw = 0; (void)hw;\nswitch (pc) {\n";
+                   "uint32_t c = 0; int hw = 0; (void)hw;\nM0_STATE;\nM0_LOAD();\nswitch (pc) {\n";
             for (const Entry* e : list)
                 out << "case 0x" << std::hex << e->pc << "u: if (room < " << std::dec << bound[e->pc]
                     << "u) return 0; goto i_" << std::hex << e->pc << ";\n";
@@ -371,7 +371,7 @@ bool write_native_pages(const fs::path& source,
                         line << "if (hw) { m->r[15] = 0x" << info.target << "u; goto out_hw; } goto L_" << info.target << ";";
                     else if (info.kind == 1) line << "m->r[15] = 0x" << info.target << "u; goto out_norm;";
                     else line << "if (bt >= 0xfffffff0u) { m->cycles += c; c = 0; } m->r[15] = 0x" << next
-                              << "u; m0_native_branch(m, bt); if (m->fault || bt >= 0xfffffff0u) hw = 1; goto out_norm;";
+                              << "u; M0_STORE(); m0_native_branch(m, bt); M0_LOAD(); if (m->fault || bt >= 0xfffffff0u) hw = 1; goto out_norm;";
                     line << " }\n";
                 }
                 if (reaches_machine(e)) line << "if (hw) { m->r[15] = 0x" << next << "u; goto out_hw; }\n";
@@ -398,7 +398,7 @@ bool write_native_pages(const fs::path& source,
                 line << "if (br) {\n"
                      << "  if (bt >= 0xfffffff0u) { m->cycles += c; c = 0; }\n"
                      << "  m->r[15] = 0x" << next << "u;\n"
-                     << "  m0_native_branch(m, bt);\n"
+                     << "  M0_STORE(); m0_native_branch(m, bt); M0_LOAD();\n"
                      << "  if (m->fault || bt >= 0xfffffff0u) hw = 1;\n"
                      << "}\n";
             } else if (info.kind == 3) {
@@ -419,12 +419,12 @@ bool write_native_pages(const fs::path& source,
             out << line.str();
         }
         if (generic)
-            out << "out_hw: *steps = left; m0_native_finish(m, c); return 1;\n"
-                   "out_budget: *steps = 0; m->cycles += c; return 3;\n"
-                   "out_norm: *steps = left; m->cycles += c; return 2;\n}\n";
+            out << "out_hw: M0_STORE(); *steps = left; m0_native_finish(m, c); return 1;\n"
+                   "out_budget: M0_STORE(); *steps = 0; m->cycles += c; return 3;\n"
+                   "out_norm: M0_STORE(); *steps = left; m->cycles += c; return 2;\n}\n";
         else
-            out << "out_hw: if (hw) { m0_native_finish(m, c); return 1; }\n"
-                   "out_norm: m->cycles += c; return 2;\n}\n";
+            out << "out_hw: if (hw) { M0_STORE(); m0_native_finish(m, c); return 1; }\n"
+                   "out_norm: M0_STORE(); m->cycles += c; return 2;\n}\n";
     }
     for (auto& [file, text] : files) {
         std::ofstream unit(source / ("m0_native_page_" + [&] { std::ostringstream n; n << std::hex << (file << 12); return n.str(); }() + ".c"));

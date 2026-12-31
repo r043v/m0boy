@@ -23,18 +23,25 @@ extern const uint8_t m0_rom[];
 #define TGT_META 0
 #define TGT_POKITTO 1
 #define T TGT_META
-#define regs (m->r)
-#define fN (m->n)
-#define fZ (m->z)
-#define fC (m->c)
-#define fV (m->v)
+/* Registers and flags of a page are C locals, so the compiler keeps them in
+ * host registers and drops the flags nobody reads.  They go back to the CPU
+ * struct wherever something else can look at them: on every way out, around
+ * an exception return and before the loop detector. */
+#define M0_STATE uint32_t R[16]; uint8_t gN, gZ, gC, gV
+#define M0_LOAD() do { memcpy(R, m->r, sizeof R); gN = m->n; gZ = m->z; gC = m->c; gV = m->v; } while (0)
+#define M0_STORE() do { memcpy(m->r, R, 15 * sizeof *R); m->n = gN; m->z = gZ; m->c = gC; m->v = gV; } while (0)
+#define regs R
+#define fN gN
+#define fZ gZ
+#define fC gC
+#define fV gV
 #define primask (m->primask)
 #define irq_work() (hw = 1)
 #define exc_active() ((uint32_t)m->exception)
 #define pk_blx(op) ((void)0)
 #define stepTicks m0_native_sink
-#define setNZ(r) m0_native_nz(m, (r))
-#define addSetCond(a, b, k) m0_native_add(m, (a), (b), (unsigned)(k))
+#define setNZ(r) do { const uint32_t nz_ = (r); gN = (uint8_t)(nz_ >> 31); gZ = (uint8_t)(nz_ == 0); } while (0)
+#define addSetCond(a, b, k) m0_local_add(&gN, &gZ, &gC, &gV, (a), (b), (unsigned)(k))
 #define BRANCH(t) do { cyc = 2; br = 1; bt = (t); } while (0)
 #define BRANCH_LOCAL(t) do { cyc = 2; br = 1; bt = (t); blocal = 1; } while (0)
 #define LD32(a) m0_ld(m, (a), 4, &c, &hw)
@@ -43,13 +50,23 @@ extern const uint8_t m0_rom[];
 #define ST32(a, v) m0_st(m, (a), (v), 4, &c, &hw)
 #define ST16(a, v) m0_st(m, (a), (v), 2, &c, &hw)
 #define ST8(a, v) m0_st(m, (a), (v), 1, &c, &hw)
-#define stm_t(t, a, list, n) m0_stm(m, (a), (list), &c, &hw)
-#define ldm_t(t, a, list, n, wp) m0_ldm(m, (a), (list), &c, &hw)
+#define stm_t(t, a, list, n) m0_stm(m, R, (a), (list), &c, &hw)
+#define ldm_t(t, a, list, n, wp) m0_ldm(m, R, (a), (list), &c, &hw)
 /* a short loop that stores nothing: if its registers repeat, the wait is spent */
-#define loop_spin(pc) do { c += m0_native_loop(m, (pc), c); } while (0)
-#define idle_spin(pc, addr) do { m->cycles += c; c = 0; hw = 1; m0_native_idle(m, (pc), (addr)); } while (0)
+#define loop_spin(pc) do { M0_STORE(); c += m0_native_loop(m, (pc), c); } while (0)
+#define idle_spin(pc, addr) do { M0_STORE(); m->cycles += c; c = 0; hw = 1; m0_native_idle(m, (pc), (addr)); } while (0)
 
 static uint32_t m0_native_sink;
+static inline uint32_t m0_local_add(uint8_t *n, uint8_t *z, uint8_t *cf, uint8_t *v,
+                                    uint32_t a, uint32_t b, unsigned carry) {
+    const uint64_t wide = (uint64_t)a + b + carry;
+    const uint32_t value = (uint32_t)wide;
+    *cf = (uint8_t)(wide >> 32);
+    *v = (uint8_t)((~(a ^ b) & (a ^ value)) >> 31);
+    *n = (uint8_t)(value >> 31);
+    *z = (uint8_t)(value == 0);
+    return value;
+}
 static inline uint32_t m0_bswap32(uint32_t x) {
     return x << 24 | (x & 0xff00u) << 8 | (x >> 8 & 0xff00u) | x >> 24;
 }
@@ -87,11 +104,11 @@ static inline void m0_st(M0Cpu *m, uint32_t a, uint32_t v, unsigned n, uint32_t 
     if (__builtin_expect(o <= M0_RAM_BYTES - n, 1)) { memcpy(b->ram + o, &v, n); return; }
     m0_native_st_slow(m, a, v, n, c, hw);
 }
-static inline void m0_stm(M0Cpu *m, uint32_t a, uint32_t list, uint32_t *c, int *hw) {
-    for (; list; list &= list - 1, a += 4) m0_st(m, a, m->r[__builtin_ctz(list)], 4, c, hw);
+static inline void m0_stm(M0Cpu *m, const uint32_t *r, uint32_t a, uint32_t list, uint32_t *c, int *hw) {
+    for (; list; list &= list - 1, a += 4) m0_st(m, a, r[__builtin_ctz(list)], 4, c, hw);
 }
-static inline void m0_ldm(M0Cpu *m, uint32_t a, uint32_t list, uint32_t *c, int *hw) {
-    for (; list; list &= list - 1, a += 4) m->r[__builtin_ctz(list)] = m0_ld(m, a, 4, c, hw);
+static inline void m0_ldm(M0Cpu *m, uint32_t *r, uint32_t a, uint32_t list, uint32_t *c, int *hw) {
+    for (; list; list &= list - 1, a += 4) r[__builtin_ctz(list)] = m0_ld(m, a, 4, c, hw);
 }
 static inline void m0_native_branch(M0Cpu *m, uint32_t t) {
     if (t == 0xfffffff1u || t == 0xfffffff9u) m0_cpu_exc_return(m, t);
