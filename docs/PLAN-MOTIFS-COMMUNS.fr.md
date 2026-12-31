@@ -301,7 +301,7 @@ attentes, instructions par trame). Une étape n'est finie qu'avec **b**, ou avec
 - [ ] **E6 — 68000** : l'analyse statique donne les formes, `m68k_wait.h` garde la vérification à l'exécution.
 - [ ] **E7 — ARM** (GBA, GP32, M0+) ; GP32 gagne des motifs au lieu de sa seule soupape.
 - [x] **E8 — SH-2, x86, V30MZ, TLCS-900, 6809.**
-- [ ] **E9 — `fill` et `copy`** logiciels : d'abord compter en E0 ce que les jeux du corpus en font ; sans gain
+- [x] **E9 — `fill` et `copy`** logiciels : d'abord compter en E0 ce que les jeux du corpus en font ; sans gain
       mesurable, l'étape est abandonnée.
 - [ ] **E10 — Bouclage.** Plus de copie propre d'un motif générique dans une cible ; les motifs propres restent, rangés
       et déclarés par leur plateforme ; rapport commun « motifs reconnus / refusés », avec leur origine (commun ou
@@ -317,6 +317,9 @@ Quand le détecteur actuel d'une cible reconnaît un cas que la base n'exprime p
 s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas rien n'est perdu.
 
 ## 8. État
+
+- **E9 close sans implémentation.** Sept jeux, 1 800 trames chacun. Aucun gain mesurable établi.
+  Voir le décompte en section 9. Arrêt du lot après E9.
 
 - **E5, 516ea15a.** Le 65816 émet les débits, contrôles et attentes selon le mode,
   sans réécriture du C par expression régulière. L’analyse commune examine les opérations
@@ -501,3 +504,38 @@ $2140 et EOR porté entre tours.
 Après `cmake --build build --target m0recomp -j4`, les hôtes générés avec Clang sans LTO
 à -O0 passent les deux tests ciblés de
 `ctest --test-dir build -R '^(snes_port_end_to_end|snes_audio)$' --output-on-failure`.
+
+### 31/12/2026 — E9, mesure du corpus E0 et abandon
+
+Générateur de `14cacdfd`, jeux locaux du corpus E0. Sur les entrées naturelles de `r.cov`
+(bits 1 et 32 présents, bit 4 absent), compter une fois par position ROM les branches conditionnelles
+arrière de déplacement −32 à −1 dans la même page de 8 Kio. Corps linéaire avec une variation de X
+ou Y de ±1, écritures indexées par ce registre, éventuellement comparaison. Pour `copy`, une lecture
+indexée en tête sur le même indice. Pour `fill`, valeur conservée, immédiate ou zéro, y compris les
+séries de plusieurs écritures. Ce filtre compte des candidats, sans prouver les effets mémoire.
+Il exclut notamment les boucles à plusieurs blocs, les pointeurs incrémentés en mémoire et les
+transferts matériels.
+
+Génération `m0recomp ROM --system nes --target desktop --nes-interp --output-prefix seed -o SORTIE`
+(remplacer `nes` par `pce` pour les HuCards), puis `seed_host ROM --frames 1800 --interp --coverage jeu.cov`,
+sans commandes. Pour PCE, instrumenter uniquement les hôtes temporaires pour incrémenter un compteur
+par couple PC/MPR avant agrégation par position ROM. L’hôte standard répète le total du PC pour
+chaque contexte. Aucune saturation à 128 contextes par PC, mêmes empreintes avant et après sur les cinq jeux.
+
+| Jeu | fill actifs / sites | Passages en fin de fill | copy actifs / sites | Passages en fin de copy |
+|---|---:|---:|---:|---:|
+| DuckTales | 3/8 | 2 062 | 4/10 | 303 |
+| Super Mario Bros. | 6/6 | 2 250 | 3/3 | 54 |
+| Bonk III | 7/8 | 1 423 | 2/4 | 9 496 |
+| Legend of Hero Tonma | 1/1 | 12 | 0/0 | 0 |
+| Neutopia | 5/14 | 1 616 | 1/2 | 85 760 |
+| Raiden | 7/8 | 613 | 0/3 | 0 |
+| Shinobi | 8/8 | 3 647 | 2/3 | 5 400 |
+| Total | 37/53 | 11 623 | 12/25 | 101 013 |
+
+Passages en fin de boucle × instructions du tour, branche comprise, donne environ 446 112 instructions
+sur 278 553 722 relevées (0,160 %). Neutopia concentre 85 760 passages sur une copie à destination
+indirecte `STA ($18),Y`. Si l’on exige une destination directe dont toute la plage d’index tient en
+RAM ($0000–$07FF NES, $2000–$3FFF PCE, page directe comprise), il reste 52 091 instructions
+(0,019 %), avant vérification des banques et des lectures. Ces proportions ne mesurent ni le temps
+hôte ni les parties au-delà des écrans de démarrage. Aucun gain de temps démontré, aucun raccourci ajouté.
