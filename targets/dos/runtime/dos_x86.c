@@ -344,6 +344,48 @@ static DosX86Result far_jump(Decode *d, uint16_t selector, uint32_t offset) {
     return DOS_X86_OK;
 }
 
+static DosX86Result far_call(Decode *d, unsigned width, uint16_t selector, uint32_t offset) {
+    push(d, width, d->cpu->seg[X86_CS].selector);
+    push(d, width, d->cpu->eip);
+    return far_jump(d, selector, offset);
+}
+
+/* offset:selector stored at a memory operand. */
+static uint16_t far_pointer(Decode *d, Operand rm, unsigned width, bool address32, uint32_t *offset) {
+    *offset = get(d, rm, width);
+    uint32_t next = (rm.offset + width) & width_mask(address32 ? 4 : 2);
+    return (uint16_t)get(d, memory(d, next, rm.segment, 2), 2);
+}
+
+/* DAA, DAS, AAA, AAS as specified by the Intel manual. */
+static void decimal_adjust(DosX86 *cpu, unsigned op) {
+    unsigned al = read_reg(cpu, X86_EAX, 1), ah = read_reg(cpu, 4, 1);
+    const unsigned old = al;
+    const bool carry = cpu->eflags & CF, low = (al & 15) > 9 || (cpu->eflags & AF);
+    bool cf = false;
+    if (op == 0x27 || op == 0x2f) {
+        const bool high = old > 0x99 || carry;
+        const bool add = op == 0x27;
+        if (low) {
+            cf = carry || (add ? al > 0xf9 : al < 6);
+            al = (add ? al + 6 : al - 6) & 255;
+        }
+        if (high) { al = (add ? al + 0x60 : al - 0x60) & 255; cf = true; }
+        else if (add) cf = false;
+        write_reg(cpu, X86_EAX, 1, alu(cpu, OR, 1, al, 0));
+    } else {
+        if (low) {
+            unsigned ax = (al | ah << 8);
+            ax = op == 0x37 ? ax + 0x106 : ax - 0x106;
+            al = ax & 255;
+            write_reg(cpu, 4, 1, (ax >> 8) & 255);
+            cf = true;
+        }
+        write_reg(cpu, X86_EAX, 1, alu(cpu, OR, 1, al & 15, 0));
+    }
+    cpu->eflags = (cpu->eflags & ~(CF | AF)) | (cf ? CF : 0) | (low ? AF : 0);
+}
+
 static void commit(Decode *d, DosX86 *cpu) {
     const DosX86Bus *bus = d->bus;
     for (unsigned i = 0; i < d->writes; ++i) {
@@ -994,6 +1036,76 @@ static DOS_INLINE unsigned execute_opcode(DosX86 *cpu, const DosX86Bus *bus, uns
         result = segment_load(&d, op >> 3, pop(&d, width));
         break;
     case 0x0f: result = extended(&d, operand32, address32, segment); break;
+    case 0x27: case 0x2f: case 0x37: case 0x3f: decimal_adjust(&next, op); break;
+    case 0x9a: {
+        uint32_t offset = fetch(&d, width);
+        uint16_t selector = (uint16_t)fetch(&d, 2);
+        if (!d.fault) result = far_call(&d, width, selector, offset);
+        break;
+    }
+    case 0xc4: case 0xc5: { // LES, LDS
+        unsigned modrm = fetch(&d, 1);
+        Operand rm = decode_rm(&d, modrm, address32, segment, width);
+        if (!rm.memory) { result = DOS_X86_UNSUPPORTED; break; }
+        uint32_t offset;
+        uint16_t selector = far_pointer(&d, rm, width, address32, &offset);
+        if (d.fault) break;
+        result = segment_load(&d, op == 0xc4 ? X86_ES : X86_DS, selector);
+        if (result == DOS_X86_OK) write_reg(&next, (modrm >> 3) & 7, width, offset);
+        break;
+    }
+    case 0xc8: { // ENTER; nesting is bounded by the write buffer
+        uint32_t frame = fetch(&d, 2);
+        unsigned level = fetch(&d, 1) & 31;
+        if (level > 7) { result = DOS_X86_UNSUPPORTED; break; }
+        unsigned sp_width = next.seg[X86_SS].default32 ? 4 : 2;
+        push(&d, width, read_reg(&next, X86_EBP, width));
+        uint32_t top = read_reg(&next, X86_ESP, sp_width);
+        uint32_t bp = read_reg(&next, X86_EBP, sp_width);
+        for (unsigned i = 1; i < level; ++i) {
+            bp = (bp - width) & width_mask(sp_width);
+            push(&d, width, get(&d, memory(&d, bp, X86_SS, width), width));
+        }
+        if (level) push(&d, width, top);
+        write_reg(&next, X86_EBP, width, top);
+        write_reg(&next, X86_ESP, sp_width, next.reg[X86_ESP] - frame);
+        break;
+    }
+    case 0xca: case 0xcb: {
+        unsigned adjust = op == 0xca ? fetch(&d, 2) : 0;
+        uint32_t offset = pop(&d, width);
+        uint16_t selector = pop(&d, width);
+        unsigned sp_width = next.seg[X86_SS].default32 ? 4 : 2;
+        write_reg(&next, X86_ESP, sp_width, next.reg[X86_ESP] + adjust);
+        if (!d.fault) result = far_jump(&d, selector, offset);
+        break;
+    }
+    case 0xcc: case 0xce:
+        if (op == 0xce && !(next.eflags & OF)) break;
+        if (!d.fault && (!bus->interrupt || !bus->interrupt(bus, &next, op == 0xcc ? 3 : 4)))
+            result = DOS_X86_UNSUPPORTED;
+        break;
+    case 0xd4: { // AAM
+        unsigned base = fetch(&d, 1), al = read_reg(&next, X86_EAX, 1);
+        if (!base) { result = DOS_X86_DIVIDE_ERROR; break; }
+        write_reg(&next, 4, 1, al / base);
+        write_reg(&next, X86_EAX, 1, alu(&next, OR, 1, al % base, 0));
+        break;
+    }
+    case 0xd5: { // AAD
+        unsigned base = fetch(&d, 1);
+        unsigned al = read_reg(&next, X86_EAX, 1) + read_reg(&next, 4, 1) * base;
+        write_reg(&next, 4, 1, 0);
+        write_reg(&next, X86_EAX, 1, alu(&next, OR, 1, al & 255, 0));
+        break;
+    }
+    case 0xd7: { // XLAT
+        uint32_t offset = (next.reg[X86_EBX] + read_reg(&next, X86_EAX, 1)) &
+                          width_mask(address32 ? 4 : 2);
+        Operand mem = memory(&d, offset, segment < 6 ? segment : X86_DS, 1);
+        write_reg(&next, X86_EAX, 1, get(&d, mem, 1));
+        break;
+    }
     case 0x60: {
         uint32_t sp = read_reg(&next, X86_ESP, width);
         for (unsigned i = 0; i < 8; ++i)
@@ -1205,13 +1317,20 @@ static DOS_INLINE unsigned execute_opcode(DosX86 *cpu, const DosX86Bus *bus, uns
             put(&d, rm, size, alu(&next, group ? SUB : ADD, size, value, 1));
             next.eflags = (next.eflags & ~CF) | carry;
         } else if (op == 0xfe) result = DOS_X86_UNSUPPORTED;
-        else if (group == 2 || group == 4) {
+        else if (group == 3 || group == 5) {
+            if (!rm.memory) { result = DOS_X86_UNSUPPORTED; break; }
+            uint32_t offset;
+            uint16_t selector = far_pointer(&d, rm, width, address32, &offset);
+            if (!d.fault) result = group == 3 ? far_call(&d, width, selector, offset)
+                                              : far_jump(&d, selector, offset);
+        } else if (group == 2 || group == 4) {
             if (group == 2) push(&d, width, next.eip);
             jump(&d, value, operand32);
         } else if (group == 6) push(&d, width, value);
         else result = DOS_X86_UNSUPPORTED;
         break;
     }
+    case 0xf5: next.eflags ^= CF; break;
     case 0xf8: next.eflags &= ~CF; break;
     case 0xf9: next.eflags |= CF; break;
     case 0xfc: next.eflags &= ~0x400u; break;
