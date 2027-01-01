@@ -354,13 +354,26 @@ private:
 
     /* the cartridge's window: the same decode as the runtime's bus, a
      * byte only where the file backs the address */
+    static uint32_t rom_mirror(uint32_t at, uint32_t size) {
+        uint32_t base = 0, mask = 1u << 23;
+        if (!size) return 0;
+        while (at >= size) {
+            while (!(at & mask)) mask >>= 1;
+            at -= mask;
+            if (size > mask) { size -= mask; base += mask; }
+            mask >>= 1;
+        }
+        return base + at;
+    }
     std::optional<uint32_t> rom_offset(uint32_t at) const {
         const unsigned bank = at >> 16, off = at & 0xFFFF;
         if (bank == 0x7E || bank == 0x7F) return std::nullopt;
         if (off < 0x2000) return std::nullopt;                    /* the WRAM mirror */
         if (off < 0x8000) return std::nullopt;                    /* I/O and SRAM */
         if ((bank >= 0x40 && bank <= 0x7D) || bank >= 0xC0) {
-            if (!opt_.hirom && !opt_.exhirom) return std::nullopt; /* LoROM: open bus */
+            /* a coprocessor may map these banks its own way */
+            if (!opt_.hirom && !opt_.exhirom && (opt_.superfx || opt_.sa1 || opt_.sdd1 || opt_.mapper))
+                return std::nullopt;
         }
         uint32_t fo;
         if (opt_.exhirom)
@@ -368,8 +381,11 @@ private:
                               : 0x400000u + (uint32_t)(bank & 0x3F) * 0x10000u + off;
         else if (opt_.hirom)
             fo = (uint32_t)(bank & 0x3F) * 0x10000u + off;
-        else
-            fo = (uint32_t)(bank & 0x3F) * 0x8000u + (off & 0x7FFFu);
+        else {
+            /* as the runtime's snes_lorom_offset: A23 unconnected, upper banks mirrored */
+            fo = (uint32_t)(bank & 0x7F) * 0x8000u + (off & 0x7FFFu);
+            if ((bank & 0x40) && fo >= rom_.size()) fo = rom_mirror(fo, (uint32_t)rom_.size());
+        }
         if (fo >= rom_.size()) return std::nullopt;
         return fo;
     }
@@ -674,9 +690,9 @@ std::string Emitter::ea(const Ins& in, std::string& pre) const {
     case Mode::long_:
         return hex24(in.o[0] | in.o[1] << 8 | in.o[2] << 16);
     case Mode::longx:
-        return "(" + hex24(in.o[0] | in.o[1] << 8 | in.o[2] << 16) + "u + " + xi + ")";
+        return "((" + hex24(in.o[0] | in.o[1] << 8 | in.o[2] << 16) + "u + " + xi + ") & 0xFFFFFFu)";
     case Mode::longy:
-        return "(" + hex24(in.o[0] | in.o[1] << 8 | in.o[2] << 16) + "u + " + yi + ")";
+        return "((" + hex24(in.o[0] | in.o[1] << 8 | in.o[2] << 16) + "u + " + yi + ") & 0xFFFFFFu)";
     case Mode::sr:
         return "(uint32_t)(uint16_t)(s_ + " + hex(in.o[0], 2) + "u)";
     case Mode::sry:
@@ -807,7 +823,7 @@ bool Emitter::io_in_range(uint32_t lo, uint32_t hi) const {
         if (opt_.dsp1) {
             if (((b >= 0x30 && b <= 0x3F) || (b >= 0xB0 && b <= 0xBF)) && ohi >= 0x8000u)
                 return true;
-            if ((b <= 0x0F || (b >= 0x80 && b <= 0x8F)) && olo < 0x8000u && ohi >= 0x6000u)
+            if ((b <= 0x1F || (b >= 0x80 && b <= 0x9F)) && olo < 0x8000u && ohi >= 0x6000u)
                 return true;
         }
     }

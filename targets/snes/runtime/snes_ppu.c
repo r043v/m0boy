@@ -97,7 +97,10 @@ void snes_ppu_latch_counters(int write) {
 void snes_ppu_write(uint16_t at, uint8_t v) {
     unsigned r = at & 0xff;
     if (r >= 0x40) return;
+    /* leaving forced blank on the first vblank line reloads the OAM address (as bsnes) */
+    const int oam_rearm = r == 0x00 && (machine.ppu_regs[0] & 0x80) && machine.scanline == machine.vblank_line;
     machine.ppu_regs[r] = v;
+    if (oam_rearm) oam_reload();
     switch (r) {
     case 0x02: case 0x03: oam_reload(); break;
     case 0x04: {

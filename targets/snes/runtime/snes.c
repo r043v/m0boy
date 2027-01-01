@@ -381,7 +381,10 @@ static uint8_t io_read_raw(uint16_t at) {
         (at == 0x4800 || at == 0x4801 || at >= 0x4804))
         return snes_sdd1_io_read(at);
     if (at >= 0x2100 && at <= 0x213f) return snes_ppu_read(at);
-    if (at >= 0x4300 && at <= 0x437f) return machine.dma[(at >> 4) & 7][at & 15];
+    if (at >= 0x4300 && at <= 0x437f) {
+        const unsigned r = at & 15; /* $43xF mirrors $43xB, $43xC-E are open bus */
+        return r >= 12 && r < 15 ? c->mdr : machine.dma[(at >> 4) & 7][r == 15 ? 11 : r];
+    }
     if (at >= 0x2140 && at <= 0x217f) {
         /* snes9x re-arms the S-SMP on CPU reads too (ppu.cpp, SPC700_SHUTDOWN:
          * IAPU.APUExecuting = Settings.APUEnabled; IAPU.WaitCounter++), and
@@ -495,7 +498,11 @@ static void io_write(uint16_t at, uint8_t v) {
     SNES_SINK(io, at, v, 1);
     snes_cpu_t *c = &machine.cpu;
     if (at >= 0x2100 && at <= 0x213f) { snes_ppu_write(at, v); return; }
-    if (at >= 0x4300 && at <= 0x437f) { machine.dma[(at >> 4) & 7][at & 15] = v; return; }
+    if (at >= 0x4300 && at <= 0x437f) {
+        const unsigned r = at & 15;
+        if (r < 12 || r == 15) machine.dma[(at >> 4) & 7][r == 15 ? 11 : r] = v;
+        return;
+    }
     if (at >= 0x2140 && at <= 0x217f) {
         if (!machine.s9x_idle_skip) snes_apu_sync_access(1);
         snes_smp_port_write(at & 3, v);

@@ -53,20 +53,24 @@ std::optional<CartridgeInfo> inspect(const std::filesystem::path& path, std::str
         else hirom = false;
     }
     if (!lorom && !hirom) lorom = true; /* no readable header: assume LoROM */
+    /* ExHiROM: its header sits in the second 4 MiB */
+    std::vector<uint8_t> ex_head(0x40);
+    const bool exhirom = rom_bytes > 0x40FFC0u + 0x40 && read_header(0x40FFC0, ex_head) &&
+                         (ex_head[0x15] & 0x0F) == 5;
 
     CartridgeInfo cartridge;
     cartridge.system = SystemId::snes;
     std::vector<uint8_t> title(0x15);
-    if (read_header(lorom ? 0x7FC0 : 0xFFC0, head))
+    if (read_header(exhirom ? 0x40FFC0 : lorom ? 0x7FC0 : 0xFFC0, head))
         for (unsigned i = 0; i < 0x15; i++)
             title[i] = (head[i] >= 0x20 && head[i] < 0x7F) ? head[i] : ' ';
     cartridge.title = std::string(title.begin(), title.end());
     while (!cartridge.title.empty() && cartridge.title.back() == ' ') cartridge.title.pop_back();
     if (cartridge.title.empty()) cartridge.title = path.stem().string();
     cartridge.rom_bytes = rom_bytes;
-    const uint8_t ram_byte = read_header(lorom ? 0x7FC0 : 0xFFC0, head) ? head[0x18] : 0;
+    const uint8_t ram_byte = read_header(exhirom ? 0x40FFC0 : lorom ? 0x7FC0 : 0xFFC0, head) ? head[0x18] : 0;
     cartridge.cartridge_ram_bytes = snes_header_sram_size(ram_byte);
-    cartridge.mapper = hirom ? "HiROM" : "LoROM";
+    cartridge.mapper = exhirom ? "ExHiROM" : hirom ? "HiROM" : "LoROM";
     return cartridge;
 }
 } // namespace m0boy::snes

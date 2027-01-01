@@ -2072,6 +2072,14 @@ static void exhirom_test(void) {
     CHECK(snes_bus_read(0x008000) == 0x42 && snes_bus_read(0x408000) == 0x42);
 }
 
+static void dma_mirror_test(void) {
+    snes_init(big_rom, sizeof big_rom, 0, 0, 0, 0, 0, 0);
+    snes_bus_write(0x00430F, 0x5A);
+    CHECK(snes_bus_read(0x00430B) == 0x5A && snes_bus_read(0x00430F) == 0x5A);
+    snes_bus_write(0x00430C, 0x33);
+    CHECK(snes_bus_read(0x00430B) == 0x5A);
+}
+
 static void fidelity_test(void) {
     /* LoROM drops only A23: bank $40 starts at 2 MiB, $C0 mirrors $40;
      * a 3 MiB image repeats its last megabyte at 3 MiB (bank $60) */
@@ -2251,6 +2259,7 @@ int main(void) {
     warm_reset_test();
     fidelity_test();
     exhirom_test();
+    dma_mirror_test();
     return 0;
 }
 

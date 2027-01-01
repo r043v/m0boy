@@ -553,8 +553,8 @@ static inline int snes_io_irq_opcode(unsigned op) {
 #define A_ABSX(i) ((((uint32_t)dbr_ << 16) + OP16(i) + (XF ? (x_ & 0xFF) : x_)) & 0xFFFFFFu)
 #define A_ABSY(i) ((((uint32_t)dbr_ << 16) + OP16(i) + (XF ? (y_ & 0xFF) : y_)) & 0xFFFFFFu)
 #define A_LONG(i) OP24(i)
-#define A_LONGX(i) (OP24(i) + (XF ? (x_ & 0xFF) : x_))
-#define A_LONGY(i) (OP24(i) + (XF ? (y_ & 0xFF) : y_))
+#define A_LONGX(i) ((OP24(i) + (XF ? (x_ & 0xFF) : x_)) & 0xFFFFFFu)
+#define A_LONGY(i) ((OP24(i) + (XF ? (y_ & 0xFF) : y_)) & 0xFFFFFFu)
 #define A_SR(i) ((uint32_t)(uint16_t)(s_ + OP8(i)))
 #define A_SRIY(i) (__extension__({ const uint32_t q_ = A_SR(i); VIO(); \
     const unsigned w_ = rd(q_) | rd(WRAP16(q_)) << 8; VIO(); \
