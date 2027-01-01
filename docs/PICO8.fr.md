@@ -1,5 +1,7 @@
 # PICO-8 sur la Gamebuino META, la Pokitto et le PC
 
+Pour les captures DSY4 natives v2 de deepeel, régénérer le projet avec p8c. La sonde hôte définit `P8_CAPTURE_IDENTITIES` pour retrouver les noms des globales et captures ainsi que le rang lexical des fonctions. Le jeu ordinaire exclut ces tables à la compilation.
+
 Statut au 2026-10-23. Les étiquettes disent d'où vient chaque affirmation :
 **vérifié** (comparaison avec femto8 ou test automatique), **mesuré dans gm0**
 (émulateur, pas la console), **estimé**.
@@ -261,6 +263,23 @@ Le ramasse-miettes parcourt les mêmes globales que la sauvegarde. Si la
 cartouche remplace une primitive comme `t` ou une constante par une table,
 cette globale garde la table en vie. Régénérer les projets avec le nouveau
 `p8c` pour bénéficier de la correction.
+
+### Profil des chemins natifs — 1er janvier 2027
+
+Régénérer le projet avant de lancer `tools/pico8_capture.py --profile` de
+deepeel. La statistique des opérations sur nombres connus de `p8c` compte
+uniquement l’émission finale. Elle exclut les calculs spéculatifs.
+
+Avec `P8_PROFILE_SITES`, le C fournit les familles de chemins dans
+`p8_paths`. Les compteurs `p8_routes` distinguent les visites fusionnées
+validées, les échecs de lecture et de type à l’entrée de la fusion, les
+succès et replis des primitives intégrées et les éléments sautés par
+parcours accéléré. Un échec est imputé au début du groupe, même si une
+lecture antérieure a réussi. Le parcours compte les éléments sautés
+séparément des instructions effectivement visitées. Les recherches et
+collisions du runtime excluent les lectures directes internes aux fusions.
+Le profilage conserve les accès spécialisés. Pour mesurer la vitesse et
+la taille, compiler sans `P8_PROFILE_SITES`.
 
 ### Profil des collectes
 

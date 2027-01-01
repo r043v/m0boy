@@ -1517,10 +1517,8 @@ void p8_scan_p(const Val *t, Val *loop, const Str *k, unsigned slot, const Val *
 }
 const char *p8_gets_p(Val *d, const Val *t, const Str *k, unsigned slot) {
     /* k is a constant of the cartridge: a record holds it at `slot` or not at all */
-#ifdef P8_PROFILE_SITES
-    (void)slot;
-#else
     if (t->t == P8_TAB) {
+        P8_COUNT_SITE(lookups);
         const Tab *const tab = t->u.t;
         const Rec *r = 0;
         if (SHAPED(tab)) {
@@ -1540,6 +1538,7 @@ const char *p8_gets_p(Val *d, const Val *t, const Str *k, unsigned slot) {
                     return 0;
                 }
                 n = node_next(tab, n);
+                if (n) P8_COUNT_SITE(collisions);
             } while (n);
         }
         /* a method kept in ROM: its name is the constant itself */
@@ -1550,21 +1549,18 @@ const char *p8_gets_p(Val *d, const Val *t, const Str *k, unsigned slot) {
         }
         if (!p8_tab_meta(tab)) { *d = V_NIL; return 0; }
     }
-#endif
     return table_get(d, *t, V_STR(k));
 }
 /* A field the record already holds is written in place: __newindex only sees
  * absent keys. */
 static int set_field(const Val *t, const Str *k, const Val *v, unsigned slot) {
-#ifdef P8_PROFILE_SITES
-    return (void)t, (void)k, (void)v, (void)slot, 0;
-#endif
     if (t->t != P8_TAB || !SHAPED(t->u.t)) return 0;
     const Rec *const r = rec_of(t->u.t);
     const P8Shape *const s = &p8_shapes[r->shape];
     if (slot >= s->n || s->keys[slot] != k) return 0;
     uint8_t *const type = (uint8_t *)(rec_values(r) + s->n) + slot;
     if (*type == P8_NIL) return 0;
+    P8_COUNT_SITE(lookups);
     rec_values(r)[slot] = v->u;
     *type = (uint8_t)v->t;
     return 1;

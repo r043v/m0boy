@@ -181,10 +181,17 @@ static void emit_sites(void) {
     }
     E("};\nunsigned long long p8_hits[sizeof p8_sites / sizeof *p8_sites];\n"
       "P8SiteStats p8_site_stats[sizeof p8_sites / sizeof *p8_sites];\n"
+      "static struct { unsigned long long fused, field_fail, type_fail, native, native_fail, skipped; } p8_routes[sizeof p8_sites / sizeof *p8_sites];\n"
+      "#define P8_ROUTE(i, field) (++p8_routes[i].field)\n"
+      "#define P8_NATIVE_OK(i, test) ((test) ? (P8_ROUTE(i, native), 1) : (P8_ROUTE(i, native_fail), 0))\n"
+      "#define P8_SCAN_START(r) const int scan_start_ = (r).u.n >> 16\n"
+      "#define P8_SCAN_END(i, r) (p8_routes[i].skipped += ((r).u.n >> 16) - scan_start_)\n"
       "#define P8_ENTER() P8SiteStats *const caller_site = p8_current_site\n"
       "#define P8_HIT(i) (p8_current_site = &p8_site_stats[i], ++p8_hits[i])\n"
       "#define P8_LEAVE() (p8_current_site = caller_site)\n"
       "#else\n#define P8_ENTER() ((void)0)\n#define P8_HIT(i) ((void)0)\n"
+      "#define P8_ROUTE(i, field) ((void)0)\n#define P8_NATIVE_OK(i, test) (test)\n"
+      "#define P8_SCAN_START(r) ((void)0)\n#define P8_SCAN_END(i, r) ((void)0)\n"
       "#define P8_LEAVE() ((void)0)\n#endif\n");
 }
 
@@ -737,7 +744,7 @@ static void fuse_source(const Fuse *f, int r, char *text) {
 }
 
 /* a number operand: constant, or a value checked to be a number */
-static void fuse_number(const Proto *p, Fuse *f, int rk, int fail, char *text) {
+static void fuse_number(const Proto *p, Fuse *f, int rk, int fail, int site, char *text) {
     if (ISK(rk)) {
         sprintf(text, "(fix32_t)0x%xu", (unsigned)(uint32_t)(int32_t)nvalue(&p->k[INDEXK(rk)]));
         return;
@@ -746,7 +753,7 @@ static void fuse_number(const Proto *p, Fuse *f, int rk, int fail, char *text) {
     fuse_source(f, rk, at);
     const int local = f->reg[rk];
     if (local < 0 || !f->number[local]) {
-        E("        if (%s.t != P8_NUM) goto U%d;\n", at, fail);
+        E("        if (%s.t != P8_NUM) { P8_ROUTE(%d, type_fail); goto U%d; }\n", at, site, fail);
         if (local >= 0) f->number[local] = 1;
     }
     sprintf(text, "%s.u.n", at);
@@ -793,7 +800,7 @@ static void emit_fused(const Proto *p, int s, int e, const Regs *live, int first
                 } else {
                     E("        if (!p8_fld(&v%d, &%s, ", local, source);
                     emit_str_key(p, c);
-                    E(", %d)) goto U%d;\n", key_slot(p, c), s);
+                    E(", %d)) { P8_ROUTE(%d, field_fail); goto U%d; }\n", key_slot(p, c), first_site + s, s);
                     snprintf(f.read[f.reads].source, sizeof f.read[0].source, "%s", source);
                     f.read[f.reads].key = name;
                     f.read[f.reads++].local = local;
@@ -802,8 +809,8 @@ static void emit_fused(const Proto *p, int s, int e, const Regs *live, int first
             f.reg[a] = local;
         } else {
             char x[40], y[40];
-            fuse_number(p, &f, b, s, x);
-            fuse_number(p, &f, c, s, y);
+            fuse_number(p, &f, b, s, first_site + s, x);
+            fuse_number(p, &f, c, s, first_site + s, y);
             const int local = f.locals++;
             E("        v%d.u.n = %s(%s, %s); v%d.t = P8_NUM;\n", local, op == OP_ADD ? "fix32_add" : "fix32_sub", x, y, local);
             f.number[local] = 1;
@@ -813,11 +820,11 @@ static void emit_fused(const Proto *p, int s, int e, const Regs *live, int first
     const Instruction i = p->code[e];
     const int op = GET_OPCODE(i);
     char x[40], y[40];
-    fuse_number(p, &f, GETARG_B(i), s, x);
-    fuse_number(p, &f, GETARG_C(i), s, y);
+    fuse_number(p, &f, GETARG_B(i), s, first_site + s, x);
+    fuse_number(p, &f, GETARG_C(i), s, first_site + s, y);
     for (int r = 0; r < 256; r++)
         if (f.reg[r] >= 0 && (reg_in(&live[e + 1], r) || reg_in(&live[e + 2], r))) E("        R[%d] = v%d;\n", r, f.reg[r]);
-    for (int pc = s; pc <= e; pc++) E("        P8_HIT(%d);\n", first_site + pc);
+    for (int pc = s; pc <= e; pc++) E("        P8_HIT(%d); P8_ROUTE(%d, fused);\n", first_site + pc, first_site + pc);
     E("        if ((%s %s %s) != %d) goto L%d;\n        goto L%d;\n    }\nU%d:;\n", x,
       op == OP_EQ ? "==" : op == OP_LT ? "<" : "<=", y, GETARG_A(i), e + 2, e + 1, s);
 }
@@ -1036,7 +1043,7 @@ static int inline_native(const Proto *p, const unsigned char *target, int pc) {
     return -1;
 }
 
-static void emit_proto(const Proto *p, int id, int first_site) {
+static void emit_proto(const Proto *p, int id, int first_site, const char **paths) {
     const int n = p->sizecode;
     unsigned char *target = calloc((size_t)n + 2, 1);
     int has_closure_upvals = 0;
@@ -1109,15 +1116,26 @@ static void emit_proto(const Proto *p, int id, int first_site) {
         {
             Filter filter;
             Skip skip;
-            if (fusing && skip_loop(p, target, pc, &skip)) emit_skip(p, &skip, pc);
+            if (fusing && skip_loop(p, target, pc, &skip)) {
+                E("    { P8_SCAN_START(R[%d]);\n", skip.base);
+                emit_skip(p, &skip, pc);
+                E("    P8_SCAN_END(%d, R[%d]); }\n", first_site + pc, skip.base);
+            }
             /* before the element is read: the table is in its register by then */
             else if (!(fusing && (skip_loop(p, target, pc - 1, &skip) || skip_loop(p, target, pc - 2, &skip))))
             for (int start = pc - 1; start <= pc; start++)
-                if (!generic_mode() && start >= 0 && loop_filter(p, start, &filter) && filter.at == pc) emit_filter(p, &filter);
+                if (!generic_mode() && start >= 0 && loop_filter(p, start, &filter) && filter.at == pc) {
+                    const int base = GETARG_A(p->code[filter.loop]);
+                    E("    { P8_SCAN_START(R[%d]);\n", base);
+                    emit_filter(p, &filter);
+                    E("    P8_SCAN_END(%d, R[%d]); }\n", first_site + pc, base);
+                }
         }
         const int both = numbers && (op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_MOD ||
                                      op == OP_BAND || op == OP_BOR || op == OP_BXOR || op == OP_EQ || op == OP_LT || op == OP_LE) &&
                          rk_num(p, &numbers[pc], b) && rk_num(p, &numbers[pc], c);
+        const int site = first_site + pc;
+        const char *path = NULL;
         if (fused[pc]) {
             emit_fused(p, pc, fused[pc] - 1, live, first_site);
             slow_until = fused[pc] - 1;
@@ -1140,20 +1158,21 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             if (g >= 0 && globals[g].native >= 0 && !globals[g].set) E("R[%d].u.f = %s; R[%d].t = P8_CFN;\n", a, native_fns[globals[g].native], a);
             else if (g >= 0 && globals[g].constant >= 0 && !globals[g].set) E("R[%d].u.n = (fix32_t)0x%xu; R[%d].t = P8_NUM;\n", a, const_globals[globals[g].constant].raw, a);
             else if (g >= 0) E("R[%d] = G%d;\n", a, g);
-            else emit_get(p, pc, a, b, c, 1);
+            else { path = rk_is_str(p, c) ? "read_string" : "read"; emit_get(p, pc, a, b, c, 1); }
             break;
         }
         case OP_GETTABLE:
+            path = rk_is_str(p, c) ? "read_string" : "read";
             emit_get(p, pc, a, b, c, 0);
             break;
         case OP_SETTABUP: {
             const int g = global_of(p, a, b, 1);
             if (g >= 0) { E("G%d = *", g); emit_rk(p, c); E(";\n"); }
-            else emit_set(p, pc, a, b, c, 1);
+            else { path = "write"; emit_set(p, pc, a, b, c, 1); }
             break;
         }
         case OP_SETUPVAL: E("*cl->up[%d]->v = R[%d];\n", up_index(p, b), a); break;
-        case OP_SETTABLE: emit_set(p, pc, a, b, c, 0); break;
+        case OP_SETTABLE: path = "write"; emit_set(p, pc, a, b, c, 0); break;
         case OP_NEWTABLE: {
             const int shape = shape_at(id, pc);
             const int hinted = luaO_fb2int(c);
@@ -1163,16 +1182,17 @@ static void emit_proto(const Proto *p, int id, int first_site) {
         }
         case OP_SELF:
             E("R[%d] = R[%d]; ", a + 1, b);
+            path = rk_is_str(p, c) ? "read_string" : "read";
             emit_get(p, pc, a, a + 1, c, 0);
             break;
         case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD:
             if (both) {
                 static const char *const raw[] = { "fix32_add", "fix32_sub", "fix32_mul", "fix32_div", "fix32_mod" };
-                specialized_ops++;
+                if (paths) specialized_ops++;
                 E("R[%d].u.n = %s(", a, raw[op - OP_ADD]); emit_raw(p, b); E(", "); emit_raw(p, c); E("); R[%d].t = P8_NUM;\n", a);
                 break;
             }
-            E("%s(&R[%d], ", ARITH_FN[op - OP_ADD], a); emit_rk(p, b); E(", "); emit_rk(p, c); E(");\n");
+            path = "numeric"; E("%s(&R[%d], ", ARITH_FN[op - OP_ADD], a); emit_rk(p, b); E(", "); emit_rk(p, c); E(");\n");
             break;
         case OP_POW: case OP_IDIV: case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR: case OP_LSHR: case OP_ROTL: case OP_ROTR: {
             static const struct { OpCode op; const char *name; } map[] = {
@@ -1182,7 +1202,7 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             };
             const char *name = "";
             if (both) { /* AND, OR, XOR act on the raw bits */
-                specialized_ops++;
+                if (paths) specialized_ops++;
                 E("R[%d].u.n = (fix32_t)((uint32_t)", a); emit_raw(p, b);
                 E(" %c (uint32_t)", op == OP_BAND ? '&' : op == OP_BOR ? '|' : '^'); emit_raw(p, c);
                 E("); R[%d].t = P8_NUM;\n", a);
@@ -1190,17 +1210,17 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             }
             if (op == OP_POW) uses_pow = 1;
             for (unsigned m = 0; m < sizeof map / sizeof *map; m++) if (map[m].op == op) name = map[m].name;
-            E("p8_arith_p(%s, &R[%d], ", name, a); emit_rk(p, b); E(", "); emit_rk(p, c); E(");\n");
+            path = "numeric"; E("p8_arith_p(%s, &R[%d], ", name, a); emit_rk(p, b); E(", "); emit_rk(p, c); E(");\n");
             break;
         }
-        case OP_UNM: E("p8_unm_p(&R[%d], &R[%d]);\n", a, b); break;
+        case OP_UNM: path = "numeric"; E("p8_unm_p(&R[%d], &R[%d]);\n", a, b); break;
         case OP_PEEK: case OP_PEEK2: case OP_PEEK4:
             uses_mem = 1;
             E("p8_peek_p(&R[%d], &R[%d], %d);\n", a, b, op == OP_PEEK ? 1 : op == OP_PEEK2 ? 2 : 4);
             break;
         case OP_NOT: E("R[%d] = P8_TRUTHY(R[%d]) ? p8_k_false : p8_k_true;\n", a, b); break;
-        case OP_LEN: E("p8_len_p(&R[%d], &R[%d]);\n", a, b); break;
-        case OP_CONCAT: E("p8_concat_p(&R[%d], &R[%d], %d);\n", a, b, c - b + 1); break;
+        case OP_LEN: path = "length"; E("p8_len_p(&R[%d], &R[%d]);\n", a, b); break;
+        case OP_CONCAT: path = "concat"; E("p8_concat_p(&R[%d], &R[%d], %d);\n", a, b, c - b + 1); break;
         case OP_JMP:
             if (a) E("p8_upval_close(&R[%d]); ", a - 1);
             E("goto L%d;\n", pc + 1 + sbx);
@@ -1209,24 +1229,25 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             static const char *const fn[] = { "p8_eqi_p", "p8_lti_p", "p8_lei_p" };
             if (both) {
                 static const char *const sign[] = { "==", "<", "<=" };
-                specialized_ops++;
+                if (paths) specialized_ops++;
                 E("if (("); emit_raw(p, b); E(" %s ", sign[op - OP_EQ]); emit_raw(p, c); E(") != %d) goto L%d;\n", a, pc + 2);
                 break;
             }
-            E("if (%s(", fn[op - OP_EQ]); emit_rk(p, b); E(", "); emit_rk(p, c); E(") != %d) goto L%d;\n", a, pc + 2);
+            path = "compare"; E("if (%s(", fn[op - OP_EQ]); emit_rk(p, b); E(", "); emit_rk(p, c); E(") != %d) goto L%d;\n", a, pc + 2);
             break;
         }
         case OP_TEST: E("if (P8_TRUTHY(R[%d]) != %d) goto L%d;\n", a, c, pc + 2); break;
         case OP_TESTSET: E("if (P8_TRUTHY(R[%d]) != %d) goto L%d; else R[%d] = R[%d];\n", b, c, pc + 2, a, b); break;
         case OP_CALL: {
+            path = "call";
             const int native = fusing ? inline_native(p, target, pc) : -1;
             if (native >= 0 && !strcmp(INLINE_NATIVE[native].name, "count"))
-                E("if (R[%d].t == P8_TAB) p8_len_p(&R[%d], &R[%d]); else ", a + 1, a, a + 1);
+                E("if (P8_NATIVE_OK(%d, R[%d].t == P8_TAB)) p8_len_p(&R[%d], &R[%d]); else ", site, a + 1, a, a + 1);
             else if (native >= 0) {
                 const int args = INLINE_NATIVE[native].args;
-                E("if (R[%d].t == P8_NUM", a + 1);
+                E("if (P8_NATIVE_OK(%d, R[%d].t == P8_NUM", site, a + 1);
                 if (args == 2) E(" && R[%d].t == P8_NUM", a + 2);
-                E(") { R[%d].u.n = %s(R[%d].u.n", a, INLINE_NATIVE[native].fn, a + 1);
+                E(")) { R[%d].u.n = %s(R[%d].u.n", a, INLINE_NATIVE[native].fn, a + 1);
                 if (args == 2) E(", R[%d].u.n", a + 2);
                 E("); R[%d].t = P8_NUM; } else ", a);
             }
@@ -1242,6 +1263,7 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             break;
         }
         case OP_TAILCALL:
+            path = "call";
             if (has_closure_upvals) E("p8_upval_close(R); ");
             if (resumable) E("resume%d: ", pc);
             E("{ int n_ = p8_call(&R[%d], ", a);
@@ -1256,13 +1278,14 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             if (b) E("%d", b - 1); else E("top - %d", a);
             E("; for (int i_ = 0; i_ < n_; i_++) base[i_] = R[%d + i_]; p8_top = old_top; P8_LEAVE(); return n_; }\n", a);
             break;
-        case OP_FORPREP: E("p8_forprep(&R[%d]); goto L%d;\n", a, pc + 1 + sbx); break;
+        case OP_FORPREP: path = "numeric"; E("p8_forprep(&R[%d]); goto L%d;\n", a, pc + 1 + sbx); break;
         case OP_FORLOOP:
             E("{ const fix32_t step_ = R[%d].u.n, prev_ = R[%d].u.n, idx_ = fix32_add(prev_, step_), limit_ = R[%d].u.n;\n", a + 2, a, a + 1);
             E("      const int wrapped_ = step_ > 0 ? (idx_ < prev_ && prev_ <= limit_) : (prev_ < idx_ && limit_ <= prev_);\n");
             E("      if (!wrapped_ && (step_ > 0 ? idx_ <= limit_ : limit_ <= idx_)) { R[%d] = V_NUM(idx_); R[%d] = V_NUM(idx_); goto L%d; } }\n", a, a + 3, pc + 1 + sbx);
             break;
         case OP_TFORCALL:
+            path = "call";
             E("R[%d] = R[%d]; R[%d] = R[%d]; R[%d] = R[%d];\n", a + 5, a + 2, a + 4, a + 1, a + 3, a);
             if (resumable) E("resume%d: ", pc);
             E("    { int n_ = p8_call(&R[%d], 2);", a + 3);
@@ -1271,7 +1294,7 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             break;
         case OP_TFORLOOP: E("if (R[%d].t != P8_NIL) { R[%d] = R[%d]; goto L%d; }\n", a + 1, a, a + 1, pc + 1 + sbx); break;
         case OP_SETLIST: {
-            int cc = c;
+            path = "write_list"; int cc = c;
             if (cc == 0) cc = (int)GETARG_Ax(p->code[pc + 1]);
             E("{ const int n_ = ");
             if (b) E("%d", b); else E("top - %d", a + 1);
@@ -1310,6 +1333,7 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             fprintf(stderr, "error: unsupported opcode %s in function %d\n", luaP_opnames[op], id);
             exit(1);
         }
+        if (paths) paths[site] = path;
     }
     E("}\n\n");
     free(target);
@@ -1326,6 +1350,20 @@ static void c_string(FILE *f, const char *s, size_t len) {
         else fprintf(f, "\\%03o", ch);
     }
     fputc('"', f);
+}
+
+/* Lexical preorder, independent of the numbering chosen for C symbols. */
+static void emit_identity(const Proto *p, int *ordinal) {
+    E("    { f%d, %d, (const char *const[]){ ", proto_id(p), (*ordinal)++);
+    for (int u = 0; u < p->sizeupvalues; ++u) {
+        if (is_env_upvalue(p, u)) continue;
+        const TString *name = p->upvalues[u].name;
+        if (!name) { fprintf(stderr, "missing capture name\n"); exit(1); }
+        c_string(out, getstr(name), strlen(getstr(name)));
+        E(", ");
+    }
+    E("0 } },\n");
+    for (int i = 0; i < p->sizep; ++i) emit_identity(p->p[i], ordinal);
 }
 
 static uint32_t p8c_hash(const char *s, size_t len) {
@@ -1485,7 +1523,7 @@ int p8c_main(int argc, char **argv) {
 
     /* discover the globals and strings first: they are numbered by use */
     out = fopen("/dev/null", "w");
-    for (int i = 0; i < n_protos; i++) emit_proto(protos[i], i, 0);
+    for (int i = 0; i < n_protos; i++) emit_proto(protos[i], i, 0, NULL);
     fclose(out);
 
     int warnings = 0;
@@ -1565,6 +1603,18 @@ int p8c_main(int argc, char **argv) {
         else E("static Val G%d; /* %s */\n", i, g->name);
     }
     if (env_table) E("static Val env_value, main_value;\n");
+    E("#ifdef P8_CAPTURE_IDENTITIES\nP8Binding p8_bindings[] = {\n");
+    if (env_table) E("    { \"@env\", &env_value }, { \"@main\", &main_value },\n");
+    for (int i = 0; i < n_globals; ++i) {
+        if (!has_global_slot(&globals[i])) continue;
+        E("    { ");
+        c_string(out, globals[i].name, globals[i].len);
+        E(", &G%d },\n", i);
+    }
+    E("    { 0, 0 }\n};\nconst P8Identity p8_identities[] = {\n");
+    int ordinal = 0;
+    emit_identity(main_proto, &ordinal);
+    E("    { 0, 0, 0 }\n};\n#endif\n");
     E("\nvoid p8_gen_reset_globals(void) {\n");
     for (int i = 0; i < n_globals; i++) {
         const Global *g = &globals[i];
@@ -1601,11 +1651,23 @@ int p8c_main(int argc, char **argv) {
         E("void p8_gen_reset_resume(void) { %s}\nvoid p8_gen_save_resume(p8_state_fn io, void *ctx) { (void)io; (void)ctx; }\n", env_table ? "env_value = main_value = p8_k_nil; " : "");
     }
     emit_sites();
+    int site_count = 0;
+    for (int i = 0; i < n_protos; i++) site_count += protos[i]->sizecode;
+    const char **paths = calloc((size_t)site_count, sizeof *paths);
+    if (!paths) { fclose(out); return 1; }
+    specialized_ops = 0;
     int first_site = 0;
     for (int i = 0; i < n_protos; i++) {
-        emit_proto(protos[i], i, first_site);
+        emit_proto(protos[i], i, first_site, paths);
         first_site += protos[i]->sizecode;
     }
+    E("#ifdef P8_PROFILE_SITES\nstatic const char *const p8_paths[] = {\n");
+    for (int i = 0; i < site_count; i++) {
+        if (paths[i]) E("    \"%s\",\n", paths[i]);
+        else E("    0,\n");
+    }
+    E("};\n#endif\n");
+    free(paths);
     const char *cbs[] = { "_init", "_update", "_update60", "_draw" };
     if (env_table) {
         const int n_natives = (int)(sizeof native_names / sizeof *native_names);
