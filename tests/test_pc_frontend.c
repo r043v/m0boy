@@ -49,6 +49,15 @@ int main(void) {
     pc.filter = 0;
     CHECK(pc_frontend_present_as(&pc, narrow, PC_PIX_RGB565, 2, 2, 2));
     CHECK(pc.texture_width == 2 && pc.texture_format == PC_PIX_RGB565);
+    /* the MSX matrix: letters as typed (AZERTY A sits on the QWERTY Q), the rest by place */
+    unsigned row, bit;
+    CHECK(pc_msx_key(SDL_SCANCODE_Q, SDLK_a, &row, &bit) && row == 2 && bit == 6);
+    CHECK(pc_msx_key(SDL_SCANCODE_C, SDLK_c, &row, &bit) && row == 3 && bit == 0);
+    CHECK(pc_msx_key(SDL_SCANCODE_Z, SDLK_z, &row, &bit) && row == 5 && bit == 7);
+    CHECK(pc_msx_key(SDL_SCANCODE_SPACE, SDLK_SPACE, &row, &bit) && row == 8 && bit == 0);
+    CHECK(pc_msx_key(SDL_SCANCODE_END, SDLK_END, &row, &bit) && row == 7 && bit == 2);
+    CHECK(!pc_msx_key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, &row, &bit)); /* stays the front end's */
+    CHECK(!pc_msx_key(SDL_SCANCODE_F5, SDLK_F5, &row, &bit));
     /* a state file belongs to one machine */
     memset(ram, 7, sizeof ram);
     CHECK(pc_state_save("test_pc_frontend.state", "a", ram_state));

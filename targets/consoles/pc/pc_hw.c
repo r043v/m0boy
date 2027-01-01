@@ -69,6 +69,9 @@ static int gpu_enabled, gpu_last;
 static uint8_t pad_now;
 static int two_players; /* a console with two pads asked for the second one */
 static uint8_t pad_second;
+/* The MSX keyboard: as held now, and as the frame's input has it (recorded and replayed with the pads). */
+static uint8_t keys_held[11], keys_frame[11];
+static uint64_t keys_taped; /* 1 + the frame keys_frame is for */
 static int turbo;
 static int scout; /* M0_SCOUT_FD: explored for deepeel, nobody watches or listens */
 
@@ -116,6 +119,31 @@ uint8_t pc_buttons_second(void) {
     return pad_second;
 }
 
+static int keyboard_event(void *context, const SDL_Event *event) {
+    (void)context;
+    unsigned row, bit;
+    if ((event->type != SDL_KEYDOWN && event->type != SDL_KEYUP) ||
+        !pc_msx_key(event->key.keysym.scancode, event->key.keysym.sym, &row, &bit)) return 0;
+    if (event->type == SDL_KEYDOWN) keys_held[row] |= (uint8_t)(1u << bit);
+    else keys_held[row] &= (uint8_t)~(1u << bit);
+    return 1;
+}
+
+const uint8_t *pc_keyboard_matrix(void) {
+    frontend.keyboard = 1;
+    frontend.event_sink = keyboard_event;
+    return keys_frame;
+}
+
+static void keyboard_frame(void) {
+    PcTape *tape = &frontend.tape;
+    if (!tape->replay && !tape->record) { memcpy(keys_frame, keys_held, sizeof keys_frame); return; }
+    if (keys_taped == frontend.frames + 1u) return;
+    keys_taped = frontend.frames + 1u;
+    if (!pc_tape_replay(tape, keys_frame, sizeof keys_frame)) memcpy(keys_frame, keys_held, sizeof keys_frame);
+    pc_tape_record(tape, keys_frame, sizeof keys_frame);
+}
+
 uint8_t pc_buttons(void) {
     pc_frontend_poll(&frontend, 0);
     if (frontend.quit) exit(0);
@@ -132,6 +160,7 @@ uint8_t pc_buttons(void) {
         b = pad_bits(pads[0]);
         pad_second = pad_bits(pads[1]);
     } else b = pad_bits(pc_frontend_buttons(&frontend));
+    if (frontend.keyboard) keyboard_frame();
     if (pad_now & 1) b |= M0_MB_A;
     if (pad_now & 2) b |= M0_MB_B;
     if (pad_now & 4) b |= M0_MB_HOME;

@@ -279,7 +279,14 @@ static void frame(void *) {
     m0_audio_frame();
     m0_lcd_end_frame();
     uint8_t keys = 0, pause = 0;
+#if M0_TARGET_PC && defined(SG_MSX)
+    const uint8_t *matrix = pc_keyboard_matrix(); /* first: the next read fills it */
+#endif
     const uint8_t mb = M0_PAD(SG_PAD_RAW());
+#if M0_TARGET_PC && defined(SG_MSX)
+    for (unsigned row = 0; row < 11; row++)
+        for (unsigned bit = 0; bit < 8; bit++) msx_key(row, bit, matrix[row] >> bit & 1);
+#endif
     /* the Sega pad: 1 up, 2 down, 4 left, 8 right, 16 button 1, 32 button 2 */
     keys = ((mb & M0_MB_UP) ? 1 : 0) | ((mb & M0_MB_DOWN) ? 2 : 0) | ((mb & M0_MB_LEFT) ? 4 : 0) |
            ((mb & M0_MB_RIGHT) ? 8 : 0) | (mb & (M0_MB_A | M0_MB_B));

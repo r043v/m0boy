@@ -395,6 +395,46 @@ static void screenshot(PcFrontend *pc, const void *pixels, PcPixelFormat format,
     free(wide);
 }
 
+/* The PC keyboard as the MSX key matrix (international layout, 11 rows of 8, MSX Technical Data Book):
+ * letters by the character the PC keyboard types (an AZERTY player types what is written on the key), everything
+ * else by its place.  Escape, Pause, F3 and F5 stay the front end's: End is the MSX ESC, Scroll Lock its STOP,
+ * PageUp and PageDown its F3 and F5, the menu key its SELECT. */
+int pc_msx_key(SDL_Scancode code, SDL_Keycode sym, unsigned *row, unsigned *bit) {
+    static const struct { SDL_Scancode code; uint8_t row, bit; } places[] = {
+        { SDL_SCANCODE_0, 0, 0 }, { SDL_SCANCODE_1, 0, 1 }, { SDL_SCANCODE_2, 0, 2 }, { SDL_SCANCODE_3, 0, 3 },
+        { SDL_SCANCODE_4, 0, 4 }, { SDL_SCANCODE_5, 0, 5 }, { SDL_SCANCODE_6, 0, 6 }, { SDL_SCANCODE_7, 0, 7 },
+        { SDL_SCANCODE_8, 1, 0 }, { SDL_SCANCODE_9, 1, 1 }, { SDL_SCANCODE_MINUS, 1, 2 },
+        { SDL_SCANCODE_EQUALS, 1, 3 }, { SDL_SCANCODE_BACKSLASH, 1, 4 }, { SDL_SCANCODE_LEFTBRACKET, 1, 5 },
+        { SDL_SCANCODE_RIGHTBRACKET, 1, 6 }, { SDL_SCANCODE_SEMICOLON, 1, 7 },
+        { SDL_SCANCODE_APOSTROPHE, 2, 0 }, { SDL_SCANCODE_GRAVE, 2, 1 }, { SDL_SCANCODE_COMMA, 2, 2 },
+        { SDL_SCANCODE_PERIOD, 2, 3 }, { SDL_SCANCODE_SLASH, 2, 4 }, { SDL_SCANCODE_NONUSBACKSLASH, 2, 5 },
+        { SDL_SCANCODE_LSHIFT, 6, 0 }, { SDL_SCANCODE_RSHIFT, 6, 0 }, { SDL_SCANCODE_LCTRL, 6, 1 },
+        { SDL_SCANCODE_RCTRL, 6, 1 }, { SDL_SCANCODE_LALT, 6, 2 }, { SDL_SCANCODE_CAPSLOCK, 6, 3 },
+        { SDL_SCANCODE_RALT, 6, 4 }, { SDL_SCANCODE_F1, 6, 5 }, { SDL_SCANCODE_F2, 6, 6 },
+        { SDL_SCANCODE_PAGEUP, 6, 7 }, { SDL_SCANCODE_F4, 7, 0 }, { SDL_SCANCODE_PAGEDOWN, 7, 1 },
+        { SDL_SCANCODE_END, 7, 2 }, { SDL_SCANCODE_TAB, 7, 3 }, { SDL_SCANCODE_SCROLLLOCK, 7, 4 },
+        { SDL_SCANCODE_BACKSPACE, 7, 5 }, { SDL_SCANCODE_APPLICATION, 7, 6 }, { SDL_SCANCODE_RETURN, 7, 7 },
+        { SDL_SCANCODE_SPACE, 8, 0 }, { SDL_SCANCODE_HOME, 8, 1 }, { SDL_SCANCODE_INSERT, 8, 2 },
+        { SDL_SCANCODE_DELETE, 8, 3 }, { SDL_SCANCODE_LEFT, 8, 4 }, { SDL_SCANCODE_UP, 8, 5 },
+        { SDL_SCANCODE_DOWN, 8, 6 }, { SDL_SCANCODE_RIGHT, 8, 7 },
+        { SDL_SCANCODE_KP_MULTIPLY, 9, 0 }, { SDL_SCANCODE_KP_PLUS, 9, 1 }, { SDL_SCANCODE_KP_DIVIDE, 9, 2 },
+        { SDL_SCANCODE_KP_0, 9, 3 }, { SDL_SCANCODE_KP_1, 9, 4 }, { SDL_SCANCODE_KP_2, 9, 5 },
+        { SDL_SCANCODE_KP_3, 9, 6 }, { SDL_SCANCODE_KP_4, 9, 7 }, { SDL_SCANCODE_KP_5, 10, 0 },
+        { SDL_SCANCODE_KP_6, 10, 1 }, { SDL_SCANCODE_KP_7, 10, 2 }, { SDL_SCANCODE_KP_8, 10, 3 },
+        { SDL_SCANCODE_KP_9, 10, 4 }, { SDL_SCANCODE_KP_MINUS, 10, 5 }, { SDL_SCANCODE_KP_COMMA, 10, 6 },
+        { SDL_SCANCODE_KP_PERIOD, 10, 7 },
+    };
+    if (sym >= SDLK_a && sym <= SDLK_z) { /* A and B close row 2, then C-J, K-R, S-Z */
+        const unsigned letter = (unsigned)(sym - SDLK_a);
+        *row = letter < 2 ? 2u : 3u + (letter - 2u) / 8u;
+        *bit = letter < 2 ? 6u + letter : (letter - 2u) % 8u;
+        return 1;
+    }
+    for (unsigned i = 0; i < sizeof places / sizeof places[0]; ++i)
+        if (places[i].code == code) { *row = places[i].row; *bit = places[i].bit; return 1; }
+    return 0;
+}
+
 static uint16_t controller_buttons(SDL_GameController *pad) {
     uint16_t b = 0;
     const int x = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
@@ -425,7 +465,7 @@ static uint16_t live_buttons(const PcFrontend *pc) {
         (k[SDL_SCANCODE_C] || k[SDL_SCANCODE_A] ? PC_C : 0) | (k[SDL_SCANCODE_S] ? PC_D : 0) |
         (k[SDL_SCANCODE_Q] ? PC_L : 0) | (k[SDL_SCANCODE_E] ? PC_R : 0) |
         (k[SDL_SCANCODE_RETURN] ? PC_START : 0) |
-        (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT] || k[SDL_SCANCODE_BACKSPACE] ||
+        ((!pc->keyboard && (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT] || k[SDL_SCANCODE_BACKSPACE])) ||
          k[SDL_SCANCODE_ESCAPE] ? PC_SELECT : 0);
     if (pc->pad && SDL_GameControllerGetAttached(pc->pad)) {
         b |= controller_buttons(pc->pad);

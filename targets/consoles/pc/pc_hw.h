@@ -17,6 +17,9 @@ uint8_t pc_buttons(void);
 /* The second pad's M0_MB_* bits, as the last pc_buttons read them; the first call turns the reading on (records
  * and replays then hold four pads a frame). */
 uint8_t pc_buttons_second(void);
+/* The MSX keyboard matrix (11 rows, bit set: held), as the last pc_buttons read it; the first call gives the PC
+ * keyboard to the console.  A record then holds the matrix after the pads. */
+const uint8_t *pc_keyboard_matrix(void);
 /* Buttons held on top of the keyboard's (a profile training, m0_train.h):
  * a=1 b=2 select=4 start=8 right=16 left=32 up=64 down=128. */
 void pc_set_pad(uint8_t pad);

@@ -159,6 +159,7 @@ typedef struct {
     void (*redraw)(void *context);
     void *redraw_context;
     unsigned events;          /* PC_WINDOW_* not taken yet */
+    int keyboard;             /* the keyboard is the console's: Shift and Backspace no longer stand for SELECT */
     /* A console with a keyboard of its own sees each event first; 1: taken, the front end ignores it. */
     int (*event_sink)(void *context, const SDL_Event *event);
     void *event_context;
@@ -263,5 +264,8 @@ void pc_vulkan_close(PcFrontend *pc);
 struct M0VCapture;
 int pc_frontend_present_gpu(PcFrontend *pc, struct M0VCapture *capture, unsigned width, unsigned height);
 #endif
+
+/* The MSX key of a PC key (scancode and keycode of its SDL event): 1, with its place in the matrix. */
+int pc_msx_key(SDL_Scancode code, SDL_Keycode sym, unsigned *row, unsigned *bit);
 
 #endif

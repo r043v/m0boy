@@ -36,6 +36,13 @@ Le titre donne la vitesse réelle. `M0BOY_WINDOW=1280x720|full` et
   `pc_frontend_buttons` : 2 octets (bits `PC_UP`…).
   La Master System lit deux manettes (`pc_frontend_players`, 8 octets) : ses
   enregistrements d'avant le 1er janvier 2027 (2 octets) ne se rejouent plus.
+- **Clavier MSX** : le programme MSX PC reçoit le clavier comme matrice MSX
+  (`pc_keyboard_matrix`, 11 octets après les manettes dans l'enregistrement,
+  donc les anciens enregistrements MSX ne se rejouent plus). Les lettres suivent
+  le caractère tapé, le reste la place de la touche. Échap, Pause, F3 et F5
+  restent à la fenêtre : Fin donne ESC, Arrêt défil STOP, Page haut et Page bas
+  F3 et F5, la touche menu SELECT. Tab va au MSX (pas de vitesse maximale) et P
+  ne met plus en pause ; les flèches, X et Z servent aussi de manette.
 
 ## Pour brancher une console
 
