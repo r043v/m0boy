@@ -91,7 +91,7 @@ struct ngp_t {
     ngp_gfx_t gfx;
     /* timers (the TLCS-900H's own 8-bit timers) */
     uint8_t trun, t01mod, t23mod, trdc, tffcr;
-    uint8_t timer_tick[4];          /* the 8-bit counters, as the guest reads them */
+    uint16_t timer_tick[4];         /* the 8-bit counters, wide enough for the 256 counts of TREG=0 */
     uint8_t timer_threshold[4];
     uint32_t timer_clock[4];        /* sub-counter, CPU ticks */
     uint32_t timer_hint;            /* ticks accumulated towards the next line */

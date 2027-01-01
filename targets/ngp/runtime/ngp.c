@@ -306,6 +306,11 @@ void ngp_test_int_hdma(unsigned index, uint8_t vector) {
 #define TIMER_T16_RATE (16 * TIMER_T1_RATE)
 #define TIMER_T256_RATE (256 * TIMER_T1_RATE)
 
+/* counts to a match: TREG=0 matches when the 8-bit counter overflows */
+static inline unsigned timer_period(unsigned t) {
+    return machine.timer_threshold[t] ? machine.timer_threshold[t] : 256u;
+}
+
 static __attribute__((noinline)) void timers_012(uint32_t ticks) {
     /* timer 0 */
     machine.timer0_tick = 0;
@@ -325,7 +330,7 @@ static __attribute__((noinline)) void timers_012(uint32_t ticks) {
                 while (machine.timer_clock[0] >= TIMER_T16_RATE) { machine.timer_tick[0]++; machine.timer_clock[0] -= TIMER_T16_RATE; }
                 break;
         }
-        if (machine.timer_threshold[0] && machine.timer_tick[0] >= machine.timer_threshold[0]) {
+        if (machine.timer_tick[0] >= timer_period(0)) {
             machine.timer_tick[0] = 0;
             machine.timer0_tick = 1;
             ngp_test_int_hdma(NGP_INT_TIMER0, 0x10);
@@ -348,7 +353,7 @@ static __attribute__((noinline)) void timers_012(uint32_t ticks) {
                 while (machine.timer_clock[1] >= TIMER_T256_RATE) { machine.timer_tick[1]++; machine.timer_clock[1] -= TIMER_T256_RATE; }
                 break;
         }
-        if (machine.timer_threshold[1] && machine.timer_tick[1] >= machine.timer_threshold[1]) {
+        if (machine.timer_tick[1] >= timer_period(1)) {
             machine.timer_tick[1] = 0;
             ngp_test_int_hdma(NGP_INT_TIMER1, 0x11);
         }
@@ -369,7 +374,7 @@ static __attribute__((noinline)) void timers_012(uint32_t ticks) {
                 while (machine.timer_clock[2] >= TIMER_T16_RATE) { machine.timer_tick[2]++; machine.timer_clock[2] -= TIMER_T16_RATE; }
                 break;
         }
-        if (machine.timer_threshold[2] && machine.timer_tick[2] >= machine.timer_threshold[2]) {
+        if (machine.timer_tick[2] >= timer_period(2)) {
             machine.timer_tick[2] = 0;
             machine.timer2_tick = 1;
             ngp_test_int_hdma(NGP_INT_TIMER2, 0x12);
@@ -394,7 +399,7 @@ static inline void timer_3(uint32_t ticks) {
                 while (machine.timer_clock[3] >= TIMER_T256_RATE) { machine.timer_tick[3]++; machine.timer_clock[3] -= TIMER_T256_RATE; }
                 break;
         }
-        if (machine.timer_threshold[3] && machine.timer_tick[3] >= machine.timer_threshold[3]) {
+        if (machine.timer_tick[3] >= timer_period(3)) {
             machine.timer_tick[3] = 0;
             ngp_z80_irq();
             ngp_test_int_hdma(NGP_INT_TIMER3, 0x13);
@@ -678,7 +683,7 @@ static int irq_takeable(void) {
 
 /* one timer: its threshold already reached, or the ticks to its next count */
 static void timer_due(unsigned t, uint32_t rate, uint32_t *due) {
-    if (machine.timer_threshold[t] && machine.timer_tick[t] >= machine.timer_threshold[t]) *due = 0;
+    if (machine.timer_tick[t] >= timer_period(t)) *due = 0;
     else if (rate) {
         const uint32_t clock = machine.timer_clock[t];
         if (clock >= rate) *due = 0;

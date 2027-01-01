@@ -158,6 +158,7 @@ static void timers(void) {
     CHECK(NEAR(matches(0, 2, 100), 6144000 / (512 * 100)));     /* T4 */
     CHECK(NEAR(matches(1, 3, 1), 6144000 / 32768));             /* T256 */
     CHECK(NEAR(matches(2, 1, 100), 6144000 / (128 * 100)));
+    CHECK(NEAR(matches(0, 1, 0), 6144000 / (128 * 256)));       /* TREG=0 is 256 */
 }
 
 static void compat_palette(void) {
