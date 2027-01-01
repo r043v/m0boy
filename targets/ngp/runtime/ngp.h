@@ -31,6 +31,7 @@ extern "C" {
  *                      cartridge directly, like every NGP emulator). */
 
 enum { NGP_SCREEN_W = 160, NGP_SCREEN_H = 152, NGP_LINES = 198, NGP_LINE_TICKS = 515 };
+enum { NGP_RTC_SECOND = 6144000 };   /* CPU ticks in a second of the clock */
 enum { NGP_RAM_BYTES = 0x4000, NGP_BIOS_BYTES = 0x10000 };
 enum { NGP_IRQ_TABLE = 0x6FB8, NGP_IRQ_SLOTS = 18, NGP_IRQ_STUB = 0xFF23DF };
 /* interrupt indexes in the RAM vector table; the sources the machine raises */
@@ -113,6 +114,7 @@ struct ngp_t {
     uint32_t rom_size;
     uint8_t *bios;                  /* the synthesised BIOS */
     uint8_t rtc_latch[7];
+    uint32_t rtc_cyc;              /* cycle at which the clock's current second began */
     /* sound */
     uint8_t z80_enabled, chip_enabled, comm_byte;
     int32_t z80_runtime;
@@ -195,6 +197,7 @@ void ngp_tick(uint32_t ticks);
 /* Host measurement: skip scanline composition (device timing stays). */
 extern uint8_t ngp_skip_render;
 int ngp_gfx_line(void);
+void ngp_rtc_sync(void);           /* count the seconds elapsed, at least once per wrap of the cycle counter */
 uint8_t ngp_gfx_read(uint32_t addr);
 void ngp_gfx_write(uint32_t addr, uint8_t v);
 

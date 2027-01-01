@@ -199,6 +199,46 @@ static void timer_modes(void) {
     CHECK(NEAR(pair_matches(2, 0xD1, 10, 40), (6144000 / 128 + 62) / 63));     /* PWM: wraps at 2^6 - 1 */
 }
 
+/* the raster line on which the first V-INT of a frame arrives with a window ending at `bottom` */
+static unsigned vint_line(uint8_t top, uint8_t height) {
+    boot();
+    machine.cpu.sr |= 0x6000;
+    ngp_write(0x8000, 0x80);
+    ngp_write(0x8003, top);
+    ngp_write(0x8005, height);
+    machine.hdma_vector[0] = 0x0B;
+    machine.dma_m[0] = 0x14;
+    machine.dma_c[0] = 0;
+    while (!machine.dma_s[0]) {
+        machine.v_int = 0;
+        ngp_tick(8);
+    }
+    return machine.gfx.raster_line;
+}
+
+/* the clock after `n` seconds, in steps the 32-bit cycle counter can hold */
+static void pass_seconds(uint32_t n) {
+    while (n) {
+        const uint32_t step = n < 600 ? n : 600;
+        machine.cyc += step * 6144000u;
+        ngp_rtc_sync();
+        n -= step;
+    }
+}
+
+static void vint_window_and_rtc(void) {
+    CHECK(vint_line(0, 0xFF) == 152);
+    CHECK(vint_line(10, 90) == 100);
+
+    boot();
+    CHECK(ngp_read(0x95) == 0x00 && ngp_read(0x96) == 0x00);
+    pass_seconds(61);
+    CHECK(ngp_read(0x95) == 0x01 && ngp_read(0x96) == 0x01);
+    pass_seconds(31 * 86400 - 61);                                     /* into February */
+    CHECK(ngp_read(0x92) == 0x02 && ngp_read(0x93) == 0x01 && ngp_read(0x94) == 0x00);
+    CHECK(ngp_read(0x97) == 0x00);                                     /* 2026-02-01 is a Sunday */
+}
+
 static void compat_palette(void) {
     boot();
     ngp_gfx_t *g = &machine.gfx;
@@ -327,7 +367,7 @@ static void sound(void) {
 }
 
 int main(void) {
-    carry(); mula(); halt(); swi(); micro_dma(); timers(); timer_modes(); compat_palette(); font(); flash(); flash_blocks(); sound();
+    carry(); mula(); halt(); swi(); micro_dma(); timers(); timer_modes(); vint_window_and_rtc(); compat_palette(); font(); flash(); flash_blocks(); sound();
     if (failures) { fprintf(stderr, "%u failures\n", failures); return 1; }
     puts("ngp fidelity: ok");
     return 0;

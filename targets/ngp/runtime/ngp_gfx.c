@@ -242,7 +242,7 @@ static void delayed_settings(void) {
 }
 
 /* the line work the tick loop calls once per 515 ticks: draws the line,
- * raises the H-INT (returned) and the V-INT at line 152 */
+ * raises the H-INT (returned) and the V-INT once the window is drawn; the frame ends at line 152 */
 uint8_t ngp_skip_render;
 int ngp_gfx_line(void) {
     int h_int = 0;
@@ -267,9 +267,14 @@ int ngp_gfx_line(void) {
     if (machine.gfx.raster_line == NGP_SCREEN_H) {
         machine.gfx.blink = 1;
         machine.v_int = 1; /* the frame boundary, whatever the IRQ enable */
-        if (machine.gfx.control_int & 0x80)
-            ngp_test_int_hdma(NGP_INT_VBLANK, 0x0B);
+        ngp_rtc_sync();
     }
+    /* after line WBA.V + WSI.V of the screen: 152 unless the window ends higher up */
+    unsigned bottom = (unsigned)machine.gfx.wba_v + machine.gfx.wsi_v;
+    if (bottom > NGP_SCREEN_H) bottom = NGP_SCREEN_H;
+    if (!bottom) bottom = 1;
+    if (machine.gfx.raster_line == bottom && machine.gfx.control_int & 0x80)
+        ngp_test_int_hdma(NGP_INT_VBLANK, 0x0B);
     if (machine.gfx.raster_line == (uint16_t)(machine.gfx.screen_period + 1)) {
         machine.gfx.raster_line = 0;
         machine.gfx.c_ovr = 0;

@@ -32,6 +32,29 @@ static void flash_mark(uint32_t addr) {
     if (block < NGP_FLASH_BLOCKS) machine.flash_dirty[block >> 5] |= 1u << (block & 31);
 }
 
+/* one more of a BCD byte; true when it passed `last` and restarted at `first` */
+static int bcd_next(uint8_t *v, uint8_t first, uint8_t last) {
+    if (*v >= last) { *v = first; return 1; }
+    *v = (uint8_t)(*v + ((*v & 0x0F) == 9 ? 7 : 1));
+    return 0;
+}
+
+/* The clock runs on emulated time, so that a replay reads the same dates.  rtc_latch: year, month, day, hour,
+ * minute, second, weekday (0 = Sunday), all BCD. */
+void ngp_rtc_sync(void) {
+    static const uint8_t days[13] = { 0x31, 0x31, 0x28, 0x31, 0x30, 0x31, 0x30, 0x31, 0x31, 0x30, 0x31, 0x30, 0x31 };
+    uint8_t *t = machine.rtc_latch;
+    while (machine.cyc - machine.rtc_cyc >= NGP_RTC_SECOND) {
+        machine.rtc_cyc += NGP_RTC_SECOND;
+        if (!bcd_next(&t[5], 0, 0x59) || !bcd_next(&t[4], 0, 0x59) || !bcd_next(&t[3], 0, 0x23)) continue;
+        t[6] = (uint8_t)(t[6] >= 6 ? 0 : t[6] + 1);
+        const unsigned month = (t[1] >> 4) * 10u + (t[1] & 15u), year = (t[0] >> 4) * 10u + (t[0] & 15u);
+        uint8_t last = days[month < 13 ? month : 0];
+        if (month == 2 && !(year & 3)) last = 0x29;
+        if (bcd_next(&t[2], 1, last) && bcd_next(&t[1], 1, 0x12)) bcd_next(&t[0], 0, 0x99);
+    }
+}
+
 /* a cartridge-window address as the offset into the rom image */
 static uint32_t flash_offset(uint32_t addr) {
     if (addr >= 0x200000 && addr < 0x400000) return addr - 0x200000;
@@ -1152,6 +1175,7 @@ void ngp_reset(void) {
     machine.rtc_latch[2] = 0x01; machine.rtc_latch[3] = 0x00;
     machine.rtc_latch[4] = 0x00; machine.rtc_latch[5] = 0x00;
     machine.rtc_latch[6] = 0x04;
+    machine.rtc_cyc = machine.cyc;
     /* the CPU: SR 0xF800 (mask level 7, everything masked), XSP in the BIOS
      * workspace, the global registers as the BIOS would have left them */
     machine.cpu.sr = 0xF800;
