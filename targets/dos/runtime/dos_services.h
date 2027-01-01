@@ -34,6 +34,10 @@ typedef struct {
     int16_t mouse_visibility;
     uint8_t keyboard_data, keyboard_control;
     bool keyboard_full, keyboard_irq;
+    bool timer_pending, timer_irq; /* IRQ0: waiting for IF, then in service until its EOI */
+    uint8_t pit_byte, pit_low;     /* channel 0 reload, written low byte first */
+    uint16_t pit_reload;           /* 0 is 65536, the BIOS rate (18.2 Hz) */
+    uint32_t timer_next;           /* ticks of the next IRQ0, 0 before the first */
     bool real_mode;          /* MZ/COM: IVT and paragraph services */
     uint16_t dta_segment, dta_offset;
     struct { uint16_t segment, paragraphs; } blocks[32]; /* real-mode arena, one MCB paragraph apart */
@@ -52,6 +56,10 @@ enum {
 bool dos_services_key(const DosX86Bus *bus, DosX86 *cpu, uint8_t scan_code);
 void dos_services_mouse(DosServices *services, uint16_t x, uint16_t y, uint16_t buttons);
 void dos_services_clock(const DosX86Bus *bus, const DosX86 *cpu);
+/* IRQ0 for a real-mode program that installed an INT 08h or INT 1Ch handler.  Hosts call it between slices and
+ * never run past dos_services_timer_slice, so native and --interp take it at the same instruction. */
+void dos_services_timer(const DosX86Bus *bus, DosX86 *cpu);
+uint64_t dos_services_timer_slice(const DosServices *services, const DosX86 *cpu, uint64_t slice);
 bool dos_services_port(const DosX86Bus *bus, const DosX86 *cpu, uint16_t port, unsigned width, bool output, uint32_t *value);
 bool dos_services_interrupt(const DosX86Bus *bus, DosX86 *cpu, uint8_t vector);
 

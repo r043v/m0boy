@@ -290,13 +290,75 @@ static bool video_bios(const DosX86Bus *bus, DosX86 *cpu) {
     return false;
 }
 
+/* Default handlers of the real-mode vectors a program may chain to: INT 08h runs INT 1Ch and ends the
+ * interrupt, INT 1Ch returns. */
+static const uint8_t timer_stub[] = {
+    0x50, 0x1e, 0x31, 0xc0, 0x8e, 0xd8, 0x9c, 0xff, 0x1e, 0x70, 0x00, /* pushf; call far [0:70h] */
+    0x1f, 0xb0, 0x20, 0xe6, 0x20, 0x58, 0xcf,                         /* EOI; iret */
+    0xcf,                                                             /* INT 1Ch */
+};
+enum { TIMER_STUB_SEGMENT = 0xf000, TIMER_STUB_OFFSET = 0x1c00, TIMER_STUB_TICK = 18 };
+
+static bool vector_is(const DosX86Bus *bus, unsigned vector, uint16_t offset) {
+    const uint8_t want[4] = { (uint8_t)offset, (uint8_t)(offset >> 8), (uint8_t)TIMER_STUB_SEGMENT,
+                              (uint8_t)(TIMER_STUB_SEGMENT >> 8) };
+    for (unsigned i = 0; i < 4; ++i)
+        if (bus->read(bus->context, vector * 4u + i) != want[i]) return false;
+    return true;
+}
+
+static uint32_t timer_period(const DosServices *services) {
+    const uint64_t reload = services->pit_reload ? services->pit_reload : 65536u;
+    const uint64_t per_second = (uint64_t)DOS_FRAME_STEPS * DOS_VGA_MILLIHZ / 1000u;
+    const uint32_t period = (uint32_t)(reload * per_second / 1193182u);
+    return period < 1024u ? 1024u : period; /* a handler must have room to run between two ticks */
+}
+
+void dos_services_timer(const DosX86Bus *bus, DosX86 *cpu) {
+    DosServices *services = bus->device;
+    if (!services || !services->real_mode) return;
+    if (!services->timer_next) services->timer_next = cpu->ticks + timer_period(services);
+    const bool due = (int32_t)(cpu->ticks - services->timer_next) >= 0;
+    if (!due && !services->timer_pending) return;
+    if (due) {
+        services->timer_next += timer_period(services);
+        if (!services->timer_next) services->timer_next = 1;
+        services->timer_pending = !vector_is(bus, 8, TIMER_STUB_OFFSET) ||
+                                  !vector_is(bus, 0x1c, TIMER_STUB_OFFSET + TIMER_STUB_TICK);
+    }
+    if (!services->timer_pending || services->timer_irq || cpu->halted || !(cpu->eflags & 0x200)) return;
+    const uint16_t offset = (uint16_t)(bus->read(bus->context, 32) | bus->read(bus->context, 33) << 8);
+    const uint16_t segment = (uint16_t)(bus->read(bus->context, 34) | bus->read(bus->context, 35) << 8);
+    if (dos_x86_irq(cpu, bus, segment, offset) != DOS_X86_OK) return;
+    services->timer_pending = false;
+    services->timer_irq = true;
+}
+
+uint64_t dos_services_timer_slice(const DosServices *services, const DosX86 *cpu, uint64_t slice) {
+    if (!services->real_mode) return slice;
+    if (services->timer_pending) return 1;
+    const int32_t left = (int32_t)(services->timer_next - cpu->ticks);
+    return left > 0 && (uint64_t)left < slice ? (uint64_t)left : slice;
+}
+
 bool dos_services_port(const DosX86Bus *bus, const DosX86 *cpu, uint16_t port, unsigned width, bool output, uint32_t *value) {
     DosServices *services = bus->device;
     if (!services || width != 1) return false;
     switch (port) {
     case 0x20:
         if (!output || *value != 0x20) return false;
-        services->keyboard_irq = false;
+        if (services->timer_irq) services->timer_irq = false; /* IRQ0 has priority over the keyboard */
+        else services->keyboard_irq = false;
+        return true;
+    case 0x40:
+        if (!output || !services->real_mode) return false;
+        if (services->pit_byte) services->pit_reload = (uint16_t)(services->pit_low | (*value & 255) << 8);
+        else services->pit_low = (uint8_t)*value;
+        services->pit_byte ^= 1;
+        return true;
+    case 0x43:
+        if (!output || !services->real_mode || (*value & 0xf0) != 0x30) return false; /* channel 0, both bytes */
+        services->pit_byte = 0;
         return true;
     case 0x60:
         if (output) return false;
@@ -700,6 +762,17 @@ void dos_services_start_real(DosServices *services, DosX86 *cpu, uint8_t *ram, c
     services->dta_offset = 0x80;
     dos_x86_init(cpu, entry->cs, entry->ip, entry->ss, entry->sp, DOS_MZ_PSP);
     uint8_t *psp = ram + (DOS_MZ_PSP << 4), *env = ram + ((DOS_MZ_PSP - 0x20) << 4);
+    memcpy(ram + (TIMER_STUB_SEGMENT << 4) + TIMER_STUB_OFFSET, timer_stub, sizeof timer_stub);
+    const uint16_t stubs[2][2] = { { 8, TIMER_STUB_OFFSET }, { 0x1c, TIMER_STUB_OFFSET + TIMER_STUB_TICK } };
+    for (unsigned i = 0; i < 2; ++i) {
+        uint8_t *vector = ram + stubs[i][0] * 4u;
+        vector[0] = (uint8_t)stubs[i][1];
+        vector[1] = (uint8_t)(stubs[i][1] >> 8);
+        vector[2] = (uint8_t)TIMER_STUB_SEGMENT;
+        vector[3] = (uint8_t)(TIMER_STUB_SEGMENT >> 8);
+        services->interrupt_selector[stubs[i][0]] = TIMER_STUB_SEGMENT;
+        services->interrupt_offset[stubs[i][0]] = stubs[i][1];
+    }
     psp[0] = 0xcd;
     psp[1] = 0x20;
     psp[2] = (uint8_t)entry->end;

@@ -206,12 +206,13 @@ int main(int argc, char **argv) {
             capture_frame(capture, (uint32_t)step + 1, &cpu, ram); /* frames count from 1 */
             capture_at = step + capture_every;
         }
+        dos_services_timer(&bus, &cpu);
 #ifdef DOS_GEN_NATIVE
         if (dos_native && !cpu.halted) {
             uint64_t ran = 0;
             /* a capture stops the translated code on its boundary */
             const uint64_t stop = capture && capture_at < steps ? capture_at : steps;
-            uint64_t slice = stop - step;
+            uint64_t slice = dos_services_timer_slice(&services, &cpu, stop - step);
 #ifdef DOS_HOST_SDL
             if (video) slice = dos_window_slice(&display, &cpu, slice);
 #endif

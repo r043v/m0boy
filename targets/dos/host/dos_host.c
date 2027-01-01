@@ -130,7 +130,8 @@ int main(int argc, char **argv) {
     uint64_t step = 0;
     DosX86Result result = DOS_X86_OK;
     while (step < steps && result == DOS_X86_OK) {
-        uint64_t slice = steps - step, done = 0;
+        dos_services_timer(&bus, &cpu);
+        uint64_t slice = dos_services_timer_slice(&services, &cpu, steps - step), done = 0;
 #ifdef DOS_HOST_SDL
         if (video) slice = dos_window_slice(&display, &cpu, slice);
 #endif

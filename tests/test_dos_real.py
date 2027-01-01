@@ -92,6 +92,55 @@ def build_mz():
     return image.ljust(header, b"\0") + code
 
 
+def timer_program():
+    """A COM that hooks INT 1Ch through INT 21h and INT 08h in the IVT, chaining to the BIOS handler."""
+    code, org = bytearray(), 0x100
+
+    def emit(hexa):
+        code.extend(bytes.fromhex(hexa))
+
+    emit("b030 e643 b000 e640 b010 e640")         # PIT channel 0: reload 1000h
+    emit("ba0000 b81c25 cd21")                    # INT 21h: INT 1Ch = tick
+    tick_ref = len(code) - 7
+    emit("31c0 8ec0 26a12000 a30006 26a12200 a30206")  # old INT 08h
+    emit("26c70620000000 268c0e2200")             # INT 08h = irq
+    irq_ref = len(code) - 7
+    emit("fb")
+    wait = len(code)
+    emit("833e0406 05")
+    emit("72 %02x" % ((wait - len(code) - 2) & 255))
+    emit("b8004c cd21")
+    tick = len(code)
+    emit("2eff060406 cf")
+    irq = len(code)
+    emit("2eff060606 2eff2e0006")                 # count, then jmp far to the old handler
+    struct.pack_into("<H", code, tick_ref, org + tick)
+    struct.pack_into("<H", code, irq_ref, org + irq)
+    return bytes(code)
+
+
+def timer(cli, work):
+    root = work / "timer"
+    root.mkdir()
+    exe = root / "TIMER.COM"
+    exe.write_bytes(timer_program())
+    os.chdir(root)
+    _, plain = build(cli, root / "plain", exe)
+    cov = root / "timer.cov"
+    full = summary(run(plain, "--steps", 2000000, env=dict(ENV, M0_COVERAGE=str(cov))))
+    assert full[3] != "0" and 300000 < int(full[0]) < 2000000, full   # five ticks, then INT 21h/4C
+    _, native = build(cli, root / "native", exe, "--coverage", cov)
+    for steps in (1000, 63000, 64000, 200003, 2000000):
+        ram_n, ram_i = root / f"n{steps}.ram", root / f"i{steps}.ram"
+        out_n = run(native, "--steps", steps, "--ram-dump", ram_n)
+        out_i = run(native, "--steps", steps, "--interp", "--ram-dump", ram_i)
+        assert summary(out_n) == summary(out_i), f"timer steps {steps}: native != interp\n{out_n}\n{out_i}"
+        assert ram_n.read_bytes() == ram_i.read_bytes(), f"timer steps {steps}: RAM differs"
+    ram = (root / "i2000000.ram").read_bytes()
+    ticks, irqs = struct.unpack_from("<2H", ram, 0x10604)
+    assert ticks == 5 and irqs == 5, (ticks, irqs)
+
+
 def build(cli, project, exe, *extra):
     out = run(cli, exe, "--system", "dos", "--target", "desktop", "--output-prefix", "real",
               "-o", project, *extra)
@@ -106,6 +155,7 @@ def main():
     cli = Path(sys.argv[1])
     work = Path(tempfile.mkdtemp(prefix="dos_real_"))
     try:
+        timer(cli, work)
         for name, data in (("REAL.COM", program(0x100, False)[0]), ("REAL.EXE", build_mz())):
             root = work / name.replace(".", "_")
             root.mkdir()
