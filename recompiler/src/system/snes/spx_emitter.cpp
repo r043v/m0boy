@@ -229,7 +229,14 @@ void SpxEmitter::walk() {
         const SpxSpan& s = spans_[si];
         unsigned pc = s.lo;
         while (pc <= s.hi && pc < 0xFFC0) {
-            if (ins_.count(SpxKey{pc, 0})) break;   /* a previous span's walk got here first */
+            const auto seen = ins_.find(SpxKey{pc, 0});
+            if (seen != ins_.end()) {
+                /* the previous span's three-byte pad reaches into this one:
+                 * step over what it decoded, the rest is still ours */
+                if (!seen->second.falls) break;
+                pc += seen->second.len;
+                continue;
+            }
             const uint8_t op = s.bytes[pc - s.lo];
             const unsigned len = spx_len(op);
             if (len > unsigned(s.hi) - pc + 1) break;
@@ -426,7 +433,7 @@ void SpxEmitter::emit_body(std::ostream& o, const SpxIns& in) {
     case 0xE8: o << "        SMP_LOAD(a_, SMP_P8());\n"; break;
     case 0xE4:
         if (in.snd_port)
-            o << "        SMP_LOAD(a_, SMP_SND_DP(" << (unsigned)in.snd_port << "));\n";
+            o << "        SMP_LOAD(a_, SMP_SND_DP(SMP_P8()));\n";
         else
             o << "        SMP_LOAD(a_, SMP_RD(SMP_DP(SMP_P8())));\n";
         break;
@@ -445,7 +452,7 @@ void SpxEmitter::emit_body(std::ostream& o, const SpxIns& in) {
     case 0x8D: o << "        SMP_LOAD(y_, SMP_P8());\n"; break;
     case 0xEB:
         if (in.snd_port)
-            o << "        SMP_LOAD(y_, SMP_SND_DP(" << (unsigned)in.snd_port << "));\n";
+            o << "        SMP_LOAD(y_, SMP_SND_DP(SMP_P8()));\n";
         else
             o << "        SMP_LOAD(y_, SMP_RD(SMP_DP(SMP_P8())));\n";
         break;
@@ -539,7 +546,7 @@ void SpxEmitter::emit_body(std::ostream& o, const SpxIns& in) {
     case 0xAD: o << "        (void)cmpv(y_, SMP_P8(), &psw_);\n"; break;
     case 0x7E:
         if (in.snd_port)
-            o << "        (void)cmpv(y_, SMP_SND_DP(" << (unsigned)in.snd_port << "), &psw_);\n";
+            o << "        (void)cmpv(y_, SMP_SND_DP(SMP_P8()), &psw_);\n";
         else
             o << "        (void)cmpv(y_, SMP_RD(SMP_DP(SMP_P8())), &psw_);\n";
         break;
@@ -594,6 +601,9 @@ void SpxEmitter::emit_body(std::ostream& o, const SpxIns& in) {
     case 0x3F: { const int t = in.target;
                  o << "        (void)SMP_P16(); SMP_CALL(" << hex4(unsigned(t)) << ");\n"; break; }
     case 0x4F: o << "        { const uint8_t d = SMP_P8(); SMP_CALL((uint16_t)(0xFF00u | d)); }\n"; break;
+    case 0x01: case 0x11: case 0x21: case 0x31: case 0x41: case 0x51: case 0x61: case 0x71:
+    case 0x81: case 0x91: case 0xA1: case 0xB1: case 0xC1: case 0xD1: case 0xE1: case 0xF1:   /* TCALL */
+        o << "        SMP_CALL(SMP_WORD(" << hex4(0xFFDEu - 2u * (op >> 4)) << "));\n"; break;
     case 0x1F: o << "        { const uint16_t w = SMP_P16(); pc_ = SMP_WORD((uint16_t)(w + x_));\n"
                  << "          SNES_SINK(smp_ind, w, pc_); }\n"; break;
     case 0x6F: o << "        { const uint8_t l = SMP_POP(); pc_ = (uint16_t)(l | SMP_POP() << 8); }\n"; break;
@@ -630,7 +640,12 @@ void SpxEmitter::emit_body(std::ostream& o, const SpxIns& in) {
     case 0xEF: o << "        machine.smp.halted = 1;\n"; break;
     case 0xFF: o << "        machine.smp.halted = 2;\n"; break;
 
-    default: break;   /* NOP, and SET1/CLR1 below */
+    case 0x00: break;   /* NOP */
+    default:
+        /* SET1/CLR1 below; anything else left without a body must not build:
+         * an empty one runs as a silent NOP */
+        if ((op & 0x0F) != 0x02) o << "#error SPC700 opcode without a translation: " << unsigned(op) << "\n";
+        break;
     }
 
     if ((op & 0x0F) == 0x02) {   /* SET1/CLR1 dp.bit */

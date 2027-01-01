@@ -537,7 +537,9 @@ le pilote complet et deux couvertures partielles, résultat identique (jeu `0081
 image `07fa777d`, son `dbdf40a9`). Le premier binaire 65816 manquait la tête de boucle
 du drapeau NMI. Avec le correctif, la même couverture donne `008015 -> 008013 wait_event`.
 Les variantes de génération vérifient que seule la lecture RAM est retenue face à $4210,
-$2140 et EOR porté entre tours.
+$2140 et EOR porté entre tours. Depuis le 1er janvier 2027, une scrutation de port son ou de drapeau PPU rend de
+nouveau la main dans le portage (sans elle, il ne finissait pas 60 trames), mais sous l'étiquette `may_wait` : ce n'est
+pas une preuve.
 
 Après `cmake --build build --target m0recomp -j4`, les hôtes générés avec Clang sans LTO
 à -O0 passent les deux tests ciblés de

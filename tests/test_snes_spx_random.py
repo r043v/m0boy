@@ -6,9 +6,11 @@ left to the interpreter) must print the same summary line.  A translated
 region that diverges from the interpreter moves run_hash, image_hash or
 audio_hash.
 
+Without a game, only the all-opcodes generation check runs.
+
 The games and their drivers come from deepeel's discovery (étape 1); they
 stay outside the repository and ride the command line:
-  --rom NAME=ROMPATH,SPXPATH   (repeatable; without any, nothing to do)"""
+  --rom NAME=ROMPATH,SPXPATH   (repeatable)"""
 
 import argparse
 import random
@@ -41,6 +43,22 @@ def thin(spx, out, rng):
     out.write_text("\n".join(["spx-driver v1"] + keep + kept) + "\n")
 
 
+def every_opcode(m0recomp, tmp):
+    """No game needed: a driver holding each of the 256 opcodes must come out
+    with a body for all of them (the emitter writes #error otherwise)."""
+    from test_snes_random import make_rom
+    rom, spx, out = tmp / "ops.sfc", tmp / "ops.spx", tmp / "ops"
+    rom.write_bytes(make_rom(1))
+    spans = ["code %04x %04x 0000000000000000 %02x000000" % (0x400 + op * 16, 0x403 + op * 16, op)
+             for op in range(256)]
+    spx.write_text("\n".join(["spx-driver v1", "fingerprint 0000000000000000 0"] + spans) + "\n")
+    run(m0recomp, "--system", "snes", rom, "--target", "desktop", "--output", out, "--spx", spx)
+    bad = [l for l in (out / "src" / "snes_smp_gen.c").read_text().splitlines() if l.startswith("#error")]
+    if bad:
+        raise SystemExit(f"FAIL: {bad}")
+    print("PASS: every SPC700 opcode has a translation")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--m0recomp", default="m0recomp")
@@ -56,7 +74,11 @@ def main():
         rom, spx = rest.split(",", 1)
         games[name] = (Path(rom), Path(spx))
     if not games:
-        print("no game given (--rom NAME=ROM,SPX): nothing to do")
+        tmp = Path(tempfile.mkdtemp(prefix="snes_spx_random_"))
+        try:
+            every_opcode(args.m0recomp, tmp)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
         return
 
     tmp = Path(tempfile.mkdtemp(prefix="snes_spx_random_"))

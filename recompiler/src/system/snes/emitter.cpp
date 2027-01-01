@@ -392,7 +392,7 @@ private:
     void emit_ins(std::ostream& o, const Ins& in);
     std::string go(const Ins& from, uint32_t to24) const;
     bool port_tail(const Ins& from, uint32_t to24, std::string& out) const;
-    bool port_wait_loop(const Ins& br) const;
+    const char* port_wait_loop(const Ins& br) const;
     std::string ea(const Ins& in, std::string& pre) const;
     std::string operand(const Ins& in, std::string& pre) const;
     std::string cross(const Ins& in, const char* base, const char* idx) const;
@@ -1552,18 +1552,18 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
 
 // Keep the sound mailbox, read-to-clear status and indirect I/O on the
 // live bus. A RAM poll may yield; an unknown address uses SNES_PORT_TURN.
-bool Emitter::port_wait_loop(const Ins& br) const {
+const char* Emitter::port_wait_loop(const Ins& br) const {
     namespace pat = m0::patterns;
     constexpr unsigned A = 1, X = 2, Y = 4;
     pat::Loop loop;
     loop.register_wait = true;
     uint32_t at = br.target;
     while (at != br.addr) {
-        if (loop.body.size() >= 15) return false;
+        if (loop.body.size() >= 15) return nullptr;
         auto p = ins_.find(Key{at, br.ctx});
-        if (p == ins_.end()) return false;
+        if (p == ins_.end()) return nullptr;
         const Ins& in = p->second;
-        if (!in.falls || in.breaks || (in.dynamic && at != br.target)) return false;
+        if (!in.falls || in.breaks || (in.dynamic && at != br.target)) return nullptr;
         pat::Ins d;
         d.at = at;
         const Op op = in.info.op;
@@ -1581,7 +1581,7 @@ bool Emitter::port_wait_loop(const Ins& br) const {
             d.reg_read = op == Op::cpx ? X : op == Op::cpy ? Y : A;
             d.alu = pat::Alu::compare;
             break;
-        default: return false;
+        default: return nullptr;
         }
         if (in.info.mode != Mode::imm) {
             auto& m = d.mem[0];
@@ -1591,13 +1591,19 @@ bool Emitter::port_wait_loop(const Ins& br) const {
             case Mode::dp: m.address = (ctx_d(in.ctx) + in.o[0]) & 0xffff; break;
             case Mode::abs: m.address = ctx_dbr(in.ctx) << 16 | in.o[0] | in.o[1] << 8; break;
             case Mode::long_: m.address = in.o[0] | in.o[1] << 8 | in.o[2] << 16; break;
-            default: return false;
+            default: return nullptr;
             }
             const unsigned last = m.address + m.width - 1;
             if ((m.address >= 0x7e0000 && last <= 0x7fffff) ||
                 (!(m.address & 0x400000) && (m.address & 0xffff) + m.width <= 0x2000))
                 m.nature = pat::Nature::ram;
-            else return false;
+            /* the sound ports and the PPU status flags change with time
+             * alone: they must not burn the turn budget of SNES_PORT_TURN */
+            else if (!(m.address & 0x400000) &&
+                     (((m.address & 0xffff) >= 0x2140 && (last & 0xffff) <= 0x217f) ||
+                      ((m.address & 0xffff) >= 0x4210 && (last & 0xffff) <= 0x4212)))
+                m.nature = pat::Nature::device_timed;
+            else return nullptr;
         }
         loop.body.push_back(d);
         at = (at & 0xFF0000u) | (in.next & 0xFFFFu);
@@ -1607,7 +1613,11 @@ bool Emitter::port_wait_loop(const Ins& br) const {
     end.target = br.target;
     end.flow = br.code == 0x80 ? pat::Flow::jump : pat::Flow::cond;
     loop.body.push_back(end);
-    return pat::inspect(loop, "65816", br.ctx).kind == pat::Kind::wait_event;
+    const pat::Kind kind = pat::inspect(loop, "65816", br.ctx).kind;
+    if (kind == pat::Kind::wait_event) return "wait_event";
+    /* a port or PPU status poll is no proof: the port only needs to give the
+     * slice back so that the other side runs (the plan's may_wait) */
+    return kind == pat::Kind::wait_timed ? "may_wait" : nullptr;
 }
 
 void Emitter::emit_region(std::ostream& out, int r) {
@@ -1685,9 +1695,10 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
                 stats.wait_rows.emplace_back(row);
             } else if (is_branch(in.info.op, in.info.mode) && in.has_target &&
                        in.target < in.addr && port_wait_loop(in)) {
+                const char* label = port_wait_loop(in);
                 stats.waits++;
                 char row[80];
-                std::snprintf(row, sizeof row, "%06x -> %06x wait_event", in.addr, in.target);
+                std::snprintf(row, sizeof row, "%06x -> %06x %s", in.addr, in.target, label);
                 stats.wait_rows.emplace_back(row);
             } else if (in.info.op == Op::jmp && in.info.mode == Mode::abs &&
                        in.has_target && (in.target & 0xFFFFu) == (in.addr & 0xFFFFu)) {
