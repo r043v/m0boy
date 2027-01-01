@@ -32,6 +32,10 @@ void m0_watchdog_feed(void);
 /* PC front end options: --video sdl|vulkan (default: SDL, or M0BOY_VIDEO),
  * plus --frames N / --ppm file as aliases of M0_FRAMES / M0_PPM. */
 void pc_hw_args(int argc, char **argv);
+/* Cartridge battery: the bytes are read from --save FILE (or M0_SAVE) and
+ * written back when they change.  A played session defaults to program.srm;
+ * a bounded or scripted run starts blank and writes nothing without a name. */
+void pc_battery(void *data, size_t bytes, const char *program);
 
 #ifdef M0BOY_PC_VULKAN
 struct M0VCapture;

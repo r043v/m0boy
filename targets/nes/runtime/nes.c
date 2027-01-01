@@ -256,6 +256,7 @@ void nes_init(const uint8_t *prg, uint32_t prg_bytes,
     static M0_TL uint8_t nametable[2048], palette[32];
     for (unsigned i = 0; i < sizeof nametable; i++) nametable[i] = 0;
     for (unsigned i = 0; i < sizeof palette; i++) palette[i] = 0;
+    nes_set_pal(0);
     nes->prg = prg;
     nes->prg_size = prg_bytes;
 #ifndef NES_CHR_RAM
@@ -317,6 +318,10 @@ void nes_init(const uint8_t *prg, uint32_t prg_bytes,
         mmc1_apply();
     }
     nes_reset();
+}
+
+void nes_set_pal(int pal) {
+    machine.ppu.pal = machine.apu.pal = pal != 0;
 }
 
 void nes_reset(void) {
@@ -416,15 +421,23 @@ void nes_frame(void) {
  * un-run line, the frame's dots carry over. */
 void nes_frame_rest(void) {
     nes_t *nes = &machine;
-    while (nes->line < 262) {
+    const unsigned lines = NES_LINES(nes->ppu.pal);
+    while (nes->line < lines) {
         /* 341 PPU dots = 113 CPU cycles and two thirds: the thirds add up
          * across lines, as they do on the machine (341 = 113*3 + 2, no
          * division: ARMv6-M would call __aeabi_uidiv) */
         const unsigned line = nes->line;
         if (!nes->line_left) {   /* else a cut line keeps its deadline */
-            nes->line_until += 113u;
-            nes->dots += 2u;
-            if (nes->dots >= 3u) { nes->dots -= 3u; nes->line_until++; }
+            /* PAL: 341 dots at 3.2 a CPU cycle, 106 cycles and 9/16 */
+            if (nes->ppu.pal) {
+                nes->line_until += 106u;
+                nes->dots += 9u;
+                if (nes->dots >= 16u) { nes->dots -= 16u; nes->line_until++; }
+            } else {
+                nes->line_until += 113u;
+                nes->dots += 2u;
+                if (nes->dots >= 3u) { nes->dots -= 3u; nes->line_until++; }
+            }
         }
         const uint32_t cpu_until = nes->line_until;
         nes6502_run(&nes->cpu, cpu_until);

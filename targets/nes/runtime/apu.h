@@ -31,6 +31,7 @@ typedef struct {
     uint8_t env_count[4];    /* the envelopes' dividers (slot 2 unused) */
     uint16_t lfsr;
     uint32_t env_div, len_div, sample_frac;
+    uint8_t pal; /* 2A07 clock and tables (nes_set_pal) */
 } nes_apu_t;
 
 void nes_apu_reset(nes_apu_t *apu);

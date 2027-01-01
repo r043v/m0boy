@@ -55,6 +55,10 @@ static unsigned polls;          /* button reads while frames_left runs */
 static const char *ppm_path;    /* M0_PPM: dump the last frame there */
 static const char *video_choice; /* --video sdl|vulkan; NULL: M0BOY_VIDEO */
 static unsigned frames_arg;      /* --frames N (0: M0_FRAMES) */
+static const char *save_arg;     /* --save FILE */
+static uint8_t *battery, *battery_saved;
+static size_t battery_bytes;
+static char battery_path[1024];
 static void dump_ppm(void);
 #ifdef M0BOY_PC_VULKAN
 static PcGpuConfig gpu;
@@ -136,7 +140,42 @@ void pc_hw_args(int argc, char **argv) {
         if (!strcmp(argv[i], "--video") && i + 1 < argc) video_choice = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames_arg = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm_path = argv[++i];
+        else if (!strcmp(argv[i], "--save") && i + 1 < argc) save_arg = argv[++i];
     }
+}
+
+/* ---- battery ------------------------------------------------------------- */
+/* through a temporary file: an interrupted write keeps the previous one */
+static void battery_flush(void) {
+    if (!battery || !memcmp(battery, battery_saved, battery_bytes)) return;
+    char part[1040];
+    snprintf(part, sizeof part, "%s.part", battery_path);
+    FILE *file = fopen(part, "wb");
+    int ok = file && fwrite(battery, 1, battery_bytes, file) == battery_bytes;
+    if (file && fclose(file)) ok = 0;
+    if (ok && rename(part, battery_path)) ok = 0;
+    if (ok) memcpy(battery_saved, battery, battery_bytes);
+    else fprintf(stderr, "%s: battery save failed\n", battery_path);
+}
+
+void pc_battery(void *data, size_t bytes, const char *program) {
+    const char *path = save_arg ? save_arg : getenv("M0_SAVE");
+    if (path) snprintf(battery_path, sizeof battery_path, "%s", path);
+    else if (!frames_limit && !getenv("M0_INPUT"))
+        snprintf(battery_path, sizeof battery_path, "%s.srm", program);
+    else return;
+    battery = data;
+    battery_bytes = bytes;
+    FILE *file = fopen(battery_path, "rb");
+    if (file) {
+        const size_t got = fread(battery, 1, bytes, file);
+        fclose(file);
+        fprintf(stderr, "battery: %zu bytes from %s\n", got, battery_path);
+    }
+    battery_saved = malloc(bytes);
+    if (!battery_saved) { battery = 0; return; }
+    memcpy(battery_saved, battery, bytes);
+    atexit(battery_flush);
 }
 
 /* ---- display ------------------------------------------------------------- */
@@ -255,6 +294,8 @@ void m0_lcd_end_frame(void) {
             else pc_frontend_count(&frontend);
         }
     }
+    static unsigned since_flush;
+    if (++since_flush >= 60) { since_flush = 0; battery_flush(); }
     if (frames_left && !--frames_left) {
         dump_ppm();
         exit(0);

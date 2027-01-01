@@ -414,9 +414,19 @@ NES_LOOP static void nes_ppu_tiles(const nes_tile *t, uint32_t *out, unsigned fi
 #endif
 }
 
-static void line_clear(uint8_t *line) {
+static void line_fill(uint8_t *line, unsigned index) {
     uint32_t *w = (uint32_t *)line;
-    for (unsigned i = 0; i < PAIR_BYTES / 4; i += 2) w[i] = 0;
+    const uint32_t both = index * 0x01010101u;
+    for (unsigned i = 0; i < PAIR_BYTES / 4; i += 2) w[i] = both;
+}
+static void line_clear(uint8_t *line) { line_fill(line, 0); }
+
+/* the colour a line shows with rendering off: the backdrop, or the palette
+ * entry v points at when it sits in $3F00-$3FFF */
+static unsigned forced_blank_index(const nes_ppu_t *ppu) {
+    if ((ppu->v & 0x3F00) != 0x3F00) return 0;
+    const unsigned idx = ppu->v & 0x1F;
+    return (idx & 0x13) == 0x10 ? idx & 0x0F : idx;
 }
 
 /* the background's indices along v into line (pair buffer + 4r): 33 tiles
@@ -609,7 +619,7 @@ static void nes_ppu_panel_line(nes_ppu_t *ppu, unsigned line_y, unsigned on) {
     const unsigned slot = panel_open;
     uint8_t *line = pairs + 4u * slot;
     if (on) nes_ppu_indices(ppu, line_y, line);
-    else line_clear(line);
+    else line_fill(line, forced_blank_index(ppu) << 1);
     row_x[slot] = ppu->x;
     if (ppu->panel_ends[line_y >> 5] >> (line_y & 31) & 1) {
         if (pal_dirty) nes_ppu_tables(ppu);
@@ -820,7 +830,7 @@ static uint8_t reference_line(nes_ppu_t *ppu, unsigned line) {
     const uint8_t status_before = ppu->status;
     if (ppu->mask & (MASK_BG | MASK_SPR)) render_line(ppu, line);
     else
-        for (unsigned x = 0; x < 264; x++) ppu->row[x] = (uint16_t)palette_color(ppu, 0);
+        for (unsigned x = 0; x < 264; x++) ppu->row[x] = (uint16_t)palette_color(ppu, (uint8_t)forced_blank_index(ppu));
     ppu->render_row(ppu->host, line);
     const uint8_t status = ppu->status;
     ppu->status = status_before;
@@ -855,7 +865,7 @@ int nes_ppu_line(nes_ppu_t *ppu, unsigned line) {
         ppu->status |= ST_VBLANK;
         return (ppu->ctrl & CTRL_NMI) ? 1 : 0;
     }
-    if (line == 261) {
+    if (line == (ppu->pal ? 311u : 261u)) {
         ppu->status &= (uint8_t)~(ST_VBLANK | ST_SPRITE0 | ST_OVERFLOW);
         /* the pre-render line reloads v from t only while rendering is on:
          * with the screen off, v keeps whatever $2006 set, which is how

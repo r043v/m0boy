@@ -650,7 +650,67 @@ static void test_rmw_double_write(void) {
     }
 }
 
+/* NESdev CPU/PPU_rendering: a PAL frame is 312 lines of 106.5625 CPU cycles,
+ * vblank from line 241 to the pre-render line 311; APU_Noise, APU_Frame_Counter:
+ * the 2A07's noise periods, quarter frames every 8313 cycles */
+static void test_pal(void) {
+    const uint8_t code[] = { 0x4C, 0x00, 0x80 }; /* JMP $8000 */
+    boot(code, sizeof code);
+    nes_set_pal(1);
+    const uint32_t at = machine.cpu.cycles;
+    for (unsigned i = 0; i < 16; i++) nes_frame();
+    const uint32_t spent = machine.cpu.cycles - at; /* 16 * 33247.5 */
+    CHECK("PAL frame length", spent >= 531960 && spent < 531964, 1);
+    machine.ppu.status |= 0x80;
+    nes_ppu_line(&machine.ppu, 261);
+    CHECK("PAL line 261 keeps vblank", machine.ppu.status & 0x80, 0x80);
+    nes_ppu_line(&machine.ppu, 311);
+    CHECK("PAL pre-render line clears vblank", machine.ppu.status & 0x80, 0);
+    reg(0x400E, 0x02);
+    CHECK("PAL noise period", apu->timer[3] + 1, 14);
+    nes_set_pal(0);
+    reg(0x400E, 0x02);
+    CHECK("NTSC noise period", apu->timer[3] + 1, 16);
+}
+
+/* NESdev PPU_palettes, backdrop override: with rendering off and v in
+ * $3F00-$3FFF the palette entry at v is drawn */
+static unsigned first_pixel;
+static void take_row(void *host, unsigned line, const uint16_t *pixels) {
+    (void)host;
+    if (line == 0) first_pixel = pixels[0];
+}
+static unsigned forced_blank(uint8_t low) {
+    nes_bus_write(0x2006, 0x3F);
+    nes_bus_write(0x2006, low);
+    nes_ppu_line(&machine.ppu, 0);
+    return first_pixel;
+}
+static void poke(uint8_t low, uint8_t v) {
+    nes_bus_write(0x2006, 0x3F);
+    nes_bus_write(0x2006, low);
+    nes_bus_write(0x2007, v);
+}
+static void test_backdrop_override(void) {
+    boot(0, 0);
+    machine.row = take_row;
+    poke(0x00, 0x0F);
+    poke(0x05, 0x16);
+    poke(0x04, 0x21);
+    nes_bus_write(0x2006, 0x20);
+    nes_bus_write(0x2006, 0x00);
+    nes_ppu_line(&machine.ppu, 0);
+    const unsigned backdrop = first_pixel;
+    const unsigned at5 = forced_blank(0x05);
+    CHECK("v at $3F05 overrides the backdrop", at5 != backdrop, 1);
+    CHECK("v at $3F04 shows its unused entry", forced_blank(0x04) != backdrop, 1);
+    CHECK("$3F10 mirrors $3F00", forced_blank(0x10), backdrop);
+    machine.row = 0;
+}
+
 int main(void) {
+    test_pal();
+    test_backdrop_override();
     test_brk();
     test_unofficial();
     test_priority();

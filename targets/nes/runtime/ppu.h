@@ -65,6 +65,7 @@ typedef struct {
      * flag and its NMI stay off.  0 after nes_ppu_reset; a frontend that
      * wants the warm-up sets it. */
     uint8_t warmup;
+    uint8_t pal; /* 2C07: 312 lines, the pre-render line is 311 */
     void *host;
 } nes_ppu_t;
 

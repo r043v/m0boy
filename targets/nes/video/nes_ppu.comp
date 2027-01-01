@@ -79,6 +79,9 @@ uint bg_pixel_index(uint screen_x, uint ctrl, uint mask, uint v, uint vm, uint f
 uint pixel(uint x, uint line, uint ctrl, uint mask, uint fine_x, uint v, uint vm)
 {
     const bool spr_on = (mask & 0x10u) != 0u;
+    // rendering off with v in the palette: that entry is shown
+    if ((mask & 0x18u) == 0u && (v & 0x3f00u) == 0x3f00u)
+        return pal((v & 0x13u) == 0x10u ? v & 0x0fu : v & 0x1fu);
     uint bg_idx = bg_pixel_index(x, ctrl, mask, v, vm, fine_x);
     uint result = bg_idx != 0u ? pal(bg_idx) : pal(0u);
 

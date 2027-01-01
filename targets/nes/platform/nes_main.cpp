@@ -36,10 +36,15 @@
 #include "m0_pad.h"
 /* The frame's rate: NES_FRAME_HZ is the build's (--frame-hz, 60 by
  * default); the option menu switches between 50 and 60 Hz at run time.
- * The emulation itself stays NTSC (the frame's 29781 CPU cycles, the
- * audio with it). */
+ * The machine's own timing follows the cartridge (NES_PAL), not this menu. */
+#ifndef NES_PAL
+#define NES_PAL 0
+#endif
+#ifndef NES_BATTERY
+#define NES_BATTERY 0
+#endif
 #ifndef NES_FRAME_HZ
-#define NES_FRAME_HZ 60
+#define NES_FRAME_HZ (NES_PAL ? 50 : 60)
 #endif
 #define SG_FRAME_US ((1000000u + NES_FRAME_HZ / 2u) / NES_FRAME_HZ)
 #define SG_STALL_US (6u * SG_FRAME_US)
@@ -119,8 +124,8 @@ static uint32_t deadline;
 /* The frame's pace: NES_FRAME_HZ is the build's rate (--frame-hz, 60 by
  * default, its period is SG_FRAME_US above); the option menu's "Ecran"
  * switches between 50 and 60 Hz at run time, nes_frame_us carries the
- * chosen period.  The emulation itself stays NTSC (the frame's 29781 CPU
- * cycles, the audio with it). */
+ * chosen period.  The machine's own timing follows the cartridge, not
+ * this menu. */
 static uint32_t nes_frame_us = SG_FRAME_US;
 static uint8_t sg_menu_hz = NES_FRAME_HZ < 55 ? 0 : 1; /* 0: 50 Hz, 1: 60 Hz */
 /* the NES's own pacing: the rate changes at run time (the SG-1000's macro
@@ -329,6 +334,12 @@ int main() {
     nes_init(nes_prg, NES_PRG_SIZE, 0, 0, NES_VERTICAL_MIRROR); /* the game uploads its CHR */
 #else
     nes_init(nes_prg, NES_PRG_SIZE, nes_chr, NES_CHR_SIZE, NES_VERTICAL_MIRROR);
+#endif
+#if NES_PAL
+    nes_set_pal(1);
+#endif
+#if M0_TARGET_PC && NES_BATTERY
+    pc_battery(machine.wram, sizeof machine.wram, argv[0]);
 #endif
 #if M0_TARGET_PC && defined(NES_PPU_REFERENCE)
     machine.row = native_row;

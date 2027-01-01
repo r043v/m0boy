@@ -840,7 +840,7 @@ void nes_port_frame(void) {
     nes_t *nes = &machine;
     nes->line = 0;
     nes->line_left = 0;
-    while (nes->line < 262) {
+    while (nes->line < NES_LINES(nes->ppu.pal)) {
         /* Run the translated game until a recognised wait.  No
          * per-instruction cycle budget is involved. */
         /* A poll nobody recognised (interpreted, or a shape the recompiler
@@ -858,16 +858,22 @@ void nes_port_frame(void) {
         const uint8_t status = nes->ppu.status;
         do {
             const unsigned line = nes->line;
-            nes->line_until += 113u;
-            nes->dots += 2u;
-            if (nes->dots >= 3u) { nes->dots -= 3u; nes->line_until++; }
+            if (nes->ppu.pal) { /* 106.5625 CPU cycles a line */
+                nes->line_until += 106u;
+                nes->dots += 9u;
+                if (nes->dots >= 16u) { nes->dots -= 16u; nes->line_until++; }
+            } else {
+                nes->line_until += 113u;
+                nes->dots += 2u;
+                if (nes->dots >= 3u) { nes->dots -= 3u; nes->line_until++; }
+            }
             nes->cpu.cycles = nes->line_until;
             if (nes_ppu_line(&nes->ppu, line)) nes->cpu.nmi_edge = 1;
 #if NES_MMC3_ABLE
             if (nes->cpu.fine) mmc3_line(line);
 #endif
             nes->line++;
-        } while (waited && nes->line < 262 && nes->ppu.status == status && !nes->cpu.nmi_edge &&
+        } while (waited && nes->line < NES_LINES(nes->ppu.pal) && nes->ppu.status == status && !nes->cpu.nmi_edge &&
                  !(nes->cpu.irq_line && !(nes->cpu.p & NES_P_I)));
         nes_port_take_pending(nes);
     }

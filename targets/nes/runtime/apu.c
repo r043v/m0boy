@@ -25,6 +25,10 @@ static const uint8_t length_table[32] = {
 };
 
 #define NES_APU_CPU_HZ 1789773u
+#define NES_APU_PAL_CPU_HZ 1662607u /* 26.601712 MHz / 16 */
+static const uint16_t noise_period_pal[16] = {
+    4, 8, 14, 30, 60, 88, 118, 148, 188, 236, 354, 472, 708, 944, 1890, 3778
+};
 /* The linear approximation of the console's mixer (0.00752 per pulse step,
  * 0.00851 per triangle step, 0.00494 per noise step), scaled so that all
  * voices at full stay under 127 * 256: the sample is 128 + sum >> 8, with
@@ -93,7 +97,7 @@ void nes_apu_write(nes_apu_t *apu, unsigned reg, uint8_t value) {
         break;
     case 2:
         if (voice == 3) { /* timer[3] is timer_run's reload: period - 1 */
-            apu->timer[3] = (uint16_t)(noise_period[value & 0x0F] - 1);
+            apu->timer[3] = (uint16_t)((apu->pal ? noise_period_pal : noise_period)[value & 0x0F] - 1);
             apu->noise_short = value & 0x80;
         } else apu->timer[voice] = (uint16_t)((apu->timer[voice] & 0x0700) | value);
         break;
@@ -237,8 +241,9 @@ static inline uint16_t noise_run(const nes_apu_t *apu, uint32_t r, unsigned k) {
  * reads is the one of clocking every voice cycle by cycle (1.8 million
  * iterations a second, more than the SAMD21 has). */
 #define APU_CHUNK 128u
+/* the sequencer's quarter and half frames: 240/120 Hz, PAL 200/100 */
 #define APU_ENV_CYCLES (NES_APU_CPU_HZ / 240)
-#define APU_LEN_CYCLES (NES_APU_CPU_HZ / 120)
+#define APU_PAL_ENV_CYCLES (NES_APU_PAL_CPU_HZ / 200)
 /* kind: 1 envelopes, 2 lengths; pre: cycles since the sample's start or
  * the previous mark in it; at: cycles since the chunk's start */
 typedef struct { uint8_t sample, kind; uint16_t pre, at; } apu_mark;
@@ -378,12 +383,16 @@ void nes_apu_render(nes_apu_t *apu, uint8_t *dst, unsigned n, unsigned rate) {
      * the remainder once per rate (the frontends keep one rate), an add and
      * a compare per sample (sample_frac stays below rate); chunks short
      * enough for the marks array (eight envelope periods) */
-    static M0_TL unsigned cached_rate, whole, part, chunk;
-    if (rate != cached_rate) {
+    static M0_TL unsigned cached_rate, cached_hz, whole, part, chunk;
+    const unsigned hz = apu->pal ? NES_APU_PAL_CPU_HZ : NES_APU_CPU_HZ;
+    const unsigned env_cycles = apu->pal ? APU_PAL_ENV_CYCLES : APU_ENV_CYCLES;
+    const unsigned len_cycles = apu->pal ? NES_APU_PAL_CPU_HZ / 100 : NES_APU_CPU_HZ / 120;
+    if (rate != cached_rate || hz != cached_hz) {
         cached_rate = rate;
-        whole = NES_APU_CPU_HZ / rate;
-        part = NES_APU_CPU_HZ % rate;
-        chunk = 8u * APU_ENV_CYCLES / (whole + 1);
+        cached_hz = hz;
+        whole = hz / rate;
+        part = hz % rate;
+        chunk = 8u * env_cycles / (whole + 1);
         if (chunk > APU_CHUNK) chunk = APU_CHUNK;
         if (!chunk) chunk = 1;
     }
@@ -401,16 +410,16 @@ void nes_apu_render(nes_apu_t *apu, uint8_t *dst, unsigned n, unsigned rate) {
             ch.total += left;
             while (left) {
                 unsigned run = left, kind = 0;
-                const unsigned to_env = APU_ENV_CYCLES - apu->env_div;
-                const unsigned to_len = APU_LEN_CYCLES - apu->len_div;
+                const unsigned to_env = env_cycles - apu->env_div;
+                const unsigned to_len = len_cycles - apu->len_div;
                 if (run > to_env) run = to_env;
                 if (run > to_len) run = to_len;
                 left -= run;
                 pre += run;
                 apu->env_div += run;
-                if (apu->env_div >= APU_ENV_CYCLES) { apu->env_div = 0; kind |= 1; }
+                if (apu->env_div >= env_cycles) { apu->env_div = 0; kind |= 1; }
                 apu->len_div += run;
-                if (apu->len_div >= APU_LEN_CYCLES) { apu->len_div = 0; kind |= 2; }
+                if (apu->len_div >= len_cycles) { apu->len_div = 0; kind |= 2; }
                 if (kind) {
                     ch.mark[ch.marks++] = (apu_mark){ (uint8_t)s, (uint8_t)kind, (uint16_t)pre,
                                                       (uint16_t)(ch.total - left) };

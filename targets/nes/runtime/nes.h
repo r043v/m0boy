@@ -103,7 +103,11 @@ extern M0_TL nes_t machine;
 void nes_init(const uint8_t *prg, uint32_t prg_bytes,
               const uint8_t *chr, uint32_t chr_bytes, int vertical_mirror);
 void nes_reset(void);
-/* one frame (262 lines): emulation, the panel rows as their lines are
+/* the television system, after nes_init (which selects NTSC): 2A07/2C07
+ * with its 312 lines, 106.5625 CPU cycles a line and its own APU tables */
+void nes_set_pal(int pal);
+#define NES_LINES(pal) ((pal) ? 312u : 262u)
+/* one frame (262 lines, PAL 312): emulation, the panel rows as their lines are
  * done.  Call once per frame. */
 void nes_frame(void);
 /* the current frame's remaining lines (an observer stopped the frame

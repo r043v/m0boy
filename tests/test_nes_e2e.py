@@ -426,9 +426,11 @@ def recompiler(work):
     assert other == reference, f"precise with deepeel coverage {other} != interpreter {reference}"
     sizes = [(work / d / "src" / "nes_gen.c").stat().st_size for d in ("profiled", "exercise-deepeel")]
     assert sizes[1] > sizes[0] // 2, f"deepeel coverage compiled almost nothing: {sizes}"
-    host = project(rom, work / "fast", "--coverage", coverage)
+    # desktop and PC projects are precise without the flag: a played film
+    # replays on them as on the interpreter
+    host = project(rom, work / "default", "--coverage", coverage)
     out = run(host, *frames)
-    assert run_hash(out) != "run_hash=00000000", out
+    assert run_hash(out) == reference, f"default desktop build {run_hash(out)} != interpreter {reference}"
     same_time(out, interpreted)
 
     # the retired explorer (deepeel explores): two seeded play runs still

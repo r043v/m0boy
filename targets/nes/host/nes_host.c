@@ -286,6 +286,10 @@ int main(int argc, char **argv) {
     nes_coverage_init(prg_bytes / 8192u); /* MMC3 banks are 8 KiB */
 #endif
     nes_init(prg, prg_bytes, chr, chr_bytes, header[6] & 1);
+    /* NES 2.0 byte 12, else iNES byte 9: a PAL cartridge */
+    /* iNES byte 9 counts only in a clean header */
+    nes_set_pal((header[7] & 0x0c) == 0x08 ? (header[12] & 3) == 1
+                : (header[9] & 1) && !(header[12] | header[13] | header[14] | header[15]));
     machine.row = on_row;
     machine.ppu.panel = on_panel;
     machine.ppu.panel_out = panel;

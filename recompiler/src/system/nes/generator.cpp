@@ -150,7 +150,12 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             throw std::runtime_error("Unsupported NES cartridge (" + std::to_string(chr_size) +
                                      " bytes of CHR; 8 KiB ROM, none (CHR-RAM) or a CNROM power of two only): " + cartridge.string());
         const bool chr_ram = chr_size == 0;
-        std::vector<uint8_t> prg(prg_size), chr(chr_ram ? 0u : chr_size);
+        /* the television system: NES 2.0 byte 12, else iNES byte 9 bit 0 */
+        const bool nes2 = (header[7] & 0x0c) == 0x08;
+        /* byte 9 of a dirty header (text in bytes 12-15) means nothing */
+        const bool ines_pal = (header[9] & 1) != 0 && !(header[12] | header[13] | header[14] | header[15]);
+        const bool pal = nes2 ? (header[12] & 3) == 1 : ines_pal;
+                std::vector<uint8_t> prg(prg_size), chr(chr_ram ? 0u : chr_size);
         file.read(reinterpret_cast<char*>(prg.data()), prg_size);
         if (file.gcount() != (std::streamsize)prg_size)
             throw std::runtime_error("Truncated cartridge: " + cartridge.string());
@@ -200,6 +205,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                << "#define NES_CHR_RAM " << (chr_ram ? 1 : 0) << "\n"
                << "#define NES_VERTICAL_MIRROR " << (header[6] & 1) << "\n"
                << "#define NES_NO_PRG_RAM " << ((header[6] & 0x02) || mapper == 1 || mapper == 4 ? 0 : 1) << "\n"
+               << "#define NES_BATTERY " << ((header[6] & 0x02) ? 1 : 0) << "\n"
+               << "#define NES_PAL " << (pal ? 1 : 0) << "\n"
                << "/* the panel's byte order: the META's SPI takes the high byte first */\n"
                << "#define NES_PANEL_SWAP " << (o.target == TargetId::meta ? 1 : 0) << "\n";
         if (o.frame_hz)
@@ -250,7 +257,9 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             emit.wide = mapper == 7;
             emit.mmc1 = mapper == 1;
             emit.mmc3 = mapper == 4;
-            emit.precise = o.precise;
+            /* the PC has the time for the interpreter's own interrupt
+             * timing; the port and the microcontrollers keep the block budget */
+            emit.precise = o.precise || (!o.port && (o.target == TargetId::pc || o.target == TargetId::desktop));
             emit.port = o.port;
             const unsigned bpi = o.bytes_per_instruction ? o.bytes_per_instruction : 24u;
             /* the META's 256 KiB less the bootloader's 16, the Pokitto's
