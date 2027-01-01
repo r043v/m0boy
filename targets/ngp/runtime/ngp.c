@@ -323,11 +323,58 @@ static inline unsigned timer_period(unsigned t) {
     return machine.timer_threshold[t] ? machine.timer_threshold[t] : 256u;
 }
 
+/* T01MOD/T23MOD bits 7-6: two 8-bit timers, one 16-bit, PPG or PWM */
+enum { PAIR_8BIT, PAIR_16BIT, PAIR_PPG, PAIR_PWM };
+static inline unsigned pair_mode(unsigned t) { return (unsigned)(t < 2 ? machine.t01mod : machine.t23mod) >> 6; }
+
+static void timer_match(unsigned t) {
+    if (t == 3) ngp_z80_irq();
+    ngp_test_int_hdma(NGP_INT_TIMER0 + t, (uint8_t)(0x10 + t));
+}
+
+/* The pair of timer `lo` (0 or 2) in one of its joint modes: the counter is timer_tick[lo].  16-bit: TREG of the pair,
+ * interrupt of the high timer.  PPG: the low timer counts to TREG high (its period), with its own interrupt at TREG
+ * low on the way.  PWM: the low timer wraps at 2^n - 1 and matches TREG low; the high timer stays an 8-bit one. */
+static void timer_pair(unsigned lo) {
+    static const uint32_t rate[4] = { 0, TIMER_T1_RATE, TIMER_T4_RATE, TIMER_T16_RATE };
+    const unsigned mod = lo ? machine.t23mod : machine.t01mod, mode = mod >> 6, source = mod & 3;
+    uint32_t counts = 0;
+    if (source) {
+        counts = machine.timer_clock[lo] / rate[source];
+        machine.timer_clock[lo] %= rate[source];
+    } else if (!lo && machine.h_int) {
+        counts = 1;
+        machine.timer_clock[0] = 0;
+        machine.h_int = 0;
+    }
+    if (!(machine.trun & 1u << lo) || (mode == PAIR_16BIT && !(machine.trun & 2u << lo)) || !counts) return;
+    const uint32_t before = machine.timer_tick[lo];
+    uint32_t now = before + counts, period;
+    if (mode == PAIR_16BIT) {
+        period = (uint32_t)machine.timer_threshold[lo + 1] << 8 | machine.timer_threshold[lo];
+        if (!period) period = 0x10000u;
+    } else if (mode == PAIR_PPG) period = timer_period(lo + 1);
+    else period = (1u << ((mod >> 4 & 3) ? 5 + (mod >> 4 & 3) : 8)) - 1u;
+    const unsigned duty = timer_period(lo);
+    const int matched = mode != PAIR_16BIT && before < duty && now >= duty;
+    const int wrapped = now >= period;
+    if (wrapped) now %= period;
+    machine.timer_tick[lo] = (uint16_t)now;
+    if (matched) {
+        if (lo) machine.timer2_tick = 1;
+        else machine.timer0_tick = 1;
+        timer_match(lo);
+    }
+    if (wrapped && mode != PAIR_PWM) timer_match(lo + 1);
+}
+
 static __attribute__((noinline)) void timers_012(uint32_t ticks) {
     /* timer 0 */
     machine.timer0_tick = 0;
     machine.timer_clock[0] += ticks;
-    if (machine.trun & 0x01) {
+    const unsigned mode01 = pair_mode(0);
+    if (mode01) timer_pair(0);
+    else if (machine.trun & 0x01) {
         switch (machine.t01mod & 3) {
             case 0: /* H-INT trigger */
                 if (machine.h_int) { machine.timer_tick[0]++; machine.timer_clock[0] = 0; machine.h_int = 0; }
@@ -350,7 +397,7 @@ static __attribute__((noinline)) void timers_012(uint32_t ticks) {
     }
     /* timer 1 */
     machine.timer_clock[1] += ticks;
-    if (machine.trun & 0x02) {
+    if (machine.trun & 0x02 && mode01 != PAIR_16BIT && mode01 != PAIR_PPG) {
         switch ((machine.t01mod >> 2) & 3) {
             case 0:
                 if (machine.timer0_tick) { machine.timer_tick[1]++; machine.timer_clock[1] = 0; }
@@ -373,7 +420,8 @@ static __attribute__((noinline)) void timers_012(uint32_t ticks) {
     /* timer 2 */
     machine.timer2_tick = 0;
     machine.timer_clock[2] += ticks;
-    if (machine.trun & 0x04) {
+    if (pair_mode(2)) timer_pair(2);
+    else if (machine.trun & 0x04) {
         switch (machine.t23mod & 3) {
             case 0: break;
             case 1:
@@ -396,7 +444,8 @@ static __attribute__((noinline)) void timers_012(uint32_t ticks) {
 
 static inline void timer_3(uint32_t ticks) {
     /* timer 3: the threshold also IRQs the sound Z80 */
-    {
+    const unsigned mode23 = pair_mode(2);
+    if (mode23 != PAIR_16BIT && mode23 != PAIR_PPG) {
         switch ((machine.t23mod >> 2) & 3) {
             case 0:
                 if (machine.timer2_tick) { machine.timer_tick[3]++; machine.timer_clock[3] = 0; }
@@ -714,14 +763,19 @@ static int irq_takeable(void) {
     return 0;
 }
 
-/* one timer: its threshold already reached, or the ticks to its next count */
-static void timer_due(unsigned t, uint32_t rate, uint32_t *due) {
-    if (machine.timer_tick[t] >= timer_period(t)) *due = 0;
-    else if (rate) {
+/* the ticks to the next count of timer `t` */
+static void count_due(unsigned t, uint32_t rate, uint32_t *due) {
+    if (rate) {
         const uint32_t clock = machine.timer_clock[t];
         if (clock >= rate) *due = 0;
         else if (rate - clock < *due) *due = rate - clock;
     }
+}
+
+/* one 8-bit timer: its threshold already reached, or its next count */
+static void timer_due(unsigned t, uint32_t rate, uint32_t *due) {
+    if (machine.timer_tick[t] >= timer_period(t)) *due = 0;
+    else count_due(t, rate, due);
 }
 
 /* ticks until ngp_tick does more than count: the next line, the next timer
@@ -730,20 +784,23 @@ static uint32_t hard_due(void) {
     if (irq_takeable() || machine.dma_stall || machine.timer_hint >= NGP_LINE_TICKS) return 0;
     uint32_t due = NGP_LINE_TICKS - machine.timer_hint;
     const unsigned trun = machine.trun;
+    const unsigned mode01 = pair_mode(0), mode23 = pair_mode(2);
     if (trun & 0x01) {
         static const uint32_t rate[4] = { 0, TIMER_T1_RATE, TIMER_T4_RATE, TIMER_T16_RATE };
         if (!(machine.t01mod & 3) && machine.h_int) return 0;
-        timer_due(0, rate[machine.t01mod & 3], &due);
+        if (mode01) count_due(0, rate[machine.t01mod & 3], &due);
+        else timer_due(0, rate[machine.t01mod & 3], &due);
     }
-    if (trun & 0x02) {
+    if (trun & 0x02 && mode01 != PAIR_16BIT && mode01 != PAIR_PPG) {
         static const uint32_t rate[4] = { 0, TIMER_T1_RATE, TIMER_T16_RATE, TIMER_T256_RATE };
         timer_due(1, rate[(machine.t01mod >> 2) & 3], &due);
     }
     if (trun & 0x04) {
         static const uint32_t rate[4] = { 0, TIMER_T1_RATE, TIMER_T4_RATE, TIMER_T16_RATE };
-        timer_due(2, rate[machine.t23mod & 3], &due);
+        if (mode23) count_due(2, rate[machine.t23mod & 3], &due);
+        else timer_due(2, rate[machine.t23mod & 3], &due);
     }
-    if (trun & 0x08) {
+    if (trun & 0x08 && mode23 != PAIR_16BIT && mode23 != PAIR_PPG) {
         static const uint32_t rate[4] = { 0, TIMER_T1_RATE, TIMER_T16_RATE, TIMER_T256_RATE };
         timer_due(3, rate[(machine.t23mod >> 2) & 3], &due);
     }
@@ -933,7 +990,7 @@ static __attribute__((noinline)) void idle_loop(uint32_t head, uint32_t *steps) 
     if (memcmp(&machine.cpu, &before, sizeof before)) return;
 
     const uint8_t trun = machine.trun, mod = machine.t23mod;
-    if (trun & 0x07) return;                           /* timers 0-2: not modelled here */
+    if (trun & 0x07 || mod >> 6) return;               /* timers 0-2 and joint modes: not modelled here */
     uint32_t room = NGP_LINE_TICKS - machine.timer_hint;
     if (trun & 0x08) {
         static const uint32_t rate[4] = { 0, TIMER_T1_RATE, TIMER_T16_RATE, TIMER_T256_RATE };

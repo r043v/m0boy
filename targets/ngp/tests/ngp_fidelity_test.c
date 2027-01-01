@@ -170,6 +170,35 @@ static void timers(void) {
     CHECK(NEAR(matches(0, 1, 0), 6144000 / (128 * 256)));       /* TREG=0 is 256 */
 }
 
+/* matches of interrupt INTTn over a second, the pair's mode and clock in `mod` */
+static uint32_t pair_matches(unsigned n, unsigned mod, uint8_t low, uint8_t high) {
+    boot();
+    machine.cpu.sr |= 0x6000;
+    const unsigned pair = n / 2;
+    ngp_write(pair ? 0x26 : 0x22, low);
+    ngp_write(pair ? 0x27 : 0x23, high);
+    ngp_write(pair ? 0x28 : 0x24, (uint8_t)mod);
+    ngp_write(0x20, (uint8_t)(0x80 | 3u << (2 * pair)));
+    machine.hdma_vector[0] = (uint8_t)(0x10 + n);
+    machine.dma_m[0] = 0x14;
+    machine.dma_c[0] = 0;
+    const uint64_t start = machine.cyc;
+    while (machine.cyc - start < 6144000) {
+        machine.v_int = 0;
+        ngp_tick(8);
+    }
+    return machine.dma_s[0];
+}
+
+static void timer_modes(void) {
+    CHECK(NEAR(pair_matches(1, 0x41, 0x34, 0x02), 6144000 / (128 * 0x234)));  /* 16 bits: INTT1 at TREG1:TREG0 */
+    CHECK(pair_matches(0, 0x41, 0x34, 0x02) == 0);                           /* and no INTT0 */
+    CHECK(NEAR(pair_matches(3, 0x41, 0x00, 0x01), 6144000 / (128 * 256)));
+    CHECK(NEAR(pair_matches(1, 0x81, 10, 40), 6144000 / (128 * 40)));        /* PPG: period TREG1 */
+    CHECK(NEAR(pair_matches(0, 0x81, 10, 40), 6144000 / (128 * 40)));        /* duty TREG0, once a period */
+    CHECK(NEAR(pair_matches(2, 0xD1, 10, 40), (6144000 / 128 + 62) / 63));     /* PWM: wraps at 2^6 - 1 */
+}
+
 static void compat_palette(void) {
     boot();
     ngp_gfx_t *g = &machine.gfx;
@@ -298,7 +327,7 @@ static void sound(void) {
 }
 
 int main(void) {
-    carry(); mula(); halt(); swi(); micro_dma(); timers(); compat_palette(); font(); flash(); flash_blocks(); sound();
+    carry(); mula(); halt(); swi(); micro_dma(); timers(); timer_modes(); compat_palette(); font(); flash(); flash_blocks(); sound();
     if (failures) { fprintf(stderr, "%u failures\n", failures); return 1; }
     puts("ngp fidelity: ok");
     return 0;
