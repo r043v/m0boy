@@ -57,6 +57,16 @@ typedef struct {
     uint32_t value; /* number bits or string number */
 } Constant;
 
+/* The constant keys stored into a table by the function that makes it. A wrong
+ * guess only costs the slot: other keys go to the hash part of the table, and an
+ * unset slot reads as nil. */
+enum { SHAPE_KEYS = 32, SHAPES = 255, SHAPE_SLOTS = 64 };
+typedef struct {
+    uint32_t table; /* the NEWTABLE */
+    uint32_t keys;
+    uint32_t key[SHAPE_KEYS]; /* strings */
+} Shape;
+
 typedef struct {
     const P8Tree *tree;
     const P8Scopes *scopes;
@@ -70,7 +80,15 @@ typedef struct {
     Constant *constant;
     uint32_t globals, global_room, strings, string_room, constants, constant_room;
 
+    Shape *shape;
+    uint32_t shapes, shape_room;
+    /* Each field name gets one slot, the same in every shape that holds it, so
+     * that a read compares one key. By string; SHAPE_SLOTS and beyond: none. */
+    uint8_t *key_slot;
+    uint32_t key_slots;
+
     /* by instruction */
+    uint32_t *shape_of;    /* NEWTABLE: its shape plus one */
     uint32_t *slot;        /* frame slot of a value, or NONE */
     uint32_t *offset;      /* CALL, VARARG: where in the call area an open tuple is */
     uint8_t *expanded;     /* VARARG: consumed as an open tuple */
@@ -604,6 +622,127 @@ static uint32_t node_string(Emitter *e, uint32_t node)
     return string_id(e, e->tree->pool + NODE(node).value, NODE(node).size);
 }
 
+/* ---- record shapes ---- */
+
+/* The NEWTABLE a stored-into object comes from, as far as it is plain. */
+static uint32_t made_table(const Emitter *e, uint32_t v)
+{
+    if (INS(v).op == P8I_LOAD && INS(INS(v).a).op == P8I_CELL) v = INS(INS(v).a).a;
+    return INS(v).op == P8I_NEWTABLE ? v : 0;
+}
+
+static void add_key(Emitter *e, uint32_t table, uint32_t key)
+{
+    if (!e->shape_of[table]) {
+        e->shape = grow(e, e->shape, &e->shape_room, e->shapes, sizeof *e->shape);
+        if (e->failed) return;
+        e->shape[e->shapes] = (Shape){ .table = table };
+        e->shape_of[table] = ++e->shapes;
+    }
+    Shape *const shape = &e->shape[e->shape_of[table] - 1];
+    for (uint32_t k = 0; k < shape->keys; ++k)
+        if (shape->key[k] == key) return;
+    if (shape->keys < SHAPE_KEYS) shape->key[shape->keys++] = key;
+}
+
+/* Names that share a shape get different slots, the most widely shared ones
+ * first so that small records stay dense. */
+static void place_keys(Emitter *e)
+{
+    e->key_slots = e->strings;
+    e->key_slot = malloc((size_t)e->strings + 1);
+    uint32_t *uses = calloc((size_t)e->strings + 1, sizeof *uses);
+    if (!e->key_slot || !uses) {
+        e->failed = 1;
+        free(uses);
+        return;
+    }
+    memset(e->key_slot, UINT8_MAX, (size_t)e->strings + 1);
+    for (uint32_t s = 0; s < e->shapes; ++s)
+        for (uint32_t k = 0; k < e->shape[s].keys; ++k) uses[e->shape[s].key[k]]++;
+    for (;;) {
+        uint32_t best = NONE;
+        for (uint32_t i = 0; i < e->strings; ++i)
+            if (uses[i] && (best == NONE || uses[i] > uses[best])) best = i;
+        if (best == NONE) break;
+        uses[best] = 0;
+        uint64_t taken = 0;
+        for (uint32_t s = 0; s < e->shapes; ++s) {
+            const Shape *const shape = &e->shape[s];
+            int here = 0;
+            for (uint32_t k = 0; k < shape->keys; ++k) here |= shape->key[k] == best;
+            if (!here) continue;
+            for (uint32_t k = 0; k < shape->keys; ++k)
+                if (e->key_slot[shape->key[k]] < SHAPE_SLOTS)
+                    taken |= UINT64_C(1) << e->key_slot[shape->key[k]];
+        }
+        uint8_t slot = 0;
+        while (slot < SHAPE_SLOTS && taken >> slot & 1) ++slot;
+        if (slot < SHAPE_SLOTS) e->key_slot[best] = slot; /* else it stays in the hash part */
+    }
+    free(uses);
+}
+
+/* Tables given at least two constant keys become records. */
+static void find_shapes(Emitter *e)
+{
+    if (e->env_table) return;
+    for (uint32_t n = 1; n < e->ir->instructions; ++n) {
+        const P8Ins *ins = &INS(n);
+        if (ins->op != P8I_STORE || INS(ins->b).op != P8I_STRING) continue;
+        const uint32_t table = made_table(e, ins->a);
+        if (table) add_key(e, table, node_string(e, INS(ins->b).a));
+    }
+    uint32_t kept = 0;
+    for (uint32_t s = 0; s < e->shapes; ++s) {
+        const uint32_t table = e->shape[s].table;
+        /* one key costs about the same in a node */
+        if (e->shape[s].keys < 2 || kept == SHAPES) {
+            e->shape_of[table] = 0;
+            continue;
+        }
+        e->shape[kept] = e->shape[s];
+        e->shape_of[table] = ++kept;
+    }
+    e->shapes = kept;
+    if (!e->failed) place_keys(e);
+}
+
+/* 255: a name no record holds */
+static unsigned key_slot(const Emitter *e, uint32_t string)
+{
+    return string < e->key_slots && e->key_slot[string] < SHAPE_SLOTS ? e->key_slot[string] : 255;
+}
+
+static unsigned shape_width(const Emitter *e, const Shape *shape)
+{
+    unsigned width = 0;
+    for (uint32_t k = 0; k < shape->keys; ++k) {
+        const unsigned slot = key_slot(e, shape->key[k]);
+        if (slot < SHAPE_SLOTS && slot >= width) width = slot + 1;
+    }
+    return width;
+}
+
+static void emit_shapes(Emitter *e)
+{
+    for (uint32_t s = 0; s < e->shapes; ++s) {
+        const Shape *const shape = &e->shape[s];
+        const unsigned width = shape_width(e, shape);
+        E("static const Str *const H%u[] = {", s);
+        for (unsigned slot = 0; slot < width; ++slot) {
+            uint32_t k = 0;
+            while (k < shape->keys && key_slot(e, shape->key[k]) != slot) ++k;
+            if (k < shape->keys) E(" &S%u,", shape->key[k]);
+            else E(" 0,");
+        }
+        E("%s };\n", width ? "" : " 0");
+    }
+    E("const P8Shape p8_shapes[] = {");
+    for (uint32_t s = 0; s < e->shapes; ++s) E(" { H%u, %u },", s, shape_width(e, &e->shape[s]));
+    E("%s };\n", e->shapes ? "" : " { 0, 0 }");
+}
+
 /* The C lvalue holding a value. */
 static void val(Emitter *e, uint32_t v)
 {
@@ -677,7 +816,15 @@ static void emit_newtable(Emitter *e, uint32_t n)
         else if (NODE(f).next || (kind != P8N_CALL && kind != P8N_METHOD && kind != P8N_VARARG))
             ++positional;
     }
-    E("    p8_newtab_p(&R[%u], %u, %u);\n", e->slot[n], size_hint(positional), size_hint(keyed));
+    const unsigned hash = size_hint(keyed);
+    if (!e->shape_of[n]) {
+        E("    p8_newtab_p(&R[%u], %u, %u);\n", e->slot[n], size_hint(positional), hash);
+        return;
+    }
+    const uint32_t shape = e->shape_of[n] - 1;
+    const unsigned width = shape_width(e, &e->shape[shape]);
+    E("    p8_newrec_p(&R[%u], %u, %u, %u);\n", e->slot[n], shape, size_hint(positional),
+      hash > width ? hash - width : 0);
 }
 
 static void emit_global(Emitter *e, uint32_t n)
@@ -714,7 +861,8 @@ static void emit_access(Emitter *e, uint32_t n)
         else ref(e, ins->b);
         E(", ");
         ref(e, ins->c);
-        E(literal ? ", 255);\n" : ");\n");
+        if (literal) E(", %u);\n", key_slot(e, key));
+        else E(");\n");
         return;
     }
     const uint32_t point = e->point_of[n];
@@ -736,7 +884,8 @@ static void emit_access(Emitter *e, uint32_t n)
         E(", ");
         ref(e, ins->c);
     }
-    E(literal ? ", 255);\n" : ");\n");
+    if (literal) E(", %u);\n", key_slot(e, key));
+    else E(");\n");
     E("      if (err_) { ");
     if (e->resumable) {
         E("if (err_ == p8_suspended) ");
@@ -1142,8 +1291,9 @@ static void emit_declarations(Emitter *e, const char *path)
         else
             E("static const Val K%u = {{ .n = (fix32_t)%dL }, P8_NUM};\n", i, (int32_t)e->constant[i].value);
     }
-    E("\nconst P8Shape p8_shapes[] = { { 0, 0 } };\n"
-      "const P8Method p8_methods[] = { { 0, 0 } };\n"
+    E("\n");
+    emit_shapes(e);
+    E("const P8Method p8_methods[] = { { 0, 0 } };\n"
       "const P8MethodSet p8_method_sets[] = { { 0, 0 } };\n\n");
     for (uint32_t i = 0; i < e->globals; ++i) {
         const Global *g = &e->global[i];
@@ -1374,12 +1524,14 @@ int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitIn
     e->point_of = calloc(ir->instructions, sizeof *e->point_of);
     e->expanded = calloc(ir->instructions, 1);
     e->role = calloc(ir->instructions, 1);
-    if (!e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
+    e->shape_of = calloc(ir->instructions, sizeof *e->shape_of);
+    if (!e->shape_of || !e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
 
     e->env_table = needs_env_table(e);
     if (!e->env_table) find_globals(e);
     if (e->failed) goto done;
     const unsigned warnings = scan_names(e);
+    find_shapes(e);
 
     FILE *functions = open_memstream(&body, &body_size);
     if (!functions) goto done;
@@ -1404,6 +1556,9 @@ int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitIn
 done:
     if (status) fprintf(stderr, "p8n: cannot write the C of %s\n", input->path);
     free(body);
+    free(e->shape_of);
+    free(e->shape);
+    free(e->key_slot);
     free(e->slot);
     free(e->offset);
     free(e->point_of);

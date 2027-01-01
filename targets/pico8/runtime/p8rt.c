@@ -480,6 +480,9 @@ void p8_gc(void) {
     gray_overflow = 0;
     for (const Val *v = p8_stack; v < p8_top; v++) mark_val(v);
     drain();
+    /* What is above the top is dead, and may refer to what this collection
+     * frees: a later, higher top must not find it there. */
+    for (Val *v = p8_top; v < STACK_END; v++) *v = p8_k_nil;
     p8_gen_mark_roots(mark_root);
     drain();
     /* open upvalues nobody references any more leave the list */
