@@ -47,10 +47,22 @@ int main(void)
     CHECK(ws.internal_eeprom.size == WS_COLOR_EEPROM_SIZE);
     ws.internal_nv[0x7fe] = 0xad;
     ws.internal_nv[0x7ff] = 0xba;
+    // 10-bit addresses only with color mode on; off, the chip acts as mono's.
+    ws_out(&ws, 0x60, 0x80);
     ws_out(&ws, 0xbc, 0xff);
     ws_out(&ws, 0xbd, 0x1b);
     ws_out(&ws, 0xbe, 0x10);
     CHECK(ws_in(&ws, 0xba) == 0xad && ws_in(&ws, 0xbb) == 0xba);
+    ws_out(&ws, 0x60, 0);
+    ws.internal_nv[0x7e] = 0x34;
+    ws.internal_nv[0x7f] = 0x12;
+    ws_out(&ws, 0xbc, 0xbf);
+    ws_out(&ws, 0xbd, 0x01);
+    ws_out(&ws, 0xbe, 0x10);
+    CHECK(ws_in(&ws, 0xba) == 0x34 && ws_in(&ws, 0xbb) == 0x12);
+    CHECK(ws_in(&ws, 0xbe) & 1);
+    ws_out(&ws, 0xbe, 0x40);
+    CHECK(ws_in(&ws, 0xbe) & 1); // erase/write keep the internal Done bit
     CHECK(ws_in(&ws, 0xa0) == 0x87);
     CHECK(ws_read(&ws, 0xfe00) == 0xff);
     ws_out(&ws, 0x60, 0x80);

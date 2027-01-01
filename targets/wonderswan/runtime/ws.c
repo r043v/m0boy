@@ -435,11 +435,12 @@ static void out_ports(Ws *ws, uint16_t port, uint8_t value)
         return;
     }
     if (port >= 0xba && port <= 0xbe) {
-        ws_eeprom_write(&ws->internal_eeprom, port - 0xba, value, true);
+        ws_eeprom_write(&ws->internal_eeprom, port - 0xba, value, true,
+                        !(ws->video_mode & 0x80));
         return;
     }
     if (port >= 0xc4 && port <= 0xc8) {
-        ws_eeprom_write(&ws->cart_eeprom, port - 0xc4, value, false);
+        ws_eeprom_write(&ws->cart_eeprom, port - 0xc4, value, false, false);
         return;
     }
     if (port < sizeof(ws->display)) {

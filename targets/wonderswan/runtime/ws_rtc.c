@@ -15,14 +15,23 @@ static uint8_t bcd_encode(unsigned value)
 
 static uint8_t hour_encode(unsigned hour, unsigned status)
 {
-    return status & 0x40 ? bcd_encode(hour)
-                        : bcd_encode(hour % 12) | (hour >= 12 ? 0x80 : 0);
+    // AM/PM reads back in both modes; 12-hour mode also folds the hour.
+    unsigned value = status & 0x40 ? hour : hour % 12;
+    return bcd_encode(value) | (hour >= 12 ? 0x80 : 0);
+}
+
+// A written field outside its BCD range takes the default value.
+static unsigned bcd_field(uint8_t field, unsigned min, unsigned max, unsigned fallback)
+{
+    unsigned value = bcd_decode(field);
+    return (field & 15) > 9 || field >> 4 > 9 || value < min || value > max ? fallback : value;
 }
 
 static unsigned hour_decode(uint8_t hour, unsigned status)
 {
-    unsigned value = bcd_decode(hour & 0x3f);
-    return status & 0x40 ? value % 24 : value % 12 + ((hour & 0x80) ? 12 : 0);
+    if (status & 0x40) // AM/PM is ignored in 24-hour mode
+        return bcd_field(hour & 0x3f, 0, 23, 0);
+    return bcd_field(hour & 0x3f, 0, 11, 0) + ((hour & 0x80) ? 12 : 0);
 }
 
 static unsigned month_days(unsigned year, unsigned month)
@@ -97,14 +106,17 @@ void ws_rtc_refresh_irq(Ws *ws)
     if (rtc->status & 8) {
         level = rtc->date[6] < ((rtc->status & 2) ? 30 : 1);
     } else if (rtc->status & 2) {
-        // The selected divider taps are ORed onto the active interrupt line.
+        // The selected square waves are ORed onto the interrupt line: bit n
+        // runs at 32768 >> n Hz, high during the first half of its period.
+        // divider counts 1/65536 s: second_clocks * 8 / 375, without dividing.
         uint32_t mask = rtc->alarm[0] | ((unsigned)rtc->alarm[1] << 8);
-        uint32_t divider = (rtc->second_clocks * 128u) / 12000u;
+        uint32_t divider = (uint32_t)(((uint64_t)rtc->second_clocks * 91625969u) >> 32);
         level = (~divider & mask) != 0;
     } else {
+        // Raw register bits: an invalid alarm value never matches.
         level = (rtc->status & 0x20) &&
-                rtc->date[4] == hour_decode(rtc->alarm[0], rtc->status) &&
-                rtc->date[5] == bcd_decode(rtc->alarm[1] & 0x7f);
+                !((rtc->alarm[0] ^ hour_encode(rtc->date[4], rtc->status)) & 0xbf) &&
+                !((rtc->alarm[1] ^ bcd_encode(rtc->date[5])) & 0x7f);
     }
     if (level)
         ws->irq_pending |= RTC_IRQ;
@@ -140,21 +152,26 @@ static void apply_payload(WsRtc *rtc)
     case 2:
         rtc->status = (rtc->status & 0x80) | (rtc->payload[0] & 0x6a);
         break;
-    case 4:
-        rtc->date[0] = bcd_decode(rtc->payload[0]) % 100;
-        rtc->date[1] = bcd_decode(rtc->payload[1]);
-        if (!rtc->date[1] || rtc->date[1] > 12)
-            rtc->date[1] = 1;
-        rtc->date[2] = bcd_decode(rtc->payload[2]);
-        if (!rtc->date[2] || rtc->date[2] > month_days(rtc->date[0], rtc->date[1]))
+    case 4: {
+        rtc->date[0] = bcd_field(rtc->payload[0], 0, 99, 0);
+        rtc->date[1] = bcd_field(rtc->payload[1], 1, 12, 1);
+        rtc->date[2] = bcd_field(rtc->payload[2], 1, 31, 1);
+        if (rtc->date[2] > month_days(rtc->date[0], rtc->date[1])) {
+            // A day the month lacks advances to the first of the next one.
             rtc->date[2] = 1;
-        rtc->date[3] = rtc->payload[3] % 7;
+            if (++rtc->date[1] > 12) {
+                rtc->date[1] = 1;
+                rtc->date[0] = rtc->date[0] == 99 ? 0 : rtc->date[0] + 1;
+            }
+        }
+        rtc->date[3] = rtc->payload[3] > 6 ? 0 : rtc->payload[3];
+    }
         /* fall through */
     case 6: {
         unsigned offset = rtc->command == 4 ? 4 : 0;
         rtc->date[4] = hour_decode(rtc->payload[offset], rtc->status);
-        rtc->date[5] = bcd_decode(rtc->payload[offset + 1]) % 60;
-        rtc->date[6] = bcd_decode(rtc->payload[offset + 2] & 0x7f) % 60;
+        rtc->date[5] = bcd_field(rtc->payload[offset + 1] & 0x7f, 0, 59, 0);
+        rtc->date[6] = bcd_field(rtc->payload[offset + 2] & 0x7f, 0, 59, 0);
         rtc->second_clocks = 0;
         break;
     }
@@ -241,7 +258,9 @@ void ws_rtc_write(Ws *ws, bool command, uint8_t value)
     } else if (group == 2 || group == 3) {
         date_payload(rtc, group == 2 ? 0 : 4);
     } else if (group == 4) {
-        memcpy(rtc->payload, rtc->alarm, sizeof(rtc->alarm));
+        // Write-only register: a read returns FF FF and leaves FF FF in it.
+        memset(rtc->payload, 0xff, sizeof(rtc->payload));
+        memset(rtc->alarm, 0xff, sizeof(rtc->alarm));
     } else {
         memset(rtc->payload, 0xff, sizeof(rtc->payload));
     }

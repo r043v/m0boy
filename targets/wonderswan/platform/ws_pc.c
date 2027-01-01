@@ -212,12 +212,19 @@ int main(int argc, char **argv) {
         sram = calloc(1, ws.cart_sram_size);
         if (!sram || !ws_attach_sram(&ws, sram, ws.cart_sram_size)) return 2;
     }
-    char save[1024];
+    char save[1024], console[1024];
+    /* A cartridge carries SRAM or a serial EEPROM, never both: one save file. */
+    uint8_t *cart = sram ? sram : ws.cart_eeprom.size ? ws.cart_nv : NULL;
+    size_t cart_size = sram ? ws.cart_sram_size : ws.cart_eeprom.size;
     {
         const char *b = strrchr(argv[0], '/');
         snprintf(save, sizeof save, "%s.sram", b ? b + 1 : argv[0]);
-        FILE *f = sram && !m0_training() ? fopen(save, "rb") : NULL;
-        if (f) { if (fread(sram, 1, ws.cart_sram_size, f)) {} fclose(f); }
+        FILE *f = cart && !m0_training() ? fopen(save, "rb") : NULL;
+        if (f) { if (fread(cart, 1, cart_size, f)) {} fclose(f); }
+        /* The console's own EEPROM, once a game has written to it. */
+        snprintf(console, sizeof console, "%s.ieeprom", b ? b + 1 : argv[0]);
+        f = !m0_training() ? fopen(console, "rb") : NULL;
+        if (f) { if (fread(ws.internal_nv, 1, ws.internal_eeprom.size, f)) {} fclose(f); }
     }
     if (m0_training()) return scout(sram); /* no window, and the save file is left alone */
     if (load_path) {
@@ -306,9 +313,13 @@ int main(int argc, char **argv) {
             fclose(f);
         }
     }
-    if (sram) {
+    if (cart) {
         FILE *f = fopen(save, "wb");
-        if (f) { fwrite(sram, 1, ws.cart_sram_size, f); fclose(f); }
+        if (f) { fwrite(cart, 1, cart_size, f); fclose(f); }
+    }
+    if (ws.internal_eeprom.dirty) {
+        FILE *f = fopen(console, "wb");
+        if (f) { fwrite(ws.internal_nv, 1, ws.internal_eeprom.size, f); fclose(f); }
     }
     uint32_t hash = 2166136261u;
     for (unsigned i = 0; i < WS_WIDTH * WS_HEIGHT; i++) hash = (hash ^ pixels[i]) * 16777619u;

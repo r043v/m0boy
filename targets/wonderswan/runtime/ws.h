@@ -184,7 +184,7 @@ uint64_t ws_state_hash(const Ws *ws);
 typedef enum { WS_STEP_OK, WS_STEP_HALTED, WS_STEP_UNSUPPORTED } WsStep;
 
 uint8_t ws_eeprom_read(const WsEeprom *chip, unsigned reg, bool internal);
-void ws_eeprom_write(WsEeprom *chip, unsigned reg, uint8_t value, bool internal);
+void ws_eeprom_write(WsEeprom *chip, unsigned reg, uint8_t value, bool internal, bool mono);
 bool ws_boot(Ws *ws, WsRom rom);
 // Optional 4096-byte ASWAN boot ROM, retained by the caller.
 bool ws_boot_with_bios(Ws *ws, WsRom rom, const uint8_t bios[WS_MONO_BIOS_SIZE]);

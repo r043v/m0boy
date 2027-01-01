@@ -54,7 +54,7 @@ int main(void)
     CHECK(ws_boot(&ws, (WsRom){rom, &ws, 65536}));
     write_command(&ws, 0x12, (uint8_t[]){0x48}, 1);
     write_command(&ws, 0x14, (uint8_t[]){0x24, 0x02, 0x28, 3, 0x23, 0x59, 0x59}, 7);
-    read_command(&ws, 0x15, (uint8_t[]){0x24, 0x02, 0x28, 3, 0x23, 0x59, 0x59}, 7);
+    read_command(&ws, 0x15, (uint8_t[]){0x24, 0x02, 0x28, 3, 0xa3, 0x59, 0x59}, 7);
     ws_out(&ws, 0xb2, 4);
     CHECK(!(ws_in(&ws, 0xb4) & 4));
     ws_video_clock(&ws, 3072000, NULL, NULL);
@@ -66,13 +66,47 @@ int main(void)
     ws_out(&ws, 0xb6, 4);
     CHECK(!(ws_in(&ws, 0xb4) & 4));
 
+    // 24-hour reads keep AM/PM; bad fields default; a bad day advances.
+    write_command(&ws, 0x14, (uint8_t[]){0x24, 0x04, 0x31, 9, 0x23, 0x7a, 0x60}, 7);
+    read_command(&ws, 0x15, (uint8_t[]){0x24, 0x05, 0x01, 0, 0xa3, 0x00, 0x00}, 7);
+
+    // Alarm bytes compare raw (bits 6 and 7 of the second pair ignored).
+    write_command(&ws, 0x18, (uint8_t[]){0x23, 0x00}, 2); // AM/PM clear: no match at 23h
+    ws_out(&ws, 0xb2, 0);
+    write_command(&ws, 0x12, (uint8_t[]){0x60}, 1);
+    ws_out(&ws, 0xb2, 4);
+    ws_out(&ws, 0xb6, 4);
+    CHECK(!(ws_in(&ws, 0xb4) & 4));
+    write_command(&ws, 0x18, (uint8_t[]){0xa3, 0x80}, 2);
+    CHECK(ws_in(&ws, 0xb4) & 4);
+    write_command(&ws, 0x12, (uint8_t[]){0x40}, 1);
+    ws_out(&ws, 0xb6, 4);
+
+    // Selected frequency: bit 0 is 32768 Hz, bit 15 is 1 Hz, high half first.
+    write_command(&ws, 0x12, (uint8_t[]){0x42}, 1);
+    write_command(&ws, 0x18, (uint8_t[]){0x00, 0x80}, 2);
+    ws.rtc.second_clocks = 1535999;
+    ws_out(&ws, 0xb6, 4);
+    CHECK(ws_in(&ws, 0xb4) & 4);
+    ws.rtc.second_clocks = 1536000;
+    ws_out(&ws, 0xb6, 4);
+    CHECK(!(ws_in(&ws, 0xb4) & 4));
+    ws_out(&ws, 0xb2, 0);
+    write_command(&ws, 0x12, (uint8_t[]){0x40}, 1);
+    ws.rtc.second_clocks = 0;
+
+    // The alarm register is write-only and a read overwrites it.
+    read_command(&ws, 0x19, (uint8_t[]){0xff, 0xff}, 2);
+    CHECK(ws.rtc.alarm[0] == 0xff && ws.rtc.alarm[1] == 0xff);
+    write_command(&ws, 0x14, (uint8_t[]){0x24, 0x02, 0x29, 4, 0x00, 0x00, 0x00}, 7);
+    ws_video_clock(&ws, 3072000, NULL, NULL);
     write_command(&ws, 0x18, (uint8_t[]){0x12, 0x34}, 2);
     uint8_t save[WS_RTC_SAVE_SIZE];
     ws_rtc_export(&ws.rtc, save);
     CHECK(ws_boot(&ws, (WsRom){rom, &ws, 65536}));
     CHECK(ws_rtc_import(&ws.rtc, save));
     read_command(&ws, 0x15, (uint8_t[]){0x24, 0x02, 0x29, 4, 0x00, 0x00, 0x01}, 7);
-    read_command(&ws, 0x19, (uint8_t[]){0x12, 0x34}, 2);
+    CHECK(ws.rtc.alarm[0] == 0x12 && ws.rtc.alarm[1] == 0x34);
     save[3] = 13;
     CHECK(!ws_rtc_import(&ws.rtc, save));
     read_command(&ws, 0x15, (uint8_t[]){0x24, 0x02, 0x29, 4, 0x00, 0x00, 0x01}, 7);
