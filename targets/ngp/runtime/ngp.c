@@ -39,6 +39,47 @@ static uint32_t flash_offset(uint32_t addr) {
     return 0xFFFFFFFFu;
 }
 
+/* A cartridge holds one flash chip of 4, 8 or 16 Mbit, or two for 32 Mbit: 64 KiB
+ * blocks, the last 64 KiB split 32 + 8 + 8 + 16 (top boot). */
+#define FLASH_CHIP 0x200000u
+
+static uint32_t flash_chip_bytes(unsigned chip) {
+    const uint32_t base = chip * FLASH_CHIP;
+    if (machine.rom_size <= base) return 0;
+    const uint32_t left = machine.rom_size - base;
+    return left <= 0x80000u ? 0x80000u : left <= 0x100000u ? 0x100000u : FLASH_CHIP;
+}
+
+int ngp_flash_erase_block(unsigned chip, unsigned number) {
+    static const uint32_t top[5] = { 0, 0x8000, 0xA000, 0xC000, 0x10000 };
+    const uint32_t bytes = flash_chip_bytes(chip);
+    if (!bytes) return 0;
+    const unsigned whole = bytes / 0x10000u - 1u;
+    uint32_t off, len;
+    if (number < whole) { off = number * 0x10000u; len = 0x10000u; }
+    else if (number - whole < 4) {
+        off = whole * 0x10000u + top[number - whole];
+        len = top[number - whole + 1] - top[number - whole];
+    } else return 0;
+    off += chip * FLASH_CHIP;
+    for (uint32_t i = 0; i < len && off + i < machine.rom_size; i++) {
+        machine.rom[off + i] = 0xFF;
+        flash_mark(off + i);
+    }
+    return 1;
+}
+
+/* the erase command names a block by any address inside it */
+static void flash_erase_at(uint32_t off) {
+    const unsigned chip = off / FLASH_CHIP;
+    const uint32_t bytes = flash_chip_bytes(chip), at = off % FLASH_CHIP;
+    if (at >= bytes) return;
+    const unsigned whole = bytes / 0x10000u - 1u;
+    const uint32_t top = at - whole * 0x10000u;
+    ngp_flash_erase_block(chip, at < whole * 0x10000u ? at / 0x10000u
+                          : whole + (top < 0x8000 ? 0 : top < 0xA000 ? 1 : top < 0xC000 ? 2 : 3));
+}
+
 uint32_t ngp_flash_bytes(void) {
     uint32_t i, bytes = sizeof machine.flash_dirty;
     for (i = 0; i < machine.flash_blocks; i++)
@@ -549,9 +590,10 @@ void ngp_write(uint32_t addr, uint8_t v) {
             enum { FLASH_IDLE = 0, FLASH_UNLOCK1, FLASH_UNLOCK2,
                    FLASH_ERASE_SETUP, FLASH_ERASE_UNLOCK1, FLASH_ERASE_UNLOCK2,
                    FLASH_PROGRAM };
+            const uint32_t at = off % FLASH_CHIP;  /* each chip decodes its own */
             switch (machine.flash_command) {
                 case FLASH_UNLOCK1:
-                    machine.flash_command = (off == 0x2AAA && v == 0x55) ? FLASH_UNLOCK2 : FLASH_IDLE;
+                    machine.flash_command = (at == 0x2AAA && v == 0x55) ? FLASH_UNLOCK2 : FLASH_IDLE;
                     return;
                 case FLASH_UNLOCK2:
                     if (v == 0x80) machine.flash_command = FLASH_ERASE_SETUP;
@@ -559,28 +601,23 @@ void ngp_write(uint32_t addr, uint8_t v) {
                     else machine.flash_command = FLASH_IDLE; /* F0 reset, 90 id, ... */
                     return;
                 case FLASH_ERASE_SETUP:
-                    machine.flash_command = (off == 0x5555 && v == 0xAA) ? FLASH_ERASE_UNLOCK1 : FLASH_IDLE;
+                    machine.flash_command = (at == 0x5555 && v == 0xAA) ? FLASH_ERASE_UNLOCK1 : FLASH_IDLE;
                     return;
                 case FLASH_ERASE_UNLOCK1:
-                    machine.flash_command = (off == 0x2AAA && v == 0x55) ? FLASH_ERASE_UNLOCK2 : FLASH_IDLE;
+                    machine.flash_command = (at == 0x2AAA && v == 0x55) ? FLASH_ERASE_UNLOCK2 : FLASH_IDLE;
                     return;
                 case FLASH_ERASE_UNLOCK2: {
                     machine.flash_command = FLASH_IDLE;
-                    if (v == 0x30) {
-                        const uint32_t base = off & ~(uint32_t)(NGP_FLASH_BLOCK - 1);
-                        for (uint32_t i = 0; i < NGP_FLASH_BLOCK && base + i < machine.rom_size; i++) {
-                            machine.rom[base + i] = 0xFF;
-                            flash_mark(base + i);
-                        }
-                    }
+                    if (v == 0x30) flash_erase_at(off);
                     return;
                 }
                 case FLASH_PROGRAM:
                     machine.flash_command = FLASH_IDLE;
-                    if (off < machine.rom_size) { machine.rom[off] = v; flash_mark(off); }
+                    /* programming only clears bits */
+                    if (off < machine.rom_size) { machine.rom[off] &= v; flash_mark(off); }
                     return;
                 default:
-                    if (off == 0x5555 && v == 0xAA) { machine.flash_command = FLASH_UNLOCK1; return; }
+                    if (at == 0x5555 && v == 0xAA) { machine.flash_command = FLASH_UNLOCK1; return; }
                     if (off == 0x20000 || off == 0x30000) { machine.flash_status = 1; return; }
                     return; /* protected or stray command: ignored */
             }

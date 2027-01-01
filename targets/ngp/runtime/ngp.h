@@ -217,6 +217,8 @@ void ngp_test_int_hdma(unsigned index, uint8_t vector);
 int ngp_load_rom(const uint8_t *data, uint32_t bytes);
 /* the flash writes as a save: the dirty-bit array then each dirty 8 KiB
  * block as (offset, bytes); io(false) writes, io(true) reads back */
+/* erase block `number` of cartridge chip 0 or 1; 0 when there is none */
+int ngp_flash_erase_block(unsigned chip, unsigned number);
 uint32_t ngp_flash_bytes(void);
 int ngp_flash_size_ok(uint32_t bytes);
 void ngp_flash_io(void *ctx,

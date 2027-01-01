@@ -211,6 +211,39 @@ static void flash(void) {
     CHECK(rom[2 * NGP_FLASH_BLOCK] == 0x42);
 }
 
+/* a flash command on the chip at `base` */
+static void command(uint32_t base, uint8_t op) {
+    ngp_write(base + 0x5555, 0xAA);
+    ngp_write(base + 0x2AAA, 0x55);
+    ngp_write(base + 0x5555, op);
+}
+
+static void erase(uint32_t base, uint32_t at) {
+    command(base, 0x80);
+    ngp_write(base + 0x5555, 0xAA);
+    ngp_write(base + 0x2AAA, 0x55);
+    ngp_write(at, 0x30);
+}
+
+/* the blocks of the chip: 64 KiB, then 32 + 8 + 8 + 16 at its top */
+static void flash_blocks(void) {
+    static uint8_t cart[0x100000];
+    boot();
+    machine.rom = cart;
+    machine.rom_size = sizeof cart;                /* 8 Mbit */
+    memset(cart, 0x0F, sizeof cart);
+    erase(0x200000, 0x212345);
+    CHECK(cart[0x10000] == 0xFF && cart[0x1FFFF] == 0xFF && cart[0x0FFFF] == 0x0F && cart[0x20000] == 0x0F);
+    erase(0x200000, 0x2F1234);
+    CHECK(cart[0xF0000] == 0xFF && cart[0xF7FFF] == 0xFF && cart[0xF8000] == 0x0F);
+    CHECK(ngp_flash_erase_block(0, 17));           /* the second 8 KiB */
+    CHECK(cart[0xF9FFF] == 0x0F && cart[0xFA000] == 0xFF && cart[0xFBFFF] == 0xFF && cart[0xFC000] == 0x0F);
+    CHECK(!ngp_flash_erase_block(0, 19) && !ngp_flash_erase_block(1, 0));
+    command(0x200000, 0xA0);
+    ngp_write(0x220000, 0x35);                     /* programming clears bits only */
+    CHECK(cart[0x20000] == 0x05);
+}
+
 /* a 440 Hz square on the left only, one second */
 static void sound(void) {
     boot();
@@ -247,7 +280,7 @@ static void sound(void) {
 }
 
 int main(void) {
-    carry(); mula(); halt(); swi(); micro_dma(); timers(); compat_palette(); font(); flash(); sound();
+    carry(); mula(); halt(); swi(); micro_dma(); timers(); compat_palette(); font(); flash(); flash_blocks(); sound();
     if (failures) { fprintf(stderr, "%u failures\n", failures); return 1; }
     puts("ngp fidelity: ok");
     return 0;

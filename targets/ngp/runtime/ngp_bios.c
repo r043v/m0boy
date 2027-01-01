@@ -278,14 +278,8 @@ void ngp_bios_hle(void) {
             return;
         }
         case VECT_FLASHERS & 0xFFFF: {
-            /* the erase: for a 2 MiB cart erasing block 31 clears the save
-             * window (0x3F0000, 32 KiB) */
-            const uint8_t flash_block = BIOS_B3;
-            if (machine.rom_size <= 0x200000 && !BIOS_A3 && flash_block == 31) {
-                machine.flash_unlocked = 1;
-                for (uint32_t i = 0; i < 0x8000; i += 4) ngp_write32(0x3F0000 + i, 0xFFFFFFFF);
-                machine.flash_unlocked = 0;
-            }
+            /* RB3 names the block, RA3 the chip */
+            ngp_flash_erase_block(BIOS_A3 ? 1u : 0u, BIOS_B3);
             ngp_code_b_set(0x30, 0);
             bios_ret();
             return;
