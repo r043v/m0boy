@@ -32,6 +32,7 @@ void snes_capture_line(M0VCapture *capture, const snes_t *m, unsigned y)
     regs[28] = m->m7_vofs;
     regs[29] = m->fixed_color;
     regs[30] = m->s9x_idle_skip ? 1u : 0u;
+    regs[31] = m->mosaic_top;
     m0_vc_dirty(capture, y, SNES_CAPTURE_VRAM, m->vram, sizeof m->vram, snes_vram_dirty);
     m0_vc_dirty(capture, y, SNES_CAPTURE_CGRAM, m->cgram, sizeof m->cgram, snes_cgram_dirty);
     m0_vc_dirty(capture, y, SNES_CAPTURE_OAM, m->oam, 512u, snes_oam_dirty);

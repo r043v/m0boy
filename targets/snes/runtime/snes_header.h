@@ -13,9 +13,9 @@ static inline uint8_t snes_header_byte(const uint8_t *rom, uint32_t bytes, int m
     const size_t at = (size_t)(map == 0 ? 0x7FC0u : (map == 1 ? 0xFFC0u : 0x40FFC0u)) + field;
     return at < bytes ? rom[at] : 0;
 }
-/* Zero declares no SRAM. The runtime supports up to 32 KiB of battery RAM. */
+/* Zero declares no SRAM; 2 KiB up to 128 KiB. */
 static inline uint32_t snes_header_sram_size(uint8_t field) {
-    return field >= 1 && field <= 5 ? 1024u << field : 0;
+    return field >= 1 && field <= 7 ? 1024u << field : 0;
 }
 
 /* the cartridge title (the first 16 bytes of the header slot), copied as ASCII and zeroed */

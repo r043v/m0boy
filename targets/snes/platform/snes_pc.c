@@ -96,26 +96,47 @@ static void trace_frame(const int16_t *pcm, unsigned slots) {
     audio_fill = events_fill = 0;
 }
 
-/* The battery: the header's SRAM bytes, as .srm files hold them.  SA-1
- * BW-RAM and GSU RAM have their own arrays and are not written yet. */
+/* The battery as .srm files hold it: the header's SRAM, an SA-1 board's
+ * BW-RAM, or a battery SuperFX board's RAM (chipset $15/$1A, its size in the
+ * expanded header at $FFBD).  Changes are told by comparison. */
+static uint8_t *battery, *battery_saved;
+static size_t battery_bytes;
+
+static void find_battery(void) {
+    battery = machine.sram;
+    battery_bytes = machine.sram_bytes;
+    if (machine.sa1.active) {
+        battery = machine.sa1.bwram;
+        if (battery_bytes > sizeof machine.sa1.bwram) battery_bytes = sizeof machine.sa1.bwram;
+    } else if (machine.fx_attached) {
+        const unsigned chipset = snes_rom[0x7FD6], size = snes_rom[0x7FBD];
+        battery = machine.fx_ram;
+        battery_bytes = (chipset == 0x15 || chipset == 0x1A) && size >= 1 && size <= 6 ? 1024u << size : 0;
+    }
+}
+
 static void load_battery(const char *path) {
     FILE *file = fopen(path, "rb");
-    if (!file) return; /* a new cartridge */
-    const size_t got = fread(machine.sram, 1, machine.sram_bytes, file);
-    fclose(file);
-    fprintf(stderr, "battery: %zu bytes from %s\n", got, path);
+    if (file) { /* else a new cartridge */
+        const size_t got = fread(battery, 1, battery_bytes, file);
+        fclose(file);
+        fprintf(stderr, "battery: %zu bytes from %s\n", got, path);
+    }
+    battery_saved = malloc(battery_bytes);
+    if (battery_saved) memcpy(battery_saved, battery, battery_bytes);
 }
 
 /* through a temporary file: an interrupted write keeps the previous one */
 static int save_battery(const char *path) {
+    if (battery_saved && !memcmp(battery, battery_saved, battery_bytes)) return 1;
     char part[1040];
     snprintf(part, sizeof part, "%s.part", path);
     FILE *file = fopen(part, "wb");
-    int ok = file && fwrite(machine.sram, 1, machine.sram_bytes, file) == machine.sram_bytes;
+    int ok = file && fwrite(battery, 1, battery_bytes, file) == battery_bytes;
     if (file && fclose(file)) ok = 0;
     if (ok && rename(part, path)) ok = 0;
     if (!ok) fprintf(stderr, "%s: battery save failed\n", path);
-    else machine.sram_dirty = 0;
+    else if (battery_saved) memcpy(battery_saved, battery, battery_bytes);
     return ok;
 }
 
@@ -176,7 +197,8 @@ int main(int argc, char **argv) {
         snprintf(default_save, sizeof default_save, "%s.srm", argv[0]);
         save_path = default_save;
     }
-    if (!machine.sram_bytes) save_path = NULL;
+    find_battery();
+    if (!battery_bytes) save_path = NULL;
     if (save_path) load_battery(save_path);
     unsigned flushed = 0;
 #ifdef M0BOY_PC_VULKAN
@@ -205,7 +227,7 @@ int main(int argc, char **argv) {
         pc_record_buttons(record, machine.frames, keys, snes_pad_names, 12);
         snes_frame();
         /* every two seconds of play, and once at the end */
-        if (save_path && machine.sram_dirty && machine.frames - flushed >= 120u) {
+        if (save_path && machine.frames - flushed >= 120u) {
             save_battery(save_path);
             flushed = machine.frames;
         }
@@ -244,7 +266,7 @@ int main(int argc, char **argv) {
         pc_frontend_pace(&pc);
     }
     int ok = 1;
-    if (save_path && machine.sram_dirty) ok = save_battery(save_path);
+    if (save_path) ok = save_battery(save_path);
 #ifdef M0BOY_PC_VULKAN
     if (snes_gpu_last && pc.vk && m0_vk_read(pc.vk, pixels)) {
         for (unsigned y = 0; y < 224; y++)

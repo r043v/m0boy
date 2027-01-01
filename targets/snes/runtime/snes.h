@@ -344,11 +344,12 @@ typedef struct {
     uint8_t video_flags;
     snes_cpu_t cpu;
     uint8_t wram[131072];
-    uint8_t sram[32768]; /* the cartridge's battery window $6000-$7FFF */
+    uint8_t sram[131072]; /* the cartridge's battery RAM */
     uint32_t sram_bytes; /* what the header declared, a power of two or 0 */
     uint8_t sram_dirty;
     uint8_t vram[65536], cgram[512], oam[544];
     uint8_t ppu_regs[0x40], dma[8][16];
+    uint8_t mosaic_top, mosaic_rows; /* the vertical block running: first screen line, height */
     uint8_t hdma_enable;  /* $420C, write only */
     uint8_t hdma_run[8], hdma_done[8];  /* started / ended this frame */
     uint8_t hdma_count[8], hdma_len[8], hdma_rep[8]; /* the current table entry */
@@ -402,6 +403,12 @@ typedef struct {
     /* its two result registers: RDDIV ($4214/5) and RDMPY ($4216/7, the
      * product, or the division's remainder) */
     uint16_t rd_div, rd_mpy;
+    /* hardware profile: the 5A22's multiplier and divider work one bit a
+     * CPU cycle, a read before the end sees the intermediate registers */
+    uint32_t alu_start;   /* cpu.cycles at the $4203/$4206 write */
+    uint16_t alu_dividend;
+    uint8_t alu_operand, alu_multiplicand, alu_mode; /* 0 idle, 1 mul, 2 div */
+    uint16_t joy_next, joy2_next; /* the auto-read in progress */
     uint16_t htime, vtime; /* $4207-$420A, the H/V compare values */
     uint8_t timeup;        /* $4211 bit 7, cleared by the read */
     uint8_t h_irq_en, v_irq_en; /* $4200 bits 4-5 */

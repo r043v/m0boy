@@ -1135,8 +1135,17 @@ static void put_line(uint8_t *row, const uint16_t *color, unsigned bright) {
 
 uint8_t snes_skip_render;
 void snes_render_line(unsigned y, uint8_t *row) {
-    if (snes_skip_render) return;
     const uint8_t *r = machine.ppu_regs;
+    /* a new size applies once the running block ends (fullsnes, $2106) */
+    /* the overscan picture starts below line 0: going back up is a new frame,
+     * whose blocks count from line 0 */
+    const int new_frame = !y || y < machine.mosaic_top;
+    if (new_frame || y >= (unsigned)machine.mosaic_top + machine.mosaic_rows) {
+        const unsigned rows = (r[6] >> 4) + 1u;
+        machine.mosaic_top = (uint8_t)(new_frame ? y - y % rows : y);
+        machine.mosaic_rows = (uint8_t)rows;
+    }
+    if (snes_skip_render) return;
     const unsigned mode = r[5] & 7, bright = r[0] & 15;
     if (r[0] & 0x80) { /* forced blank */
         if (row) memset(row, 0, 256 * 3);
@@ -1161,7 +1170,7 @@ void snes_render_line(unsigned y, uint8_t *row) {
         /* the screen's line y is the PPU's line y+1; a vertical mosaic block
          * repeats its first line */
         unsigned line = y;
-        if (r[6] & (1u << (mode == 7 ? 0 : bg))) line = y - y % ((r[6] >> 4) + 1u);
+        if (r[6] & (1u << (mode == 7 ? 0 : bg))) line = machine.mosaic_top;
         line++;
         if (hires_mode && (r[0x33] & 1)) line <<= 1;
         if (mode == 7) mode7_line(bg, line, l.bg[bg], l.level[bg]);

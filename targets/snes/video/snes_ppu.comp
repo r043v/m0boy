@@ -276,7 +276,7 @@ uint bg_line_for(uint mode, uint bg, uint y, uint hires_mode)
 {
     uint line = y;
     if ((reg(6u) & (1u << (mode == 7u ? 0u : bg))) != 0u)
-        line = y - y % ((reg(6u) >> 4) + 1u);
+        line = regs[line_at + 31u];
     line++;
     if (hires_mode != 0u && (reg(0x33u) & 1u) != 0u) line <<= 1;
     return line;

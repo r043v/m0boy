@@ -17,7 +17,7 @@ enum {
     SNES_CAPTURE_OAM = 0x10200,      /* 512 bytes of OAM */
     SNES_CAPTURE_OAMHI = 0x10400,    /* 32 bytes of the high table */
     SNES_CAPTURE_MEMORY = 0x10420,
-    SNES_CAPTURE_REG_WORDS = 31      /* PPU registers, scroll, mode 7, fixed colour */
+    SNES_CAPTURE_REG_WORDS = 32      /* PPU registers, scroll, mode 7, fixed colour, mosaic block */
 };
 
 int snes_capture_init(M0VCapture *capture);

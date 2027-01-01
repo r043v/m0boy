@@ -185,7 +185,7 @@ static void apu_sync_to(uint32_t clock) {
  * cycle of it.  The scheduler here charges it at the instruction boundary;
  * an access after that crossing must still see the stall. */
 int snes_irq_compare_pending(void) {
-    return machine.h_match && machine.h_irq_en &&
+    return machine.h_match &&
         (machine.frame_phase == H_COMPARE || machine.frame_phase == H_COMPARE_BEFORE_REFRESH);
 }
 uint32_t snes_cpu_refresh_extra(int write) {
@@ -321,6 +321,60 @@ static uint8_t io_read(uint16_t at) {
     SNES_SINK(io, at, v, 0);
     return v;
 }
+/* cycle-timed chip behaviour (ALU latency, serial pad shift): the snes9x
+ * profile answers at once, and the port counts no cycles at all */
+#ifdef SNES_PORT
+#define SNES_TIMED 0
+#else
+#define SNES_TIMED (!machine.s9x_idle_skip)
+#endif
+
+static void alu_sync(void) {
+    if (!machine.alu_mode) return;
+    const unsigned need = machine.alu_mode == 1 ? 8u : 16u;
+    const uint32_t spent = machine.cpu.cycles - machine.alu_start;
+    if (spent >= need) {
+        if (machine.alu_mode == 1) {
+            machine.rd_mpy = (uint16_t)(machine.alu_multiplicand * machine.alu_operand);
+            machine.rd_div = machine.alu_operand;
+        } else {
+            const unsigned n = machine.alu_dividend, d = machine.alu_operand;
+            machine.rd_div = d ? (uint16_t)(n / d) : 0xFFFFu;
+            machine.rd_mpy = d ? (uint16_t)(n % d) : (uint16_t)n;
+        }
+        machine.alu_mode = 0;
+        return;
+    }
+    if (machine.alu_mode == 1) {
+        uint16_t product = 0, div = (uint16_t)(machine.alu_operand << 8 | machine.alu_multiplicand);
+        uint32_t shift = machine.alu_operand;
+        for (unsigned i = 0; i < spent; i++, div >>= 1, shift <<= 1)
+            if (div & 1) product = (uint16_t)(product + shift);
+        machine.rd_mpy = product;
+        machine.rd_div = div;
+    } else {
+        uint32_t rest = machine.alu_dividend, shift = (uint32_t)machine.alu_operand << 16;
+        uint16_t quotient = 0;
+        for (unsigned i = 0; i < spent; i++) {
+            quotient = (uint16_t)(quotient << 1);
+            shift >>= 1;
+            if (rest >= shift) { rest -= shift; quotient |= 1; }
+        }
+        machine.rd_mpy = (uint16_t)rest;
+        machine.rd_div = quotient;
+    }
+}
+
+/* $4218-$421B while the auto-read shifts the pads in: 16 bits over 4224
+ * master clocks from the start of vblank (fullsnes) */
+static uint16_t joy_read(uint16_t done, uint16_t next) {
+    if (!machine.joy_busy || !SNES_TIMED || machine.alt_poll_timings) return done;
+    const int64_t at = ((int64_t)machine.scanline - machine.vblank_line) * 1364 +
+        6 * ((int64_t)machine.cpu.cycles + machine.dma_stolen - machine.line_start) - 130;
+    const unsigned bits = at <= 0 ? 0 : at >= 16 * 264 ? 16 : (unsigned)(at / 264);
+    return (uint16_t)(((uint32_t)done << bits) | ((uint32_t)next >> (16 - bits)));
+}
+
 static uint8_t io_read_raw(uint16_t at) {
     snes_cpu_t *c = &machine.cpu;
     if (machine.sdd1_attached && at >= 0x4800 && at <= 0x4807 &&
@@ -414,10 +468,10 @@ static uint8_t io_read_raw(uint16_t at) {
                          (machine.alt_poll_timings ? machine.auto_joypad_active : machine.joy_busy) |
                          (c->mdr & 0x3e));
     }
-    case 0x4214: return (uint8_t)machine.rd_div; /* the division's quotient */
-    case 0x4215: return (uint8_t)(machine.rd_div >> 8);
-    case 0x4216: return (uint8_t)machine.rd_mpy;
-    case 0x4217: return (uint8_t)(machine.rd_mpy >> 8);
+    case 0x4214: alu_sync(); return (uint8_t)machine.rd_div; /* the division's quotient */
+    case 0x4215: alu_sync(); return (uint8_t)(machine.rd_div >> 8);
+    case 0x4216: alu_sync(); return (uint8_t)machine.rd_mpy;
+    case 0x4217: alu_sync(); return (uint8_t)(machine.rd_mpy >> 8);
     case 0x2180: { /* the WRAM port */
         const uint8_t v = machine.wram[c->wram_addr & 0x1FFFF];
         SNES_SINK(wram, 0x7e0000u | c->wram_addr, v, 0);
@@ -427,10 +481,10 @@ static uint8_t io_read_raw(uint16_t at) {
     case 0x2181: return (uint8_t)c->wram_addr;
     case 0x2182: return (uint8_t)(c->wram_addr >> 8);
     case 0x2183: return (uint8_t)(c->wram_addr >> 16);
-    case 0x4218: return (uint8_t)machine.joy_auto;
-    case 0x4219: return (uint8_t)(machine.joy_auto >> 8);
-    case 0x421A: return (uint8_t)machine.joy2_auto;
-    case 0x421B: return (uint8_t)(machine.joy2_auto >> 8);
+    case 0x4218: return (uint8_t)joy_read(machine.joy_auto, machine.joy_next);
+    case 0x4219: return (uint8_t)(joy_read(machine.joy_auto, machine.joy_next) >> 8);
+    case 0x421A: return (uint8_t)joy_read(machine.joy2_auto, machine.joy2_next);
+    case 0x421B: return (uint8_t)(joy_read(machine.joy2_auto, machine.joy2_next) >> 8);
     case 0x421C: case 0x421D: case 0x421E: case 0x421F:
         return 0; /* the second data lines: no multitap */
     default: return c->mdr; /* open bus */
@@ -480,6 +534,12 @@ static void io_write(uint16_t at, uint8_t v) {
                   * left holding the multiplier */
         machine.rd_mpy = (uint16_t)(machine.mpy_a * v);
         machine.rd_div = v;
+        if (SNES_TIMED) {
+            machine.alu_mode = 1;
+            machine.alu_multiplicand = machine.mpy_a;
+            machine.alu_operand = v;
+            machine.alu_start = machine.cpu.cycles;
+        }
         break;
     case 0x4204: machine.div_l = v; break;
     case 0x4205: machine.div_h = v; break;
@@ -488,6 +548,12 @@ static void io_write(uint16_t at, uint8_t v) {
         const uint16_t n = (uint16_t)(machine.div_l | machine.div_h << 8);
         machine.rd_div = v ? (uint16_t)(n / v) : 0xFFFFu;
         machine.rd_mpy = v ? (uint16_t)(n % v) : n;
+        if (SNES_TIMED) {
+            machine.alu_mode = 2;
+            machine.alu_dividend = n;
+            machine.alu_operand = v;
+            machine.alu_start = machine.cpu.cycles;
+        }
         break;
     }
     case 0x420D: machine.memsel = v & 1u; break;
@@ -523,6 +589,8 @@ static void io_write(uint16_t at, uint8_t v) {
         if (!(v & 0x30)) { /* both timers off: the flag drops */
             machine.timeup = 0;
             c->irq_line = machine.fx_irq || machine.sa1_cpu_irq;
+            /* the line's pending match goes with the timers */
+            if (!machine.s9x_idle_skip) machine.h_match = 0;
         }
         break;
     case 0x2180:
@@ -560,6 +628,14 @@ static int sram_bank_window(snes_cpu_t *c, uint32_t at) {
     /* With S-DD1 the $F0-$FF window is the chip's fourth 1 MiB ROM bank
      * (snes9x memmap.cpp cmemory::MapRAM maps SRAM only at $70-$7D). */
     return (bank >= 0x70 && bank <= 0x7D) || (bank >= 0xF0 && !machine.sdd1_attached);
+}
+
+/* HiROM stacks 8 KiB a bank, LoROM 32 KiB a bank */
+static uint32_t sram_window_index(uint32_t at) {
+    return (((at >> 16) & 0x1Fu) * 0x2000u + (at & 0x1FFFu)) & (machine.sram_bytes - 1);
+}
+static uint32_t sram_bank_index(uint32_t at) {
+    return (((at >> 16) & 0x0Fu) * 0x8000u + (at & 0x7FFFu)) & (machine.sram_bytes - 1);
 }
 
 /* the DSP-1's register window: LoROM banks $30-$3F/$B0-$BF, DR at
@@ -846,11 +922,11 @@ uint8_t snes_bus_read(uint32_t at) {
         v = dsp1_status(c, at) ? snes_dsp1_sr_read() : snes_dsp1_dr_read();
         SNES_SINK(io, (uint16_t)off, v, 0);
     } else if (machine.sram_bytes && sram_window(c, at)) {
-        v = machine.sram[(off - 0x6000u) & (machine.sram_bytes - 1)];
-        SNES_SINK(cart, (off - 0x6000u) & (machine.sram_bytes - 1), 0);
+        v = machine.sram[sram_window_index(at)];
+        SNES_SINK(cart, sram_window_index(at), 0);
     } else if (machine.sram_bytes && sram_bank_window(c, at)) {
-        v = machine.sram[off & (machine.sram_bytes - 1)];
-        SNES_SINK(cart, off & (machine.sram_bytes - 1), 0);
+        v = machine.sram[sram_bank_index(at)];
+        SNES_SINK(cart, sram_bank_index(at), 0);
     } else if ((bank >= 0x40 && bank <= 0x7D) || bank >= 0xC0) {
         /* LoROM: the upper banks go on through the ROM; HiROM/ExHiROM: $C0-$FF is the ROM's start, the mirrors
          * wrap on the declared size */
@@ -932,13 +1008,13 @@ void snes_bus_write(uint32_t at, uint8_t v) {
         if (!dsp1_status(c, at)) snes_dsp1_dr_write(v); /* SR is read-only */
         SNES_SINK(io, (uint16_t)off, v, 1);
     } else if (machine.sram_bytes && sram_window(c, at)) {
-        machine.sram[(off - 0x6000u) & (machine.sram_bytes - 1)] = v;
+        machine.sram[sram_window_index(at)] = v;
         machine.sram_dirty = 1;
-        SNES_SINK(cart, (off - 0x6000u) & (machine.sram_bytes - 1), 1);
+        SNES_SINK(cart, sram_window_index(at), 1);
     } else if (machine.sram_bytes && sram_bank_window(c, at)) {
-        machine.sram[off & (machine.sram_bytes - 1)] = v;
+        machine.sram[sram_bank_index(at)] = v;
         machine.sram_dirty = 1;
-        SNES_SINK(cart, off & (machine.sram_bytes - 1), 1);
+        SNES_SINK(cart, sram_bank_index(at), 1);
     }
     /* cartridge writes: nothing (the games' registers live in the I/O page) */
 }
@@ -1154,6 +1230,8 @@ void snes_reset(void) {
     machine.htime = machine.vtime = 0x1FF;
     machine.mpy_a = machine.div_l = machine.div_h = 0xFF;
     machine.rd_div = machine.rd_mpy = 0;
+    machine.alu_mode = 0;
+    machine.joy_next = machine.joy2_next = 0;
     machine.joypad = machine.joy_auto = machine.joy_shift = 0;
     machine.joy_strobe = machine.joy_count = machine.joy_auto_enable = machine.joy_busy = 0;
     machine.joypad2 = machine.joy2_auto = machine.joy2_shift = 0;
@@ -1213,11 +1291,12 @@ void snes_take_interrupt(snes_cpu_t *c, uint16_t vector) {
 
 /* the H/V timer's IRQ: TIMEUP rises at the match and stays until the
  * $4211 read; the level is what the CPU samples */
+static uint32_t h_target(void);
 static void irq_fire(void) {
     machine.timeup = 1;
     if (!machine.s9x_idle_skip) {
-        if (machine.h_match && machine.h_irq_en) {
-            const uint32_t target = ((uint32_t)machine.htime + 1u) * 4u;
+        if (machine.h_match) {
+            const uint32_t target = h_target();
             const int64_t off = 6LL * ((int64_t)machine.cpu.cycles +
                                        (int64_t)machine.dma_stolen -
                                        (int64_t)machine.line_start) +
@@ -1287,11 +1366,16 @@ static uint32_t dram_refresh_clock(uint32_t start) {
     return start + (phase + 538u - machine.dma_d) / 6u;
 }
 
+/* the H position compared, in master clocks: (HTIME+1)*4, or 0 for V-only */
+static uint32_t h_target(void) {
+    return machine.h_irq_en ? ((uint32_t)machine.htime + 1u) * 4u : 0u;
+}
+
 static uint32_t h_compare_clock(uint32_t start, uint32_t end) {
     if (!machine.s9x_idle_skip) {
         /* bsnes matches hcounter(10) == (hirq_pos + 1) * 4; the interrupt
          * line latches on the 4-clock poll at hcounter = target + 10. */
-        const uint32_t target = ((uint32_t)machine.htime + 1u) * 4u;
+        const uint32_t target = h_target();
         const uint32_t line_master = video_line_master(machine.scanline + 1u) -
                                      video_line_master(machine.scanline);
         if (target + 16u > line_master) return end + 1u;
@@ -1414,12 +1498,17 @@ static void run_frame_impl(int single_step, unsigned stop_scanline, int draw) {
                 machine.cpu.vblank_flag = !(machine.video_flags & SNES_VIDEO_RDNMI_ACK);
                 machine.video_flags &= (uint8_t)~SNES_VIDEO_RDNMI_ACK;
                 if (machine.joy_auto_enable && !machine.joy_strobe) {
-                    machine.joy_auto = machine.joypad;
+                    /* snes9x publishes at once; the hardware shifts the
+                     * bits in until the busy flag falls */
+                    const int shifting = SNES_TIMED && !machine.alt_poll_timings;
+                    machine.joy_next = machine.joypad;
+                    if (!shifting) machine.joy_auto = machine.joypad;
                     machine.joy_shift = 0;
                     machine.joy_count = 16;
                     if (!machine.alt_poll_timings) machine.joy_busy = 1;
                     if (machine.joy2_present) {
-                        machine.joy2_auto = machine.joypad2;
+                        machine.joy2_next = machine.joypad2;
+                        if (!shifting) machine.joy2_auto = machine.joypad2;
                         machine.joy2_shift = 0;
                         machine.joy2_count = 16;
                     }
@@ -1443,10 +1532,16 @@ static void run_frame_impl(int single_step, unsigned stop_scanline, int draw) {
             }
             break;
         case VISIBLE_START: {
-            if (line == (unsigned)machine.vblank_line + 3 && !machine.alt_poll_timings) machine.joy_busy = 0;
+            if (line == (unsigned)machine.vblank_line + 3 && !machine.alt_poll_timings) {
+                if (machine.joy_busy && !machine.s9x_idle_skip) {
+                    machine.joy_auto = machine.joy_next;
+                    if (machine.joy2_present) machine.joy2_auto = machine.joy2_next;
+                }
+                machine.joy_busy = 0;
+            }
             machine.hblank = 0;
             machine.cpu.irq_line = machine.timeup || machine.fx_irq || machine.sa1_cpu_irq;
-            if (machine.v_irq_en && v_match && !machine.h_irq_en) irq_fire();
+            if (machine.v_irq_en && v_match && !machine.h_irq_en && machine.s9x_idle_skip) irq_fire();
             unsigned top = machine.vblank_line == 240 ? 8 : 1;
             if (line < machine.vblank_line && line >= top && line < top + 224) {
 #ifdef SNES_VIDEO_CAPTURE
@@ -1458,7 +1553,10 @@ static void run_frame_impl(int single_step, unsigned stop_scanline, int draw) {
 #endif
                 snes_render_line(line - 1, draw ? machine.screen + (line - top) * 256u * 3u : NULL);
             }
-            machine.h_match = machine.h_irq_en && (!machine.v_irq_en || v_match);
+            /* the hardware raises a V-only IRQ 10 clocks into the line
+             * (fullsnes: H=2.5), through the H compare */
+            machine.h_match = machine.h_irq_en ? !machine.v_irq_en || v_match
+                : !machine.s9x_idle_skip && machine.v_irq_en && v_match;
             uint32_t compare = h_compare_clock(start, end);
             if (machine.h_match && compare > end) machine.h_match = 0;
             const int visible_compare = machine.h_match &&

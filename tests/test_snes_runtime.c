@@ -1209,21 +1209,115 @@ static void direct_page_cycles_test(void) {
 
 static void muldiv_test(void) {
     snes_bus_write(0x4202, 15);
-    snes_bus_write(0x4203, 17);
+    snes_bus_write(0x4203, 17); machine.cpu.cycles += 16;
     CHECK(snes_bus_read(0x4216) == 255 && snes_bus_read(0x4217) == 0);
     CHECK(snes_bus_read(0x4214) == 17 && snes_bus_read(0x4215) == 0);
     snes_bus_write(0x4202, 0xFF); /* 255 times 243 = $F20D */
-    snes_bus_write(0x4203, 0xF3);
+    snes_bus_write(0x4203, 0xF3); machine.cpu.cycles += 16;
     CHECK(snes_bus_read(0x4216) == 0x0D && snes_bus_read(0x4217) == 0xF2);
     snes_bus_write(0x4204, 0x39); snes_bus_write(0x4205, 0x05); /* $0539 = 1337 */
-    snes_bus_write(0x4206, 42);
+    snes_bus_write(0x4206, 42); machine.cpu.cycles += 16;
     const unsigned quot = snes_bus_read(0x4214) | snes_bus_read(0x4215) << 8;
     CHECK(quot == 1337 / 42 && snes_bus_read(0x4216) == 1337 % 42);
     CHECK(snes_bus_read(0x4217) == 0);
     snes_bus_write(0x4204, 0x34); snes_bus_write(0x4205, 0x12);
-    snes_bus_write(0x4206, 0);
+    snes_bus_write(0x4206, 0); machine.cpu.cycles += 16;
     CHECK(snes_bus_read(0x4214) == 0xFF && snes_bus_read(0x4215) == 0xFF);
     CHECK(snes_bus_read(0x4216) == 0x34 && snes_bus_read(0x4217) == 0x12);
+}
+
+/* fullsnes, multiply/divide: the result is ready 8 (16) CPU cycles after the
+ * start, before that the registers hold intermediate values; RDDIV takes the
+ * multiplier */
+static __attribute__((unused)) void alu_delay_test(void) {
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0, 0);
+    snes_bus_write(0x4202, 0xFF);
+    snes_bus_write(0x4203, 0xF3);
+    machine.cpu.cycles += 4;
+    CHECK((snes_bus_read(0x4216) | snes_bus_read(0x4217) << 8) != 0xF20D);
+    machine.cpu.cycles += 4;
+    CHECK((snes_bus_read(0x4216) | snes_bus_read(0x4217) << 8) == 0xF20D);
+    CHECK(snes_bus_read(0x4214) == 0xF3 && snes_bus_read(0x4215) == 0);
+    snes_bus_write(0x4204, 0x39); snes_bus_write(0x4205, 0x05);
+    snes_bus_write(0x4206, 42);
+    machine.cpu.cycles += 8;
+    CHECK((snes_bus_read(0x4214) | snes_bus_read(0x4215) << 8) != 1337 / 42);
+    machine.cpu.cycles += 8;
+    CHECK((snes_bus_read(0x4214) | snes_bus_read(0x4215) << 8) == 1337 / 42);
+    CHECK(snes_bus_read(0x4216) == 1337 % 42);
+}
+
+/* fullsnes, auto joypad read: it starts in the first vblank line and ends
+ * 4224 master clocks later, until then the registers are not the pads */
+static __attribute__((unused)) void joypad_busy_test(void) {
+    rom[0] = 0x80; rom[1] = 0xfe;
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0, 0);
+    snes_set_joypad(0x8940);
+    snes_bus_write(0x4200, 1);
+    while (machine.scanline != 225) snes_step();
+    while (!(snes_bus_read(0x4212) & 1)) snes_step();
+    CHECK((snes_bus_read(0x4218) | snes_bus_read(0x4219) << 8) != 0x8940);
+    while (machine.scanline != 229) snes_step();
+    CHECK(!(snes_bus_read(0x4212) & 1));
+    CHECK((snes_bus_read(0x4218) | snes_bus_read(0x4219) << 8) == 0x8940);
+}
+
+/* fullsnes, timing list: a V-only IRQ comes at H=2.5, not at the line's start */
+static void virq_position_test(void) {
+    rom[0] = 0x80; rom[1] = 0xfe;
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0, 0);
+    snes_bus_write(0x4209, 100);
+    snes_bus_write(0x420a, 0);
+    snes_bus_write(0x4200, 0x20);
+    while (!machine.timeup) snes_step();
+    CHECK(machine.scanline == 100);
+    const int64_t into = (int64_t)machine.irq_arm_master - 6 * (int64_t)machine.line_start;
+    CHECK(into >= 8 && into <= 20);
+}
+
+/* disabling both timers also drops the match armed for the current line */
+static void irq_disable_test(void) {
+    rom[0] = 0x80; rom[1] = 0xfe;
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0, 0);
+    snes_bus_write(0x4200, 0x10);
+    machine.h_match = 1; /* armed by the line in progress */
+    snes_bus_write(0x4200, 0);
+    CHECK(!machine.h_match);
+}
+
+/* fullsnes, $2106: the running vertical block ends before a new size applies */
+static void mosaic_block_test(void) {
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0, 0);
+    snes_bus_write(0x2106, 0xF1);
+    snes_render_line(0, image);
+    snes_render_line(1, image);
+    snes_bus_write(0x2106, 0x31);
+    snes_render_line(5, image);
+    CHECK(machine.mosaic_top == 0);
+    snes_render_line(16, image);
+    CHECK(machine.mosaic_top == 16);
+    snes_render_line(19, image);
+    CHECK(machine.mosaic_top == 16);
+    snes_render_line(20, image);
+    CHECK(machine.mosaic_top == 20);
+    /* overscan: the next frame starts at line 7, never at line 0 */
+    snes_render_line(210, image);
+    snes_render_line(7, image);
+    CHECK(machine.mosaic_top == 4);
+}
+
+/* fullsnes, SRAM mapping: HiROM stacks 8 KiB per bank from $30, LoROM 32 KiB
+ * per bank from $70; a few carts hold more than 32 KiB */
+static void large_sram_test(void) {
+    CHECK(snes_header_sram_size(7) == 131072u);
+    snes_init(rom, sizeof rom, 1, 131072, 0, 0, 0, 0);
+    snes_bus_write(0x306000, 0x11);
+    snes_bus_write(0x316000, 0x22);
+    CHECK(snes_bus_read(0x306000) == 0x11 && snes_bus_read(0x316000) == 0x22);
+    snes_init(rom, sizeof rom, 0, 131072, 0, 0, 0, 0);
+    snes_bus_write(0x700000, 0x33);
+    snes_bus_write(0x710000, 0x44);
+    CHECK(snes_bus_read(0x700000) == 0x33 && snes_bus_read(0x710000) == 0x44);
 }
 
 /* the DSP-1: one command through the bus window (LoROM bank $30, DR below
@@ -1588,7 +1682,7 @@ static void sa1_test(void) {
 }
 
 static void header_test(void) {
-    static const uint32_t sram_sizes[] = {0, 2048, 4096, 8192, 16384, 32768, 0};
+    static const uint32_t sram_sizes[] = {0, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 0};
     for (unsigned i = 0; i < sizeof sram_sizes / sizeof *sram_sizes; i++)
         CHECK(snes_header_sram_size(i) == sram_sizes[i]);
     static const struct { uint8_t map, type; int dsp, fx, sa1; } k[] = {
@@ -2110,6 +2204,20 @@ int main(void) {
     object_test();
     joypad_test();
     joypad2_test();
+#ifdef SNES_PORT
+    /* the port counts no cycles: the product is there at once */
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0, 0);
+    snes_bus_write(0x4202, 0xFF);
+    snes_bus_write(0x4203, 0xF3);
+    CHECK((snes_bus_read(0x4216) | snes_bus_read(0x4217) << 8) == 0xF20D);
+#else
+    alu_delay_test();
+    joypad_busy_test();
+#endif
+    virq_position_test();
+    irq_disable_test();
+    mosaic_block_test();
+    large_sram_test();
     cpu_index_test();
     s9x_index_wait_mark_test();
     dsp1_test();
