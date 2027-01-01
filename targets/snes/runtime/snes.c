@@ -1,3 +1,6 @@
+#if __has_include("snes_config.h")
+#include "snes_config.h"
+#endif
 #include "snes.h"
 #include "snes_header.h"
 
@@ -229,6 +232,19 @@ static void snes_apu_sync_access(int write) {
     if (machine.s9x_idle_skip) { snes_apu_compat_run(apu_compat_cpu_clock(), 0); return; }
     apu_sync_master_to(apu_master_now(&machine.cpu, write));
 }
+
+#if defined(SNES_PORT) && defined(SNES_SMP_NATIVE)
+/* A synchronous mailbox access never lends the driver extra time. */
+uint8_t snes_sound_exchange(unsigned port, int send, uint8_t value) {
+    snes_apu_sync_access(send);
+    if (send) {
+        machine.smp.ports_in[port] = value;
+        snes_sound_command(port, value);
+    }
+    snes_smp_coro_grant();
+    return machine.smp.ports_out[port];
+}
+#endif
 
 /* A direct CPU data read can sample the NMI latch after the beam
  * crosses into VBlank, even while the interpreter is finishing the

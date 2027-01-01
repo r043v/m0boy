@@ -393,6 +393,12 @@ private:
     std::string go(const Ins& from, uint32_t to24) const;
     bool port_tail(const Ins& from, uint32_t to24, std::string& out) const;
     const char* port_wait_loop(const Ins& br) const;
+    bool sound_send(const Ins& in) const {
+        return opt_.port && in.info.op == Op::sta &&
+               in.info.mode == Mode::abs && !(ctx_dbr(in.ctx) & 0x40) &&
+               in.o[1] == 0x21 && in.o[0] >= 0x40 && in.o[0] <= (ctx_m(in.ctx) ? 0x43 : 0x42);
+    }
+    bool sound_ack(uint32_t addr, uint64_t ctx) const;
     std::string ea(const Ins& in, std::string& pre) const;
     std::string operand(const Ins& in, std::string& pre) const;
     std::string cross(const Ins& in, const char* base, const char* idx) const;
@@ -549,7 +555,8 @@ void Emitter::plan() {
         if (lo && hi) mark(uint32_t(*lo | *hi << 8), reset_ctx);
     }
     for (auto& [key, in] : ins_) {
-        if (opt_.precise || in.dynamic) in.label = true;
+        /* REP can exit a different width context just before an upload. */
+        if (opt_.precise || in.dynamic || sound_send(in)) in.label = true;
         if (in.has_target) mark(in.target, [&] {
             uint64_t c = key.ctx;
             if (in.info.op == Op::jml || in.info.op == Op::jsl ||
@@ -1101,6 +1108,11 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         const std::string at = ea(in, pre2);
         if (!pre2.empty()) pre += pre2;
         const bool wide = (op == Op::sta || op == Op::stz) ? !mf : !xf;
+        if (sound_send(in)) {
+            const uint32_t w = (uint32_t(ctx_dbr(in.ctx)) << 16) | 0x2100u | in.o[0];
+            if (!wide) return "snes_gen_sound_send(" + hex24(w) + "u, (uint8_t)a_, &slow_);";
+            return "snes_gen_sound_send16(" + hex24(w) + "u, a_, &slow_);";
+        }
         if (opt_.port && !wide && in.info.mode == Mode::abs) {
             const uint32_t w = uint32_t(ctx_dbr(in.ctx)) << 16 | (in.o[0] | in.o[1] << 8);
             if ((w & 0x400000u) == 0 && (w & 0xFFFFu) >= 0x2000u && (w & 0xFFFFu) < 0x6000u)
@@ -1550,6 +1562,19 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     o << "\n";
 }
 
+/* The echo handshake is independent of the command vocabulary. Require
+ * an exact CMP A,port0 / BNE back in the same 8-bit context. */
+bool Emitter::sound_ack(uint32_t addr, uint64_t ctx) const {
+    if (!opt_.port || (ctx_dbr(ctx) & 0x40) || (addr & 0xffff) > 0xfffb)
+        return false;
+    auto c = ins_.find(Key{addr, ctx}), b = ins_.find(Key{addr + 3, ctx});
+    if (c == ins_.end() || b == ins_.end()) return false;
+    const Ins& cmp = c->second;
+    const Ins& br = b->second;
+    return !br.dynamic && cmp.code == 0xcd && cmp.o[0] == 0x40 &&
+           cmp.o[1] == 0x21 && br.code == 0xd0 && br.target == addr;
+}
+
 // Keep the sound mailbox, read-to-clear status and indirect I/O on the
 // live bus. A RAM poll may yield; an unknown address uses SNES_PORT_TURN.
 const char* Emitter::port_wait_loop(const Ins& br) const {
@@ -1623,6 +1648,49 @@ const char* Emitter::port_wait_loop(const Ins& br) const {
 void Emitter::emit_region(std::ostream& out, int r) {
     std::ostringstream o;
     const auto& keys = regions_[size_t(r)];
+    /* A variable-length record walk advances a 16-bit pointer with
+     * ADC dp / STA dp / BCC back. Charge the walk even when coverage
+     * starts inside it. Never extend across exits or context changes. */
+    std::vector<bool> timed(keys.size());
+    if (opt_.port) {
+        /* Preserve the time spent setting up mailbox arguments before
+         * the command strobe. Stop at unrelated operations. */
+        for (size_t j = 0; j < keys.size(); ++j) {
+            const Ins& send = ins_.at(keys[j]);
+            if (!sound_send(send) || send.o[0] == 0x40) continue;
+            timed[j] = true;
+            for (size_t k = j; k; --k) {
+                const Ins& step = ins_.at(keys[k - 1]);
+                if (step.ctx != send.ctx || step.next != keys[k].pc ||
+                    step.breaks || !step.falls) break;
+                if (step.code != 0xc8 && step.code != 0xaa && step.code != 0xb7 &&
+                    step.code != 0xe0 && step.code != 0xa9 && step.code != 0x2a) break;
+                timed[k - 1] = true;
+            }
+        }
+        for (size_t j = 2; j < keys.size(); ++j) {
+            const Ins& br = ins_.at(keys[j]);
+            const Ins& add = ins_.at(keys[j - 2]);
+            const Ins& store = ins_.at(keys[j - 1]);
+            if (br.code != 0x90 || br.dynamic || ctx_m(br.ctx) || br.target > add.addr ||
+                add.code != 0x65 || store.code != 0x85 || add.next != store.addr ||
+                store.next != br.addr) continue;
+            for (size_t pos = j + 1; pos > 0; --pos) {
+                const Ins& step = ins_.at(keys[pos - 1]);
+                if (step.addr < br.target || step.ctx != br.ctx ||
+                    step.breaks || !step.falls || (pos <= j && step.next != keys[pos].pc))
+                    break;
+                /* Keep alternate entries, but only walk back over direct
+                 * page arithmetic, pointer loads and a forward zero exit. */
+                if (pos <= j && step.code != 0x18 && step.code != 0x65 &&
+                    step.code != 0x85 && step.code != 0xa5 && step.code != 0xa7 &&
+                    step.code != 0xc6 && step.code != 0xe6 &&
+                    !(step.code == 0xf0 && step.target > br.addr))
+                    break;
+                timed[pos - 1] = true;
+            }
+        }
+    }
     o << "\nstatic int32_t r_" << r << "(int32_t budget, unsigned entry) {\n"
       << "    SNES_LOAD();\n    int ni;\n    switch (entry) {\n";
     for (const Key& k : keys) {
@@ -1640,6 +1708,74 @@ void Emitter::emit_region(std::ostream& out, int r) {
             o << "L_" << hex(in.addr, 6) << ":";
             if (!opt_.precise && !opt_.port) o << " if (budget <= 0) { pc_ = " << hex(in.addr) << "; goto out; }";
             o << "\n";
+        }
+        if (timed[i]) {
+            out << o.str();
+            o.str("");
+            out << "    if (budget <= " << max_cost(in) / 6
+                << ") { snes_port_step_pending = 1; pc_ = "
+                << hex(in.addr & 0xffff) << "; goto out; }\n";
+            opt_.port = sound_send(in);
+            emit_ins(out, in);
+            opt_.port = true;
+            if (i + 1 == keys.size()) o << "    " << go(in, in.next) << "\n";
+            continue;
+        }
+        /* Long WRAM clears and indexed byte copies can span several frames.
+         * Charge the final untaken branch too and respect event boundaries. */
+        size_t tail = 0;
+        if (opt_.port && in.label && !ctx_x(in.ctx)) {
+            if (in.code == 0x9e && !in.o[0] && !in.o[1] && !ctx_m(in.ctx) &&
+                (ctx_dbr(in.ctx) & 0xfe) == 0x7e && i + 3 < keys.size() &&
+                ins_.at(keys[i + 1]).code == 0xe8 && ins_.at(keys[i + 2]).code == 0xe8)
+                tail = 3;
+            if (in.code == 0xbf && ctx_m(in.ctx) && i + 4 < keys.size()) {
+                const Ins& store = ins_.at(keys[i + 1]);
+                if (store.code == 0x9f && (store.o[2] & 0xfe) == 0x7e &&
+                    ins_.at(keys[i + 2]).code == 0xe8 && ins_.at(keys[i + 3]).code == 0xe0)
+                    tail = 4;
+            }
+        }
+        if (tail) {
+            const Ins& br = ins_.at(keys[i + tail]);
+            bool contiguous = true;
+            for (size_t j = i + 1; j <= i + tail; ++j) {
+                const Ins& step = ins_.at(keys[j]);
+                contiguous &= step.ctx == in.ctx && step.addr == ins_.at(keys[j - 1]).next;
+            }
+            if (contiguous && br.code == 0xd0 && !br.dynamic && br.target == in.addr) {
+                out << o.str();
+                o.str("");
+                opt_.port = false;
+                for (size_t j = 0; j <= tail; ++j) {
+                    const Ins* step = &ins_.at(keys[i + j]);
+                    if (step != &in && step->label)
+                        out << "L_" << hex(step->addr, 6) << ":\n";
+                    out << "    if (budget <= " << max_cost(*step) / 6
+                        << ") { snes_port_step_pending = 1; pc_ = "
+                        << hex(step->addr & 0xffff) << "; goto out; }\n";
+                    emit_ins(out, *step);
+                }
+                opt_.port = true;
+                i += tail;
+                if (i + 1 == keys.size()) o << "    " << go(br, br.next) << "\n";
+                continue;
+            }
+        }
+        if (i + 1 < keys.size() && sound_ack(in.addr, in.ctx)) {
+            const Ins& br = ins_.at(keys[i + 1]);
+            const bool last = i + 2 == keys.size();
+            /* Keep independent branch entries and DMA boundaries intact. */
+            if (!br.label && br.addr == in.addr + 3 && br.ctx == in.ctx &&
+                (last || (ins_.at(keys[i + 2]).addr == br.next && ins_.at(keys[i + 2]).ctx == in.ctx))) {
+                const bool cross = ctx_e(in.ctx) && ((br.next ^ in.addr) & 0xff00u);
+                o << "    SNES_SOUND_ACK(" << hex24(in.addr) << "u, "
+                  << hex24((uint32_t(ctx_dbr(in.ctx)) << 16) | 0x2140) << "u, "
+                  << (ctx_m(in.ctx) ? 0 : 1) << ", " << max_cost(in) / 6 << ", " << max_cost(br) / 6 << ", " << (cross ? 4 : 3) << ");\n";
+                if (last) o << "    " << go(br, br.next) << "\n";
+                ++i;
+                continue;
+            }
         }
         emit_ins(o, in);
         /* the region's last instruction falls into the next one's place

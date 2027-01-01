@@ -56,10 +56,35 @@ void snes_gen_io_write(uint32_t at, uint8_t v);
 
 /* set by a port's region, taken by snes_run */
 extern int snes_port_wait_pending;
+extern int snes_port_step_pending;
 extern unsigned snes_port_turns;
 
 #ifdef SNES_PORT
 void snes_gen_port_wait_note(void);
+#ifdef SNES_SMP_NATIVE
+uint8_t snes_gen_sound_access(uint32_t at, int send, uint8_t value, uint32_t *slow);
+#define snes_gen_sound_send(at, v, s) ((void)snes_gen_sound_access(at, 1, v, s))
+#define SNES_SOUND_READ(at, expected) snes_gen_sound_access(at, 0, (uint8_t)(expected), &slow_)
+#else
+#define snes_gen_sound_send snes_gen_port_wr_s
+#define SNES_SOUND_READ(at, expected) SNES_RD(at)
+#endif
+/* Recheck the mailbox at CPU speed. Yielding the whole window after
+ * every failed poll compounds the delay over a long upload. */
+#define SNES_SOUND_ACK(pc, at, wide, cmp_limit, br_limit, taken) do { \
+    if (budget <= (cmp_limit)) { snes_port_step_pending = 1; pc_ = (uint16_t)(pc); goto out; } \
+    machine.cpu.mdr = 0x21; SNES_FETCH_IO(pc, 3u); SNES_NOW(); \
+    const uint8_t lo_ack_ = SNES_SOUND_READ(at, a_); \
+    if (wide) { \
+        const uint8_t hi_ack_ = SNES_SOUND_READ((at) + 1u, a_ >> 8); \
+        SNES_CMP16(a_, (lo_ack_ | (hi_ack_ << 8))); \
+    } else { SNES_CMP8(a_, lo_ack_); } \
+    budget -= 4 + (wide); \
+    if (machine.mdma_mask) { pc_ = (uint16_t)((pc) + 3); goto out; } \
+    if (budget <= (br_limit)) { snes_port_step_pending = 1; pc_ = (uint16_t)((pc) + 3); goto out; } \
+    machine.cpu.mdr = 0xfb; SNES_FETCH((pc) + 3, 2u); \
+    budget -= (p_ & SNES_P_Z) ? 2 : (taken); \
+} while (!(p_ & SNES_P_Z))
 /* no cycle counting: a proven wait gives the slice back, and a turn count
  * keeps an unrecognised poll from never returning */
 #define SNES_PORT_WAIT() (snes_port_wait_pending = 1, snes_port_turns = 0x10000u)
@@ -77,6 +102,12 @@ static inline void snes_gen_port_wr_s(uint32_t at, uint8_t v, uint32_t *slow) {
     snes_gen_io_write(at, v);
     *slow = machine.cpu.slow;
 }
+/* The SMP can run between the upload counter and its payload. */
+static inline void snes_gen_sound_send16(uint32_t at, uint16_t word, uint32_t *slow) {
+    snes_gen_sound_send(at, (uint8_t)word, slow);
+    snes_gen_sound_send(at + 1u, (uint8_t)(word >> 8), slow);
+}
+
 #endif
 
 #ifdef SNES_GEN_IMPL

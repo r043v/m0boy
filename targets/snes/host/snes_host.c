@@ -539,7 +539,21 @@ int main(int argc, char **argv) {
         printf("s-smp: %u translated steps (%u region entries), %u interpreted (%u.%u%%)\n",
                smp_gen_steps, smp_gen_calls, smp_gen_interp_steps,
                total ? (unsigned)(100ull * smp_gen_interp_steps / total) : 0u,
-               total ? (unsigned)((10000ull * smp_gen_interp_steps / total) % 10u) : 0u);
+               total ? (unsigned)((1000ull * smp_gen_interp_steps / total) % 10u) : 0u);
+    }
+    {
+        /* the sound API's decode of the port dialogue (plan étape 6): the
+         * sessions it named from the traffic shape, the writes it could not,
+         * and the command reads the translated driver took through the API */
+        unsigned snd_upload, snd_cmd, snd_poke, snd_other, snd_api;
+        snes_smp_sound_stats(&snd_upload, &snd_cmd, &snd_poke, &snd_other, &snd_api);
+        printf("sound: %u uploads, %u commands, %u pokes, %u undecoded writes, %u api reads\n",
+               snd_upload, snd_cmd, snd_poke, snd_other, snd_api);
+#ifdef SNES_PORT
+        printf("sound direct: %u sends, %u polls, %u matches, %u bypassed accesses\n",
+               snes_sound_sends, snes_sound_polls, snes_sound_matches,
+               snes_sound_sends + snes_sound_polls);
+#endif
     }
     {
         /* the sound API's decode of the port dialogue (plan étape 6): the

@@ -663,27 +663,37 @@ void SpxEmitter::emit_body(std::ostream& o, const SpxIns& in) {
 
 void SpxEmitter::emit_region(std::ostream& o, int r) {
     const auto& keys = regions_[size_t(r)];
+    // Linear NOP regions can cover most of A-RAM. Keep every entry and
+    // every instruction boundary, but emit the step body only once.
+    const bool nops = keys.size() > 1 && std::all_of(keys.begin(), keys.end(),
+        [&](const SpxKey& k) { return ins_.at(k).op == 0; });
     o << "\nstatic int32_t smp_r_" << r << "(int32_t budget, unsigned entry) {\n"
-      << "    SNES_SMP_LOAD();\n    int ni;\n    unsigned bcv_ = 0;\n    switch (entry) {\n";
-    for (const SpxKey& k : keys) {
-        const SpxIns& in = ins_.at(k);
-        if (in.label)
-            o << "    case " << in.local << "u: goto L_" << hex4(in.pc) << ";\n";
+      << "    SNES_SMP_LOAD();\n";
+    if (nops) {
+        o << "    (void)entry;\n    do {\n";
+    } else {
+        o << "    int ni;\n    unsigned bcv_ = 0;\n    switch (entry) {\n";
+        for (const SpxKey& k : keys) {
+            const SpxIns& in = ins_.at(k);
+            if (in.label)
+                o << "    case " << in.local << "u: goto L_" << hex4(in.pc) << ";\n";
+        }
+        o << "    default: __builtin_unreachable();\n    }\n";
     }
-    o << "    default: __builtin_unreachable();\n    }\n";
     for (size_t i = 0; i < keys.size(); i++) {
         const SpxIns& in = ins_.at(keys[i]);
-        o << "L_" << hex4(in.pc) << ":\n";
+        if (!nops) o << "L_" << hex4(in.pc) << ":\n";
         /* the interpreter's contract: the body starts past its own opcode
          * (smp_exec runs with pc = instruction + 1) — the label re-anchors
          * it, whatever path reached the label */
-        o << "    pc_ = " << hex4(in.pc + 1) << ";\n";
+        if (nops) o << "    pc_++;\n";
+        else o << "    pc_ = " << hex4(in.pc + 1) << ";\n";
         /* this instruction's yield base: pause2 as it stands at the label
          * (zero after a completed instruction, the previous yield's
          * position on a retry) — the interpreter's own prev_pause2 */
         o << "    smp_yield_base2 = machine.smp.pause2;\n";
-        o << "    smp_op_pc = " << hex4(in.pc) << ";\n";
-        o << "    SNES_SINK(smp_exec, " << hex4(in.pc) << ", " << hex4(in.op) << ");\n";
+        o << "    smp_op_pc = (uint16_t)(pc_ - 1);\n";
+        o << "    SNES_SINK(smp_exec, smp_op_pc, " << hex4(in.op) << ");\n";
         o << "    SNES_SINK(smp_timing, " << hex4(in.op) << ", (int32_t)budget);\n";
         o << "    {\n";
         o << "        smp_pos2 = 2; ticks_done = 0;\n";
@@ -707,9 +717,14 @@ void SpxEmitter::emit_region(std::ostream& o, int r) {
         o << "        smp_gen_steps++;\n";
         o << "        budget -= (int32_t)cyc;\n";
         o << "        snes_smp_gen_mark(cyc, "
-          << ((in.pc & 0xFFF0u) != 0x00F0u ? 1 : 0) << ");\n";
+          << "(smp_op_pc & 0xFFF0u) != 0x00F0u);\n";
         o << "        if (smp_gen_touched) goto dyn_;\n";
         o << "    }\n";
+        if (nops) {
+            o << "    } while (budget > 0 && pc_ <= " << hex4(keys.back().pc) << ");\n"
+              << "dyn_:\n    return budget;\n}\n";
+            return;
+        }
         emit_exit(o, in, r);
     }
     o << "out_:\n    return budget;\n"
