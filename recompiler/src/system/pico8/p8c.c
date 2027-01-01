@@ -1,4 +1,4 @@
-/* PICO-8 recompiler: reads a .p8 / .p8.png cartridge with femto8's parser,
+/* PICO-8 recompiler: reads a .p8 / .p8.png cartridge on the host,
  * compiles its Lua with femto8's compiler (PICO-8 syntax, 16.16 numbers) and
  * writes the bytecode out as C for the runtime in targets/pico8/runtime:
  * one C function per Lua function, the registers in the runtime's value
@@ -16,6 +16,7 @@
 #include "lopcodes.h"
 #include "lstate.h"
 #include "lstring.h"
+#include "p8_text.h"
 #include "p8_parser.h"
 
 uint8_t *m_file_buffer;
@@ -23,7 +24,8 @@ uint8_t *m_file_buffer;
 #define CART_BYTES 0x4300
 
 static uint8_t cart[CART_BYTES + 0x2000];
-static char lua_source[128 * 1024];
+/* Allow the entire decoded cart plus the API buffer and up to 32 separators. */
+static char lua_source[128 * 1024 + 8192 + 32];
 
 /* ---------------------------------------------------------------- natives */
 static const char *const native_names[] = {
@@ -1486,23 +1488,31 @@ static const char *escape_nuls(const char *path) {
 
 int p8c_main(int argc, char **argv) {
     const char *path = 0, *outdir = 0;
-    int info = 0, dump_lua = 0;
+    int info = 0, dump_lua = 0, legacy = 0;
     precise_arg = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) outdir = argv[++i];
         else if (!strcmp(argv[i], "--info")) info = 1;
         else if (!strcmp(argv[i], "--lua")) dump_lua = 1;
         else if (!strcmp(argv[i], "--precise")) precise_arg = 1;
+        else if (!strcmp(argv[i], "--legacy-reader")) legacy = 1;
         else path = argv[i];
     }
-    if (!path || (!outdir && !info && !dump_lua)) { fprintf(stderr, "usage: p8c cart.p8|cart.p8.png (-o dir | --info)\n"); return 1; }
-    m_file_buffer = malloc(128 * 1024);
-    static uint8_t scratch[128 * 1024];
+    if (!path || (!outdir && !info && !dump_lua)) { fprintf(stderr, "usage: p8c [--legacy-reader] cart.p8|cart.p8.png (-o dir | --info)\n"); return 1; }
     static char cart_lua[128 * 1024];
-    const char *escaped = escape_nuls(path);
-    int parsed = parse_cart_file(escaped ? escaped : path, cart, scratch, scratch, cart_lua, NULL);
-    if (escaped) remove(escaped);
-    if (parsed != 0) return 1;
+    size_t len = strlen(path);
+    if (!legacy && len >= 3 && path[len-3] == '.' &&
+        (path[len-2] == 'p' || path[len-2] == 'P') && path[len-1] == '8') {
+        if (p8_read_text(path, cart, cart_lua, sizeof cart_lua)) return 1;
+    } else {
+        static uint8_t scratch[128 * 1024];
+        m_file_buffer = malloc(sizeof scratch);
+        if (!m_file_buffer) return 1;
+        const char *escaped = escape_nuls(path);
+        int parsed = parse_cart_file(escaped ? escaped : path, cart, scratch, scratch, cart_lua, NULL);
+        if (escaped) remove(escaped);
+        if (parsed != 0) return 1;
+    }
     build_source(cart_lua, lua_source, sizeof lua_source);
     if (dump_lua) { fputs(lua_source, stdout); return 0; }
     lua_State *L = luaL_newstate();

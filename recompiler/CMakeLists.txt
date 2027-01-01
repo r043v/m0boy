@@ -195,7 +195,7 @@ if(EXISTS "${FEMTO8_DIR}/src/lua/lparser.c")
     target_include_directories(m0boy_p8_femto8 PRIVATE ${SDL2_INCLUDE_DIRS})
     set_target_properties(m0boy_p8_femto8 PROPERTIES POSITION_INDEPENDENT_CODE ON)
     # the compiler itself (p8c_main), used by the p8c tool and by m0recomp
-    add_library(m0boy_p8c STATIC src/system/pico8/p8c.c)
+    add_library(m0boy_p8c STATIC src/system/pico8/p8c.c src/system/pico8/p8_text.c)
     target_link_libraries(m0boy_p8c PUBLIC m0boy_p8_femto8 m)
     target_compile_definitions(m0boy_p8c PRIVATE $<$<NOT:$<BOOL:${WIN32}>>:LUA_USE_POSIX> LODEPNG_NO_COLOR_CONVERT)
     target_include_directories(m0boy_p8c PRIVATE ${PROJECT_SOURCE_DIR}/targets/pico8/runtime ${FEMTO8_DIR}/src/data)
