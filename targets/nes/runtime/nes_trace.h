@@ -21,6 +21,8 @@ typedef struct NesTrace {
                         * stack excluded */
     void (*interrupt)(void *user, unsigned vector); /* an NMI ($FFFA), IRQ
                         * or BRK ($FFFE) sequence starts */
+    void (*line)(void *user, unsigned line); /* a scanline ended, its PPU
+                        * step run: for the observer's mapper counters */
     int stop; /* the observer sets it; the core honours it at the next
                * instruction boundary */
 } NesTrace;

@@ -463,6 +463,9 @@ void nes_frame_rest(void) {
 #if NES_MMC3_ABLE
         if (nes->cpu.fine) mmc3_line(line);
 #endif
+#ifdef NES_TRACE
+        if (nes_trace.line) nes_trace.line(nes_trace.user, line);
+#endif
         nes->line++;
 #ifdef NES_TRACE
         /* also hands back on a raised NMI, still pending: the next slice would
