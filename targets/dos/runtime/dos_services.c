@@ -299,6 +299,25 @@ static const uint8_t timer_stub[] = {
 };
 enum { TIMER_STUB_SEGMENT = 0xf000, TIMER_STUB_OFFSET = 0x1c00, TIMER_STUB_TICK = 18 };
 
+void dos_services_timer_vectors(uint8_t *ram) {
+    memcpy(ram + (TIMER_STUB_SEGMENT << 4) + TIMER_STUB_OFFSET, timer_stub, sizeof timer_stub);
+    const uint16_t stubs[2][2] = { { 8, TIMER_STUB_OFFSET }, { 0x1c, TIMER_STUB_OFFSET + TIMER_STUB_TICK } };
+    for (unsigned i = 0; i < 2; ++i) {
+        uint8_t *vector = ram + stubs[i][0] * 4u;
+        vector[0] = (uint8_t)stubs[i][1];
+        vector[1] = (uint8_t)(stubs[i][1] >> 8);
+        vector[2] = (uint8_t)TIMER_STUB_SEGMENT;
+        vector[3] = (uint8_t)(TIMER_STUB_SEGMENT >> 8);
+    }
+}
+
+bool dos_services_timer_hooked(const uint8_t *ram) {
+    const uint8_t want8[4] = { TIMER_STUB_OFFSET & 255, TIMER_STUB_OFFSET >> 8, TIMER_STUB_SEGMENT & 255, TIMER_STUB_SEGMENT >> 8 };
+    const uint8_t want1c[4] = { (TIMER_STUB_OFFSET + TIMER_STUB_TICK) & 255, (TIMER_STUB_OFFSET + TIMER_STUB_TICK) >> 8,
+                                TIMER_STUB_SEGMENT & 255, TIMER_STUB_SEGMENT >> 8 };
+    return memcmp(ram + 8 * 4, want8, 4) || memcmp(ram + 0x1c * 4, want1c, 4);
+}
+
 static bool vector_is(const DosX86Bus *bus, unsigned vector, uint16_t offset) {
     const uint8_t want[4] = { (uint8_t)offset, (uint8_t)(offset >> 8), (uint8_t)TIMER_STUB_SEGMENT,
                               (uint8_t)(TIMER_STUB_SEGMENT >> 8) };
@@ -762,17 +781,10 @@ void dos_services_start_real(DosServices *services, DosX86 *cpu, uint8_t *ram, c
     services->dta_offset = 0x80;
     dos_x86_init(cpu, entry->cs, entry->ip, entry->ss, entry->sp, DOS_MZ_PSP);
     uint8_t *psp = ram + (DOS_MZ_PSP << 4), *env = ram + ((DOS_MZ_PSP - 0x20) << 4);
-    memcpy(ram + (TIMER_STUB_SEGMENT << 4) + TIMER_STUB_OFFSET, timer_stub, sizeof timer_stub);
-    const uint16_t stubs[2][2] = { { 8, TIMER_STUB_OFFSET }, { 0x1c, TIMER_STUB_OFFSET + TIMER_STUB_TICK } };
-    for (unsigned i = 0; i < 2; ++i) {
-        uint8_t *vector = ram + stubs[i][0] * 4u;
-        vector[0] = (uint8_t)stubs[i][1];
-        vector[1] = (uint8_t)(stubs[i][1] >> 8);
-        vector[2] = (uint8_t)TIMER_STUB_SEGMENT;
-        vector[3] = (uint8_t)(TIMER_STUB_SEGMENT >> 8);
-        services->interrupt_selector[stubs[i][0]] = TIMER_STUB_SEGMENT;
-        services->interrupt_offset[stubs[i][0]] = stubs[i][1];
-    }
+    dos_services_timer_vectors(ram);
+    services->interrupt_selector[8] = services->interrupt_selector[0x1c] = TIMER_STUB_SEGMENT;
+    services->interrupt_offset[8] = TIMER_STUB_OFFSET;
+    services->interrupt_offset[0x1c] = TIMER_STUB_OFFSET + TIMER_STUB_TICK;
     psp[0] = 0xcd;
     psp[1] = 0x20;
     psp[2] = (uint8_t)entry->end;

@@ -59,6 +59,9 @@ void dos_services_clock(const DosX86Bus *bus, const DosX86 *cpu);
 /* IRQ0 for a real-mode program that installed an INT 08h or INT 1Ch handler.  Hosts call it between slices and
  * never run past dos_services_timer_slice, so native and --interp take it at the same instruction. */
 void dos_services_timer(const DosX86Bus *bus, DosX86 *cpu);
+/* The default INT 08h and INT 1Ch handlers of a real-mode machine, and whether a program replaced one. */
+void dos_services_timer_vectors(uint8_t *ram);
+bool dos_services_timer_hooked(const uint8_t *ram);
 uint64_t dos_services_timer_slice(const DosServices *services, const DosX86 *cpu, uint64_t slice);
 bool dos_services_port(const DosX86Bus *bus, const DosX86 *cpu, uint16_t port, unsigned width, bool output, uint32_t *value);
 bool dos_services_interrupt(const DosX86Bus *bus, DosX86 *cpu, uint8_t vector);
