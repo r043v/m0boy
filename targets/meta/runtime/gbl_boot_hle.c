@@ -234,9 +234,10 @@ static int lock(Boot *b, const GblBootInput *in, GblBootInfo *out, uint16_t pc) 
  * start brings the frame housekeeping along, the timer with it, and whatever
  * runs after it (the polls that fall through, the frozen tail) advances
  * nothing.  The timer's view therefore lands on that flip's cycle: the
- * line_start the last sync crossed, plus `at_flip` when the boot turned the
- * LCD on itself (the native line starts two dots before the enable the
- * housekeeping runs on).  The two state structs are not exported (gbl_ppu.c,
+ * line_start the last sync crossed, plus `at_flip`, the distance to the cycle
+ * the real machine syncs on (DMG: the first instruction boundary of the last
+ * wait after the flip; no-animation boots: the native line starts two dots
+ * before the enable the housekeeping runs on).  The two state structs are not exported (gbl_ppu.c,
  * gbl_core.c); the layout header gives the offsets the assembly uses. */
 static void handoff_timer_view(unsigned at_flip) {
     extern uint8_t gbl_ppu_state[], gbl_timer_state[];
@@ -311,7 +312,7 @@ static void dmg_scroll_step(Boot *b, uint8_t h, uint8_t bb, int last) {
     /* $0070: ld c,$13 ; inc h ; ld a,h ; ld e,$83 ; cp $62 ; jr z */
     ins(b, 0x0070, LD_R_N); gbr.c = 0x13;
     h++;                                  /* inc h: H counts the steps from 1 */
-    ins(b, 0x0072, INC_RP); gbr.h = h;
+    ins(b, 0x0072, INC_R); gbr.h = h;
     ins(b, 0x0073, LD_A_R); gbr.a = h;
     ins(b, 0x0074, LD_R_N); uint8_t note = 0x83;
     flags_sub(h, 0x62); ins(b, 0x0076, CP_N);
@@ -495,7 +496,7 @@ static int boot_dmg(Boot *b, const GblBootInput *in, GblBootInfo *out) {
      * view, only the clock lands on the hand-off cycle. */
     gbr.cyc = b->cyc;
     GBL_BOOT_INSN_AT(gbr.cyc); /* the cartridge's first instruction */
-    handoff_timer_view(0);
+    handoff_timer_view(4);
     if (out) { out->cycles = gbr.cyc; out->frames = gbl_frame; out->polls = b->polls; }
     return 0;
 }
