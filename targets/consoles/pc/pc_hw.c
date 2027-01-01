@@ -67,6 +67,8 @@ static int gpu_enabled, gpu_last;
 /* Unattended runs (a profile training): pc_set_pad holds buttons, and M0_TURBO
  * jumps over the waits between frames instead of sleeping. */
 static uint8_t pad_now;
+static int two_players; /* a console with two pads asked for the second one */
+static uint8_t pad_second;
 static int turbo;
 static int scout; /* M0_SCOUT_FD: explored for deepeel, nobody watches or listens */
 
@@ -95,16 +97,8 @@ uint32_t m0_micros(void) {
 /* ---- pad and events ------------------------------------------------------ */
 void pc_set_pad(uint8_t pad) { pad_now = pad; }
 
-uint8_t pc_buttons(void) {
-    pc_frontend_poll(&frontend, 0);
-    if (frontend.quit) exit(0);
-    /* The boot-error loops never draw frames; under M0_FRAMES the run then
-     * ends here instead, so a stuck firmware still exits on the CI. */
-    if (frames_limit && ++polls > frames_limit * 10) {
-        dump_ppm();
-        exit(0);
-    }
-    const uint16_t k = pc_frontend_buttons(&frontend);
+/* The M0_MB_* bits of a common front end pad. */
+static uint8_t pad_bits(uint16_t k) {
     uint8_t b = 0;
     if (k & PC_DOWN) b |= M0_MB_DOWN;
     if (k & PC_LEFT) b |= M0_MB_LEFT;
@@ -114,6 +108,30 @@ uint8_t pc_buttons(void) {
     if (k & PC_B) b |= M0_MB_B;
     if (k & PC_START) b |= M0_MB_MENU;
     if (k & PC_SELECT) b |= M0_MB_HOME;
+    return b;
+}
+
+uint8_t pc_buttons_second(void) {
+    two_players = 1;
+    return pad_second;
+}
+
+uint8_t pc_buttons(void) {
+    pc_frontend_poll(&frontend, 0);
+    if (frontend.quit) exit(0);
+    /* The boot-error loops never draw frames; under M0_FRAMES the run then
+     * ends here instead, so a stuck firmware still exits on the CI. */
+    if (frames_limit && ++polls > frames_limit * 10) {
+        dump_ppm();
+        exit(0);
+    }
+    uint8_t b;
+    if (two_players) {
+        uint16_t pads[4];
+        pc_frontend_players(&frontend, pads);
+        b = pad_bits(pads[0]);
+        pad_second = pad_bits(pads[1]);
+    } else b = pad_bits(pc_frontend_buttons(&frontend));
     if (pad_now & 1) b |= M0_MB_A;
     if (pad_now & 2) b |= M0_MB_B;
     if (pad_now & 4) b |= M0_MB_HOME;

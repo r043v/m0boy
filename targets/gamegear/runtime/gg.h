@@ -249,6 +249,8 @@ typedef struct {
     uint8_t sprites_dirty;   /* sprite Y, terminator, size or table changed */
     uint16_t pal[32];        /* CRAM as RGB565 (panel order, see GG_PANEL_SWAP) */
     uint8_t buttons;
+    uint8_t buttons2;        /* Master System: the second pad */
+    uint8_t mem_ctl;         /* Master System port 3E */
     uint8_t io[7];           /* Game Gear ports 0-6: link port (no partner), stereo */
     /* SN76489 (Sega variant), the shared PSG library's state (psg76489.h) */
     Psg76489 psg;
@@ -319,6 +321,7 @@ void gg_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, i
 void gg_init_system(const uint8_t *rom, size_t size, uint8_t *cart_ram, int sms);
 void gg_reset(void);
 void gg_buttons(uint8_t pressed);
+void gg_buttons2(uint8_t pressed); /* Master System: the second pad, GG_UP .. GG_B2 */
 void gg_run(void);
 
 /* Bus.  Generated projects fix the mapper (GG_MAPPER); the generic host

@@ -413,6 +413,8 @@ uint8_t gg_in(uint8_t port) {
         if (port == 5) return m->io[5] & 0xf8;   /* serial: not busy, nothing received, no error */
         return m->io[port];
     }
+    /* port 3E bit 2: the I/O chip leaves the bus (FM detection) */
+    if (GG_IS_SMS && port >= 0xc0 && (m->mem_ctl & 4)) return 0xff;
     switch (port & 0xc1) {
     case 0x40: return gg_vcounter();
     case 0x41: /* H counter: latched by TH on the Master System */
@@ -423,15 +425,16 @@ uint8_t gg_in(uint8_t port) {
         if (GG_IS_SMS) { /* port DC: the pad is behind the TH mux — TH low shows only
                           * up/down on D0-D1 and left/right on D4-D5, never the triggers */
             const unsigned tha = gg_th(m->io_ctl) & 1;
-            const unsigned pad = m->buttons & 63;
-            if (tha) return (uint8_t)~pad;
-            return (uint8_t)~((pad & 3) | ((pad >> 2) & 0x30) | 0x0c);
+            const unsigned pad = m->buttons & 63, second = (m->buttons2 & 3u) << 6;
+            if (tha) return (uint8_t)~(pad | second);
+            return (uint8_t)~((pad & 3) | ((pad >> 2) & 0x30) | 0x0c | second);
         }
         return (uint8_t)~(m->buttons & 63);
     case 0xc1:
         if (GG_IS_SMS) { /* RESET up, TH A/B: outputs read back their level */
             const unsigned th = gg_th(m->io_ctl), tha = th & 1, thb = th >> 1;
-            return (uint8_t)(0x3f | tha << 6 | thb << 7);
+            /* D0-D3 the second pad's left, right, buttons; D4 RESET up; D5 high */
+            return (uint8_t)(0x30 | (~(m->buttons2 >> 2) & 0x0f) | tha << 6 | thb << 7);
         }
         return 0xff;
     default: return 0xff;
@@ -445,7 +448,7 @@ void gg_out(uint8_t port, uint8_t v) {
             machine.io_ctl = v;
             return;
         }
-        if (port < 0x40) return;                                      /* memory control */
+        if (port < 0x40) { machine.mem_ctl = v; return; }             /* memory control */
     } else if (port <= 6) { /* link port (written values read back) and stereo */
         if (port == 6) gg_audio_catchup();
         if (port) machine.io[port] = v;
@@ -577,7 +580,8 @@ void gg_reset(void) {
     m->frames = 0;
     m->lc_count = m->vdp[10];
     gg_vdp_frame_start();
-    m->buttons = 0;
+    m->buttons = m->buttons2 = 0;
+    m->mem_ctl = 0xab; /* what the BIOS leaves for a cartridge */
     {   /* the link port and stereo registers at power on */
         static const uint8_t io[7] = { 0xc0, 0x7f, 0xff, 0x00, 0xff, 0x00, 0xff };
         memcpy(m->io, io, sizeof io);
@@ -611,6 +615,8 @@ void gg_buttons(uint8_t pressed) {
     }
     m->buttons = pressed;
 }
+
+void gg_buttons2(uint8_t pressed) { machine.buttons2 = pressed & 63; }
 
 /* ---- events and interrupts ------------------------------------------------ */
 

@@ -404,6 +404,9 @@ static void frame(void *) {
     return;
 #endif
     uint8_t keys = 0;
+#if M0_TARGET_PC && GG_SMS
+    const uint8_t second = pc_buttons_second(); /* first: the next read takes both pads */
+#endif
     const uint8_t mb = M0_PAD(SG_PAD_RAW());
     /* the Game Gear pad: 1 up, 2 down, 4 left, 8 right, 16 button 1,
      * 32 button 2; MENU is START (the SMS's PAUSE) */
@@ -417,6 +420,11 @@ static void frame(void *) {
     SG_PAD_WDT();
 #endif
     gg_buttons(keys);
+#if M0_TARGET_PC && GG_SMS
+    gg_buttons2((uint8_t)(((second & M0_MB_UP) ? GG_UP : 0) | ((second & M0_MB_DOWN) ? GG_DOWN : 0) |
+                          ((second & M0_MB_LEFT) ? GG_LEFT_KEY : 0) | ((second & M0_MB_RIGHT) ? GG_RIGHT_KEY : 0) |
+                          ((second & M0_MB_A) ? GG_B1 : 0) | ((second & M0_MB_B) ? GG_B2 : 0)));
+#endif
 #ifdef GG_BENCH_PACED /* the real pacing and frame skipping, scripted buttons */
     bench_frame();
 #endif

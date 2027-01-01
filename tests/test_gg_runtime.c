@@ -374,7 +374,28 @@ static int light_gun(void) {
     return 0;
 }
 
+/* The Master System's second pad sits on ports DC (up, down) and DD (left, right, buttons), and bit 2 of the
+ * memory control port $3E takes the I/O chip off the bus (smstech, "SMS 2 port map" and "Port $3E"). */
+static int sms_ports(void) {
+    gg_init_system(rom, sizeof rom, 0, 1);
+    gg_out(0x3f, 0xff);
+    REQUIRE(gg_in(0xdc) == 0xff && gg_in(0xdd) == 0xff);
+    gg_buttons2(GG_UP);
+    REQUIRE(gg_in(0xdc) == 0xbf && gg_in(0xc0) == 0xbf && gg_in(0xdd) == 0xff);
+    gg_buttons2(GG_DOWN | GG_LEFT_KEY | GG_B2);
+    REQUIRE(gg_in(0xdc) == 0x7f && gg_in(0xdd) == (uint8_t)~0x09);
+    gg_out(0x3e, 0xaf); /* I/O chip disabled */
+    REQUIRE(gg_in(0xdc) == 0xff && gg_in(0xdd) == 0xff && gg_in(0xf2) == 0xff);
+    gg_out(0x3e, 0xab);
+    REQUIRE(gg_in(0xdc) == 0x7f);
+    gg_init_system(rom, sizeof rom, 0, 0);
+    gg_buttons2(GG_UP);
+    REQUIRE(gg_in(0xdc) == 0xff); /* the Game Gear has one pad */
+    return 0;
+}
+
 int main(void) {
+    REQUIRE(!sms_ports());
     REQUIRE(!light_gun());
     REQUIRE(!codemasters());
     REQUIRE(!extended_modes());

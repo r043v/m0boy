@@ -34,6 +34,8 @@ Le titre donne la vitesse réelle. `M0BOY_WINDOW=1280x720|full` et
   au joueur. Saturn : 8 octets (format `--pads`, manette 3D) ; anciens noms
   `SATURN_RECORD`, `SATURN_WINDOW_PADS`. Les consoles qui lisent
   `pc_frontend_buttons` : 2 octets (bits `PC_UP`…).
+  La Master System lit deux manettes (`pc_frontend_players`, 8 octets) : ses
+  enregistrements d'avant le 2 janvier 2027 (2 octets) ne se rejouent plus.
 
 ## Pour brancher une console
 
