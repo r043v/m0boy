@@ -319,8 +319,8 @@ s'étend ; sinon il devient un motif propre de la plateforme. Dans les deux cas 
 ## 8. État
 
 - **E3 migrée** et bilan E2–E3 consigné en fin de journal. E0c et E10 terminées.
-  À la reprise, mesurer les gains par portage et classer les sites de soupape par
-  coût dynamique avant de traiter le premier de chaque cible.
+  Gains par portage et soupapes mesurés le 01/01/2027 (NES, PC Engine, SMS, Mega Drive) : aucun site ne justifie
+  un nouveau motif. Restent les soupapes ARM et SH-2, et les validations E6/E8 sur jeux réels.
 
 - **E7 migrée** depuis `1f34a81c`. Empreintes conservées sur cinq jeux, avec un correctif de
   compilation commun aux deux exécutions M0+. E2 NES terminée depuis (voir journal).
