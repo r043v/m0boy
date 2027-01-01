@@ -223,6 +223,7 @@ int p8_tab_next(const Tab *t, Val k, Val *key, Val *val);
 Clo *p8_clo_new(P8Fn fn, uint32_t nup);
 UpV *p8_upval_find(Val *slot);
 void p8_upval_close(Val *level);
+void p8_upval_close_one(Val *slot); /* the variable of one slot only */
 
 /* ---- operations the generated code calls ---- */
 int p8_call(Val *fn, int nargs);

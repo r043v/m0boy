@@ -1218,6 +1218,16 @@ void p8_upval_close(Val *level) {
     }
 }
 
+void p8_upval_close_one(Val *slot) {
+    UpV **link = &p8_open_upvals;
+    while (*link && (*link)->v > slot) link = &UPV_NEXT(*link);
+    UpV *const u = *link;
+    if (!u || u->v != slot) return;
+    *link = UPV_NEXT(u);
+    u->closed = *slot;
+    u->v = &u->closed;
+}
+
 /* ------------------------------------------------------------ operations */
 const char *p8_typename(Val v) {
     static const char *const names[] = { "nil value", "boolean value", "number value", "string value", "table value", "function value", "function value", "thread value" };

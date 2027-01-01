@@ -1,0 +1,1416 @@
+/* C code of a lowered PICO-8 cartridge, on the p8rt runtime.
+ *
+ * One C function per Lua function. Every SSA value lives in a slot of the value
+ * stack (slots are shared between values that are never live together), so
+ * that a coroutine snapshot and the collector see all of them and a resumed
+ * function only has to jump back to its resume point. The frame is
+ *
+ *   R[0, params)           parameters
+ *   R[params, cells_end)   captured locals, one slot each (open upvalues)
+ *   R[cells_end, area)     other values
+ *   R[area, frame)         call area: callee, arguments, results
+ */
+#include "p8_emit.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define NONE UINT32_MAX
+#define NODE(n) (e->tree->node[n])
+#define INS(n) (e->ir->ins[n])
+#define ARG(ins, i) (e->ir->extra[(ins)->args + (i)])
+
+static const char *const native_names[] = {
+#define P8_NATIVE(name, fn) #name,
+#include "p8_natives.def"
+#undef P8_NATIVE
+};
+static const char *const native_fns[] = {
+#define P8_NATIVE(name, fn) #fn,
+#include "p8_natives.def"
+#undef P8_NATIVE
+};
+static const struct { const char *name; uint32_t raw; } const_globals[] = {
+#define P8_CONST(name, raw) { (const char[]){ name, 0 }, raw },
+#include "p8_consts.def"
+#undef P8_CONST
+};
+enum {
+    N_NATIVES = sizeof native_names / sizeof *native_names,
+    N_CONSTS = sizeof const_globals / sizeof *const_globals
+};
+static const char *const callback_names[4] = { "_init", "_update", "_update60", "_draw" };
+
+typedef struct {
+    const char *name;
+    uint32_t size;
+    int get, set, native, constant;
+} Global;
+
+typedef struct {
+    const char *text;
+    uint32_t size;
+} String;
+
+typedef struct {
+    int string;     /* else a number */
+    uint32_t value; /* number bits or string number */
+} Constant;
+
+typedef struct {
+    const P8Tree *tree;
+    const P8Scopes *scopes;
+    P8Ir *ir;
+    FILE *out;
+    uint32_t env; /* the symbol of the implicit "_ENV" */
+    int env_table, resumable, cart_writable, uses_mem, uses_reload, uses_run, uses_pow;
+
+    Global *global;
+    String *string;
+    Constant *constant;
+    uint32_t globals, global_room, strings, string_room, constants, constant_room;
+
+    /* by instruction */
+    uint32_t *slot;        /* frame slot of a value, or NONE */
+    uint32_t *offset;      /* CALL, VARARG: where in the call area an open tuple is */
+    uint8_t *expanded;     /* VARARG: consumed as an open tuple */
+    uint8_t *role;         /* FORNUM: initial, limit or step */
+
+    /* the function being written */
+    uint32_t function;
+    uint32_t params, cells, area, frame, extra;
+    uint32_t *point_of; /* by instruction: resume point */
+    int failed;
+} Emitter;
+
+#define E(...) fprintf(e->out, __VA_ARGS__)
+
+static void *grow(Emitter *e, void *array, uint32_t *room, uint32_t used, size_t item)
+{
+    if (used < *room) return array;
+    const uint32_t bigger = *room ? *room * 2 : 64;
+    void *grown = realloc(array, bigger * item);
+    if (!grown) {
+        e->failed = 1;
+        return array;
+    }
+    *room = bigger;
+    return grown;
+}
+
+/* ---- registries ---- */
+
+static uint32_t string_id(Emitter *e, const char *text, uint32_t size)
+{
+    for (uint32_t i = 0; i < e->strings; ++i)
+        if (e->string[i].size == size && !memcmp(e->string[i].text, text, size)) return i;
+    e->string = grow(e, e->string, &e->string_room, e->strings, sizeof *e->string);
+    if (e->failed) return 0;
+    e->string[e->strings] = (String){ text, size };
+    return e->strings++;
+}
+
+static uint32_t constant_id(Emitter *e, int string, uint32_t value)
+{
+    for (uint32_t i = 0; i < e->constants; ++i)
+        if (e->constant[i].string == string && e->constant[i].value == value) return i;
+    e->constant = grow(e, e->constant, &e->constant_room, e->constants, sizeof *e->constant);
+    if (e->failed) return 0;
+    e->constant[e->constants] = (Constant){ string, value };
+    return e->constants++;
+}
+
+static Global *global_named(Emitter *e, const char *name, uint32_t size)
+{
+    for (uint32_t i = 0; i < e->globals; ++i)
+        if (e->global[i].size == size && !memcmp(e->global[i].name, name, size))
+            return &e->global[i];
+    return NULL;
+}
+
+static void declare_global(Emitter *e, uint32_t node, int get, int set)
+{
+    const char *name = e->tree->pool + NODE(node).value;
+    const uint32_t size = NODE(node).size;
+    Global *g = global_named(e, name, size);
+    if (!g) {
+        e->global = grow(e, e->global, &e->global_room, e->globals, sizeof *e->global);
+        if (e->failed) return;
+        g = &e->global[e->globals++];
+        *g = (Global){ name, size, 0, 0, -1, -1 };
+        for (int i = 0; i < N_NATIVES; ++i)
+            if (strlen(native_names[i]) == size && !memcmp(native_names[i], name, size)) g->native = i;
+        for (int i = 0; i < N_CONSTS; ++i)
+            if (strlen(const_globals[i].name) == size && !memcmp(const_globals[i].name, name, size))
+                g->constant = i;
+    }
+    g->get |= get;
+    g->set |= set;
+}
+
+static int has_global_slot(const Global *g)
+{
+    return g->set || (g->native < 0 && g->constant < 0);
+}
+
+static uint32_t unparenthesized(const Emitter *e, uint32_t n)
+{
+    while (NODE(n).kind == P8N_PAREN) n = NODE(n).a;
+    return n;
+}
+
+static int env_variable(const Emitter *e, uint32_t n)
+{
+    const P8Ref *ref = &e->scopes->ref[n];
+    if (NODE(n).kind != P8N_NAME || ref->global || ref->kind != P8R_UPVALUE) return 0;
+    const uint32_t f = e->function;
+    return e->scopes->upvalue[e->scopes->function[f].first_upvalue + ref->index].symbol == e->env;
+}
+
+/* The node naming a global: a free name, or _ENV indexed by a constant. */
+static uint32_t global_name(const Emitter *e, uint32_t n)
+{
+    const P8Node *node = &NODE(n);
+    if (node->kind == P8N_NAME) return e->scopes->ref[n].global ? n : 0;
+    if (node->kind != P8N_INDEX || NODE(node->b).kind != P8N_STRING) return 0;
+    const uint32_t object = unparenthesized(e, node->a);
+    const P8Ref *ref = &e->scopes->ref[object];
+    if (NODE(object).kind != P8N_NAME || ref->global) return 0;
+    const P8Node *text = &NODE(object);
+    return text->size == 4 && !memcmp(e->tree->pool + text->value, "_ENV", 4) ? node->b : 0;
+}
+
+/* Globals come from the syntax tree, unreachable code included. */
+static void find_globals(Emitter *e)
+{
+    uint8_t *written = calloc(e->tree->count, 1);
+    if (!written) {
+        e->failed = 1;
+        return;
+    }
+    for (uint32_t n = 1; n < e->tree->count; ++n) {
+        if (NODE(n).kind == P8N_ASSIGN)
+            for (uint32_t t = NODE(n).a; t; t = NODE(t).next) written[t] = 1;
+        if (NODE(n).kind == P8N_COMPOUND) written[NODE(n).a] = 2;
+    }
+    for (uint32_t n = 1; n < e->tree->count; ++n) {
+        const uint32_t name = global_name(e, n);
+        if (name) declare_global(e, name, written[n] != 1, written[n] != 0);
+    }
+    free(written);
+}
+
+/* ---- "_ENV" ---- */
+
+static int env_upvalue(const Emitter *e, uint32_t function, uint32_t index)
+{
+    const P8Function *f = &e->scopes->function[function];
+    return e->scopes->upvalue[f->first_upvalue + index].symbol == e->env;
+}
+
+/* A load of the implicit "_ENV". */
+static int env_load(const Emitter *e, uint32_t function, uint32_t v)
+{
+    const P8Ins *ins = &e->ir->ins[v];
+    if (ins->op != P8I_LOAD) return 0;
+    const P8Ins *cell = &e->ir->ins[ins->a];
+    return cell->op == P8I_UPCELL && env_upvalue(e, function, cell->a);
+}
+
+/* The object of a global access, when globals are C variables. */
+static int global_access(const Emitter *e, const P8Ins *ins)
+{
+    return !e->env_table && (ins->op == P8I_INDEX || ins->op == P8I_STORE) &&
+           env_load(e, e->function, ins->a) && INS(ins->b).op == P8I_STRING;
+}
+
+static unsigned operands(int op)
+{
+    switch (op) {
+    case P8I_UNARY: case P8I_SETLIST: case P8I_CALL: case P8I_PICK: case P8I_CELL:
+    case P8I_LOAD: case P8I_FORNUM: case P8I_BRANCH: return 1;
+    case P8I_BINARY: case P8I_INDEX: case P8I_SAVE: case P8I_FORNEXT: return 3;
+    case P8I_STORE: case P8I_FORTEST: case P8I_FORMORE: return 7;
+    default: return 0;
+    }
+}
+
+/* Globals live in a table when the cartridge handles "_ENV" itself. */
+static int needs_env_table(Emitter *e)
+{
+    for (uint32_t s = 0; s < e->scopes->symbols; ++s) {
+        const uint32_t n = e->scopes->symbol[s].node;
+        if (n && NODE(n).size == 4 && !memcmp(e->tree->pool + NODE(n).value, "_ENV", 4)) return 1;
+    }
+    for (uint32_t f = 0; f < e->ir->functions; ++f) {
+        const P8IrFunction *function = &e->ir->function[f];
+        for (uint32_t b = function->first_block; b < function->first_block + function->blocks; ++b) {
+            const P8Block *block = &e->ir->block[b];
+            for (int phis = 0; phis < 2; ++phis) {
+                for (uint32_t n = phis ? block->phis : block->first; n; n = INS(n).next) {
+                    const P8Ins *ins = &INS(n);
+                    const unsigned named = operands(ins->op);
+                    const int access = ins->op == P8I_INDEX || ins->op == P8I_STORE;
+                    if ((named & 1) && env_load(e, f, ins->a) &&
+                        !(access && INS(ins->b).op == P8I_STRING))
+                        return 1;
+                    if ((named & 2) && env_load(e, f, ins->b)) return 1;
+                    if ((named & 4) && env_load(e, f, ins->c)) return 1;
+                    for (uint32_t i = 0; i < ins->nargs; ++i)
+                        if (env_load(e, f, ARG(ins, i))) return 1;
+                    if (ins->op == P8I_SAVE && INS(ins->a).op == P8I_UPCELL &&
+                        env_upvalue(e, f, INS(ins->a).a))
+                        return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* What a name the cartridge can reach asks of the runtime. */
+static void note_name(Emitter *e, const char *name, uint32_t size)
+{
+    if (size == 3 && !memcmp(name, "run", 3)) e->uses_run = 1;
+    if ((size == 4 && !memcmp(name, "flip", 4)) || (size == 8 && !memcmp(name, "coresume", 8)))
+        e->resumable = 1;
+    if (size == 4 && (!memcmp(name, "mset", 4) || !memcmp(name, "sset", 4) || !memcmp(name, "fset", 4)))
+        e->cart_writable = 1;
+    const int peek = size >= 4 && !memcmp(name, "peek", 4);
+    const int reload = size == 6 && !memcmp(name, "reload", 6);
+    if (peek || reload || (size >= 4 && !memcmp(name, "poke", 4)) ||
+        (size >= 3 && !memcmp(name, "mem", 3))) {
+        e->uses_mem = 1;
+        if (!peek) e->cart_writable = 1;
+        if (reload) e->uses_reload = 1;
+    }
+}
+
+/* ---- one function: tuples, slots ---- */
+
+static int live_block(const Emitter *e, uint32_t b) { return e->ir->block[b].last != 0; }
+
+#define FOR_BLOCKS(b) \
+    for (uint32_t b = e->ir->function[e->function].first_block; \
+         b < e->ir->function[e->function].first_block + e->ir->function[e->function].blocks; ++b) \
+        if (live_block(e, b))
+
+/* Results of a call are read right after it: move each PICK there, in order. */
+static void place_picks(Emitter *e)
+{
+    uint32_t *pick = NULL, room = 0, count = 0;
+    FOR_BLOCKS(b) {
+        P8Block *block = &e->ir->block[b];
+        uint32_t *link = &block->first, last = 0;
+        while (*link) {
+            const uint32_t n = *link;
+            if (INS(n).op != P8I_PICK) {
+                last = n;
+                link = &INS(n).next;
+                continue;
+            }
+            pick = grow(e, pick, &room, count, sizeof *pick);
+            if (e->failed) break;
+            pick[count++] = n;
+            *link = INS(n).next;
+        }
+        block->last = last;
+    }
+    /* last first, each right behind its producer: their order is kept */
+    while (count-- && !e->failed) {
+        const uint32_t n = pick[count], producer = INS(n).a, home = INS(producer).block;
+        INS(n).block = home;
+        INS(n).next = INS(producer).next;
+        INS(producer).next = n;
+        if (e->ir->block[home].last == producer) e->ir->block[home].last = n;
+    }
+    free(pick);
+}
+
+static int produces_slot(const Emitter *e, uint32_t v)
+{
+    switch (INS(v).op) {
+    case P8I_LOAD: return e->env_table || !env_load(e, e->function, v);
+    case P8I_PARAM: case P8I_PHI: case P8I_UNARY: case P8I_BINARY: case P8I_NEWTABLE:
+    case P8I_INDEX: case P8I_PICK: case P8I_CLOSURE: case P8I_FORNUM: case P8I_FORTEST:
+    case P8I_FORMORE: case P8I_FORNEXT: return 1;
+    default: return 0;
+    }
+}
+
+static uint32_t tuple_of(const Emitter *e, const P8Ins *ins)
+{
+    return (ins->flags & P8I_OPEN) && ins->nargs ? ARG(ins, ins->nargs - 1) : 0;
+}
+
+/* Place each expanded tuple where its consumer wants it, and size the area. */
+static void plan_tuples(Emitter *e)
+{
+    uint32_t *code = NULL, room = 0;
+    e->extra = 0;
+    FOR_BLOCKS(b) {
+        uint32_t count = 0;
+        for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next) {
+            code = grow(e, code, &room, count, sizeof *code);
+            if (e->failed) break;
+            code[count++] = n;
+        }
+        while (count-- && !e->failed) {
+            const uint32_t n = code[count];
+            const P8Ins *ins = &INS(n);
+            const uint32_t from = tuple_of(e, ins);
+            const uint32_t fixed = ins->nargs - (from ? 1 : 0);
+            uint32_t need = 0;
+            if (from) e->expanded[from] = 1;
+            switch (ins->op) {
+            case P8I_CALL:
+                if (from) e->offset[from] = e->offset[n] + 1 + fixed;
+                need = e->offset[n] + 1 + fixed;
+                break;
+            case P8I_RETURN:
+                if (from) e->offset[from] = fixed;
+                need = fixed;
+                break;
+            case P8I_SETLIST:
+                if (from) e->offset[from] = 0;
+                break;
+            case P8I_PICK:
+                if (INS(ins->a).op == P8I_CALL) need = e->offset[ins->a] + ins->b + 1;
+                break;
+            case P8I_BINARY:
+                if (ins->sub == P8T_CONCAT) need = 2;
+                break;
+            default: break;
+            }
+            if (need > e->extra) e->extra = need;
+        }
+    }
+    free(code);
+}
+
+typedef struct {
+    uint32_t values;  /* values to colour */
+    size_t words;
+    uint64_t *edges;  /* values * words */
+    uint32_t *number; /* by instruction: position among the values, or NONE */
+} Graph;
+
+#define SET(bits, i) ((bits)[(i) >> 6] |= (uint64_t)1 << ((i) & 63))
+#define CLEAR(bits, i) ((bits)[(i) >> 6] &= ~((uint64_t)1 << ((i) & 63)))
+#define HAS(bits, i) ((bits)[(i) >> 6] >> ((i) & 63) & 1)
+
+static void use_value(const Graph *g, uint32_t v, uint64_t *live)
+{
+    if (g->number[v] != NONE) SET(live, g->number[v]);
+}
+
+static void uses(const Emitter *e, const Graph *g, const P8Ins *ins, uint64_t *live)
+{
+    const unsigned named = operands(ins->op);
+    if (named & 1) use_value(g, ins->a, live);
+    if (named & 2) use_value(g, ins->b, live);
+    if (named & 4) use_value(g, ins->c, live);
+    for (uint32_t i = 0; i < ins->nargs; ++i) use_value(g, ARG(ins, i), live);
+}
+
+static void interfere(Graph *g, uint32_t value, const uint64_t *live)
+{
+    for (size_t w = 0; w < g->words; ++w) {
+        for (uint64_t bits = live[w]; bits; bits &= bits - 1) {
+            const uint32_t other = (uint32_t)(w * 64) + (uint32_t)__builtin_ctzll(bits);
+            if (other == value) continue;
+            SET(g->edges + g->words * value, other);
+            SET(g->edges + g->words * other, value);
+        }
+    }
+}
+
+static void successors(const P8Ins *last, uint32_t out[2])
+{
+    out[0] = out[1] = NONE;
+    if (last->op == P8I_JUMP) {
+        out[0] = last->a;
+    } else if (last->op == P8I_BRANCH) {
+        out[0] = last->b;
+        out[1] = last->c;
+    }
+}
+
+static uint32_t pred_index(const Emitter *e, uint32_t block, uint32_t pred)
+{
+    const P8Block *b = &e->ir->block[block];
+    for (uint32_t k = 0; k < b->npreds; ++k)
+        if (e->ir->extra[b->preds + k] == pred) return k;
+    return 0;
+}
+
+/* Liveness to a fixed point, then the edges of the interference graph. */
+static void build_graph(Emitter *e, Graph *g)
+{
+    const P8IrFunction *f = &e->ir->function[e->function];
+    uint64_t *in = calloc(g->words * f->blocks, sizeof *in);
+    uint64_t *live = malloc(g->words * sizeof *live);
+    uint32_t *code = NULL, room = 0;
+    if (!in || !live) e->failed = 1;
+    for (int changed = 1, final = 0; !e->failed;) {
+        if (!changed) final = 1; /* one more pass records the edges */
+        changed = 0;
+        for (uint32_t at = f->blocks; at--;) {
+            const uint32_t b = f->first_block + at;
+            const P8Block *block = &e->ir->block[b];
+            if (!block->last) continue;
+            uint32_t next[2];
+            memset(live, 0, g->words * sizeof *live);
+            successors(&INS(block->last), next);
+            for (int i = 0; i < 2; ++i) {
+                if (next[i] == NONE) continue;
+                const P8Block *to = &e->ir->block[next[i]];
+                for (size_t w = 0; w < g->words; ++w)
+                    live[w] |= in[g->words * (next[i] - f->first_block) + w];
+                for (uint32_t p = to->phis; p; p = INS(p).next) CLEAR(live, g->number[p]);
+                const uint32_t k = pred_index(e, next[i], b);
+                for (uint32_t p = to->phis; p; p = INS(p).next) use_value(g, ARG(&INS(p), k), live);
+            }
+            uint32_t count = 0;
+            for (uint32_t n = block->first; n; n = INS(n).next) {
+                code = grow(e, code, &room, count, sizeof *code);
+                if (e->failed) break;
+                code[count++] = n;
+            }
+            while (count-- && !e->failed) {
+                const P8Ins *ins = &INS(code[count]);
+                const uint32_t v = g->number[code[count]];
+                /* parameters are in their slots from the entry on */
+                if (v != NONE && ins->op != P8I_PARAM) {
+                    if (final) interfere(g, v, live);
+                    CLEAR(live, v);
+                }
+                uses(e, g, ins, live);
+            }
+            if (final)
+                for (uint32_t p = block->phis; p; p = INS(p).next) {
+                    interfere(g, g->number[p], live);
+                    for (uint32_t q = INS(p).next; q; q = INS(q).next) {
+                        SET(g->edges + g->words * g->number[p], g->number[q]);
+                        SET(g->edges + g->words * g->number[q], g->number[p]);
+                    }
+                }
+            for (uint32_t p = block->phis; p; p = INS(p).next) CLEAR(live, g->number[p]);
+            if (memcmp(live, in + g->words * at, g->words * sizeof *live)) {
+                memcpy(in + g->words * at, live, g->words * sizeof *live);
+                changed = 1;
+            }
+        }
+        if (final) break;
+    }
+    free(code);
+    free(live);
+    free(in);
+}
+
+/* Greedy colouring in definition order; a phi and its operands try to share.
+ * Fills slot[] and returns the number of the first slot after the values. */
+static uint32_t colour(Emitter *e, Graph *g, const uint32_t *value)
+{
+    uint32_t *colour = malloc((g->values + 1) * sizeof *colour);
+    uint32_t *hint = calloc(g->values + 1, sizeof *hint); /* position + 1 */
+    uint8_t *taken = malloc(g->values + e->params + 1);
+    uint32_t highest = e->params;
+    if (!colour || !hint || !taken) {
+        e->failed = 1;
+        free(colour);
+        free(hint);
+        free(taken);
+        return 0;
+    }
+    for (uint32_t v = 0; v < g->values; ++v) {
+        colour[v] = INS(value[v]).op == P8I_PARAM ? INS(value[v]).a : NONE;
+        const P8Ins *ins = &INS(value[v]);
+        if (ins->op != P8I_PHI) continue;
+        for (uint32_t i = 0; i < ins->nargs; ++i) {
+            const uint32_t from = g->number[ARG(ins, i)];
+            if (from == NONE || from == v) continue;
+            if (!hint[from]) hint[from] = v + 1;
+            if (!hint[v]) hint[v] = from + 1;
+        }
+    }
+    for (uint32_t v = 0; v < g->values; ++v) {
+        if (colour[v] != NONE) continue;
+        memset(taken, 0, g->values + e->params + 1);
+        const uint64_t *row = g->edges + g->words * v;
+        for (size_t w = 0; w < g->words; ++w) {
+            for (uint64_t bits = row[w]; bits; bits &= bits - 1) {
+                const uint32_t other = (uint32_t)(w * 64) + (uint32_t)__builtin_ctzll(bits);
+                if (colour[other] != NONE) taken[colour[other]] = 1;
+            }
+        }
+        uint32_t c = hint[v] ? colour[hint[v] - 1] : NONE;
+        if (c == NONE || taken[c])
+            for (c = 0; taken[c];) ++c;
+        colour[v] = c;
+        if (c + 1 > highest) highest = c + 1;
+    }
+    /* the cells sit between the parameters and the other values */
+    for (uint32_t v = 0; v < g->values; ++v)
+        e->slot[value[v]] = colour[v] < e->params ? colour[v] : colour[v] + e->cells;
+    free(colour);
+    free(hint);
+    free(taken);
+    return highest + e->cells;
+}
+
+static void assign_slots(Emitter *e)
+{
+    Graph g = { 0 };
+    uint32_t *value = NULL, room = 0;
+    e->params = e->ir->function[e->function].params;
+    e->cells = 0;
+    FOR_BLOCKS(b) {
+        const P8Block *block = &e->ir->block[b];
+        for (int phis = 1; phis >= 0; --phis) {
+            for (uint32_t n = phis ? block->phis : block->first; n; n = INS(n).next) {
+                if (INS(n).op == P8I_CELL) {
+                    e->slot[n] = e->params + e->cells++;
+                    continue;
+                }
+                if (!produces_slot(e, n)) continue;
+                value = grow(e, value, &room, g.values, sizeof *value);
+                if (e->failed) break;
+                value[g.values++] = n;
+            }
+        }
+    }
+    g.words = (g.values + 63) / 64 + 1;
+    g.number = malloc(e->ir->instructions * sizeof *g.number);
+    g.edges = calloc(g.words * (g.values + 1), sizeof *g.edges);
+    if (!g.number || !g.edges) e->failed = 1;
+    e->area = e->params + e->cells;
+    if (!e->failed) {
+        memset(g.number, 0xff, e->ir->instructions * sizeof *g.number);
+        for (uint32_t v = 0; v < g.values; ++v) g.number[value[v]] = v;
+        build_graph(e, &g);
+        if (!e->failed) e->area = colour(e, &g, value);
+    }
+    e->frame = e->area + e->extra;
+    free(g.edges);
+    free(g.number);
+    free(value);
+}
+
+/* ---- C of the instructions ---- */
+
+static uint32_t node_string(Emitter *e, uint32_t node)
+{
+    return string_id(e, e->tree->pool + NODE(node).value, NODE(node).size);
+}
+
+/* The C lvalue holding a value. */
+static void val(Emitter *e, uint32_t v)
+{
+    const P8Ins *ins = &INS(v);
+    switch (ins->op) {
+    case P8I_NIL: E("p8_k_nil"); break;
+    case P8I_TRUE: E("p8_k_true"); break;
+    case P8I_FALSE: E("p8_k_false"); break;
+    case P8I_NUMBER: E("K%u", constant_id(e, 0, ins->a)); break;
+    case P8I_STRING: E("K%u", constant_id(e, 1, node_string(e, ins->a))); break;
+    default: E("R[%u]", e->slot[v]); break;
+    }
+}
+
+static void ref(Emitter *e, uint32_t v)
+{
+    E("&");
+    val(e, v);
+}
+
+static void set(Emitter *e, uint32_t to, uint32_t from)
+{
+    E("    R[%u] = ", to);
+    val(e, from);
+    E(";\n");
+}
+
+static uint32_t upvalue_index(const Emitter *e, uint32_t function, uint32_t index)
+{
+    if (e->env_table) return index;
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < index; ++i) kept += !env_upvalue(e, function, i);
+    return kept;
+}
+
+static uint32_t upvalue_count(const Emitter *e, uint32_t function)
+{
+    return upvalue_index(e, function, e->scopes->function[function].upvalues);
+}
+
+/* The C lvalue of the variable in a cell. */
+static void cell(Emitter *e, uint32_t c)
+{
+    if (INS(c).op == P8I_UPCELL) E("*cl->up[%u]->v", upvalue_index(e, e->function, INS(c).a));
+    else E("R[%u]", e->slot[c]);
+}
+
+static void suspend(Emitter *e, uint32_t point)
+{
+    E("{ resume[slot].pc = %u; resume[slot].top = top; return -1; }", point);
+}
+
+/* Lua's floating-byte rounding of a constructor size. */
+static unsigned size_hint(unsigned count)
+{
+    unsigned shift = 0;
+    while (count >= 16) {
+        count = (count + 1) >> 1;
+        ++shift;
+    }
+    return count << shift;
+}
+
+static void emit_newtable(Emitter *e, uint32_t n)
+{
+    unsigned positional = 0, keyed = 0;
+    const uint32_t origin = INS(n).origin;
+    for (uint32_t f = NODE(origin).a; f; f = NODE(f).next) {
+        const int kind = NODE(NODE(f).b).kind;
+        if (NODE(f).a) ++keyed;
+        else if (NODE(f).next || (kind != P8N_CALL && kind != P8N_METHOD && kind != P8N_VARARG))
+            ++positional;
+    }
+    E("    p8_newtab_p(&R[%u], %u, %u);\n", e->slot[n], size_hint(positional), size_hint(keyed));
+}
+
+static void emit_global(Emitter *e, uint32_t n)
+{
+    const P8Ins *ins = &INS(n);
+    const uint32_t node = INS(ins->b).a;
+    const Global *g = global_named(e, e->tree->pool + NODE(node).value, NODE(node).size);
+    const unsigned id = (unsigned)(g - e->global);
+    if (ins->op == P8I_STORE) {
+        E("    G%u = ", id);
+        val(e, ins->c);
+        E(";\n");
+    } else if (has_global_slot(g)) {
+        E("    R[%u] = G%u;\n", e->slot[n], id);
+    } else if (g->native >= 0) {
+        E("    R[%u].u.f = %s; R[%u].t = P8_CFN;\n", e->slot[n], native_fns[g->native], e->slot[n]);
+    } else {
+        E("    R[%u] = (Val)V_NUM((fix32_t)0x%xu);\n", e->slot[n], const_globals[g->constant].raw);
+    }
+}
+
+/* A table access: it may run a metamethod, which may suspend. */
+static void emit_access(Emitter *e, uint32_t n)
+{
+    const P8Ins *ins = &INS(n);
+    const int write = ins->op == P8I_STORE;
+    const int literal = INS(ins->b).op == P8I_STRING;
+    const uint32_t key = literal ? node_string(e, INS(ins->b).a) : 0;
+    if (write && !e->resumable) {
+        E(literal ? "    p8_setf_p(" : "    p8_set_p(");
+        ref(e, ins->a);
+        E(", ");
+        if (literal) E("&S%u", key);
+        else ref(e, ins->b);
+        E(", ");
+        ref(e, ins->c);
+        E(literal ? ", 255);\n" : ");\n");
+        return;
+    }
+    const uint32_t point = e->point_of[n];
+    E("    { const char *err_;\n      ");
+    if (e->resumable) {
+        if (write) E("if (0) { m%u: err_ = p8_meta_resume_p(0, 3); } else ", point);
+        else E("if (0) { m%u: err_ = p8_meta_resume_p(&R[%u], 2); } else ", point, e->slot[n]);
+    }
+    if (write) {
+        E("err_ = %s(", literal ? "p8_trysetf_p" : "p8_tryset_p");
+    } else {
+        E("err_ = %s(&R[%u], ", literal ? "p8_gets_i" : "p8_get_p", e->slot[n]);
+    }
+    ref(e, ins->a);
+    E(", ");
+    if (literal) E("&S%u", key);
+    else ref(e, ins->b);
+    if (write) {
+        E(", ");
+        ref(e, ins->c);
+    }
+    E(literal ? ", 255);\n" : ");\n");
+    E("      if (err_) { ");
+    if (e->resumable) {
+        E("if (err_ == p8_suspended) ");
+        suspend(e, point);
+        E(" ");
+    }
+    E("return p8_fail_access(err_); } }\n");
+}
+
+/* Arguments of an expanded tuple may reach beyond the frame. */
+static void cover(Emitter *e, uint32_t end)
+{
+    E("    if (R + %u + top > p8_top) p8_top = R + %u + top;\n", end, end);
+}
+
+static void emit_call(Emitter *e, uint32_t n)
+{
+    const P8Ins *ins = &INS(n);
+    const uint32_t from = tuple_of(e, ins);
+    const uint32_t fixed = ins->nargs - (from ? 1 : 0);
+    const uint32_t at = e->area + e->offset[n];
+    set(e, at, ins->a);
+    for (uint32_t i = 0; i < fixed; ++i) set(e, at + 1 + i, ARG(ins, i));
+    if (from) {
+        if (fixed) E("    top += %u;\n", fixed);
+        cover(e, at + 1);
+    }
+    if (e->resumable) E("r%u:\n", e->point_of[n]);
+    E("    { const int n_ = p8_call(&R[%u], ", at);
+    if (from) E("top");
+    else E("%u", fixed);
+    E(");");
+    if (e->resumable) {
+        E(" if (n_ < 0) ");
+        suspend(e, e->point_of[n]);
+    }
+    E("\n      top = n_; }\n");
+    if (from) E("    p8_top = R + %u;\n", e->frame);
+}
+
+static void emit_setlist(Emitter *e, uint32_t n)
+{
+    const P8Ins *ins = &INS(n);
+    const uint32_t from = tuple_of(e, ins);
+    const uint32_t fixed = ins->nargs - (from ? 1 : 0);
+    if (from) cover(e, e->area);
+    for (uint32_t i = 0; i < fixed; ++i) {
+        E("    p8_tab_seti(");
+        val(e, ins->a);
+        E(".u.t, %u, ", ins->b + i);
+        val(e, ARG(ins, i));
+        E(");\n");
+    }
+    if (from) {
+        E("    for (int i_ = 0; i_ < top; i_++) p8_tab_seti(");
+        val(e, ins->a);
+        E(".u.t, %u + i_, R[%u + i_]);\n    p8_top = R + %u;\n", ins->b + fixed, e->area, e->frame);
+    }
+}
+
+static void emit_unary(Emitter *e, uint32_t n)
+{
+    const P8Ins *ins = &INS(n);
+    const uint32_t d = e->slot[n];
+    switch (ins->sub) {
+    case P8T_NOT:
+        E("    R[%u] = (Val)V_BOOL(!P8_TRUTHY(", d);
+        val(e, ins->a);
+        E("));\n");
+        return;
+    case P8T_SUB: E("    p8_unm_p(&R[%u], ", d); break;
+    case P8T_LEN: E("    p8_len_p(&R[%u], ", d); break;
+    case P8T_BNOT:
+        E("    p8_arith_p(P8_OP_BXOR, &R[%u], ", d);
+        ref(e, ins->a);
+        E(", &K%u);\n", constant_id(e, 0, 0xffffffffu));
+        return;
+    default:
+        e->uses_mem = 1;
+        E("    p8_peek_p(&R[%u], ", d);
+        ref(e, ins->a);
+        E(", %d);\n", ins->sub == P8T_PEEK ? 1 : ins->sub == P8T_MOD ? 2 : 4);
+        return;
+    }
+    ref(e, ins->a);
+    E(");\n");
+}
+
+static void emit_binary(Emitter *e, uint32_t n)
+{
+    const P8Ins *ins = &INS(n);
+    const uint32_t d = e->slot[n];
+    const char *compare = NULL, *helper = NULL, *op = NULL;
+    uint32_t a = ins->a, b = ins->b;
+    int negate = 0;
+    switch (ins->sub) {
+    case P8T_EQ: compare = "p8_eqi_p"; break;
+    case P8T_NE: compare = "p8_eqi_p"; negate = 1; break;
+    case P8T_LT: compare = "p8_lti_p"; break;
+    case P8T_LE: compare = "p8_lei_p"; break;
+    case P8T_GT: compare = "p8_lti_p"; a = ins->b; b = ins->a; break;
+    case P8T_GE: compare = "p8_lei_p"; a = ins->b; b = ins->a; break;
+    case P8T_ADD: helper = "p8_add_p"; break;
+    case P8T_SUB: helper = "p8_sub_p"; break;
+    case P8T_MUL: helper = "p8_mul_p"; break;
+    case P8T_DIV: helper = "p8_div_p"; break;
+    case P8T_MOD: helper = "p8_mod_p"; break;
+    case P8T_IDIV: op = "IDIV"; break;
+    case P8T_POW: op = "POW"; e->uses_pow = 1; break;
+    case P8T_BAND: op = "BAND"; break;
+    case P8T_BOR: op = "BOR"; break;
+    case P8T_XOR: op = "BXOR"; break;
+    case P8T_SHL: op = "SHL"; break;
+    case P8T_SHR: op = "SHR"; break;
+    case P8T_LSHR: op = "LSHR"; break;
+    case P8T_ROTL: op = "ROTL"; break;
+    case P8T_ROTR: op = "ROTR"; break;
+    case P8T_CONCAT:
+        set(e, e->area, ins->a);
+        set(e, e->area + 1, ins->b);
+        E("    p8_concat_p(&R[%u], &R[%u], 2);\n", d, e->area);
+        return;
+    default:
+        fprintf(stderr, "p8n: unsupported operator\n");
+        e->failed = 1;
+        return;
+    }
+    if (compare) {
+        E("    R[%u] = (Val)V_BOOL(%s%s(", d, negate ? "!" : "", compare);
+    } else if (helper) {
+        E("    %s(&R[%u], ", helper, d);
+    } else {
+        E("    p8_arith_p(P8_OP_%s, &R[%u], ", op, d);
+    }
+    ref(e, a);
+    E(", ");
+    ref(e, b);
+    E(compare ? "));\n" : ");\n");
+}
+
+static void emit_closure(Emitter *e, uint32_t n)
+{
+    const P8Ins *ins = &INS(n);
+    const uint32_t child = ins->a, d = e->slot[n];
+    if (!upvalue_count(e, child)) {
+        E("    R[%u] = (Val)V_FUN(&C%u);\n", d, child);
+        return;
+    }
+    E("    { Clo *c_ = p8_clo_new(f%u, %u); R[%u] = (Val)V_FUN(c_);\n", child, upvalue_count(e, child), d);
+    for (uint32_t i = 0; i < ins->nargs; ++i) {
+        const uint32_t c = ARG(ins, i);
+        if (!e->env_table && env_upvalue(e, child, i)) continue;
+        E("      c_->up[%u] = ", upvalue_index(e, child, i));
+        if (INS(c).op == P8I_UPCELL) E("cl->up[%u];\n", upvalue_index(e, e->function, INS(c).a));
+        else E("p8_upval_find(&R[%u]);\n", e->slot[c]);
+    }
+    E("    }\n");
+}
+
+/* The copies into the phis of "to" on the edge from "from". */
+static void edge(Emitter *e, uint32_t from, uint32_t to)
+{
+    const uint32_t k = pred_index(e, to, from);
+    unsigned copies = 0, i = 0;
+#define MOVES(p) \
+    for (uint32_t p = e->ir->block[to].phis; p; p = INS(p).next) \
+        if (produces_slot(e, ARG(&INS(p), k)) ? e->slot[ARG(&INS(p), k)] != e->slot[p] : 1)
+    MOVES(p) ++copies;
+    if (copies > 1) {
+        E("    {\n");
+        MOVES(p) {
+            E("    const Val p%u_ = ", i++);
+            val(e, ARG(&INS(p), k));
+            E(";\n");
+        }
+        i = 0;
+        MOVES(p) E("    R[%u] = p%u_;\n", e->slot[p], i++);
+        E("    }\n");
+    } else {
+        MOVES(p) set(e, e->slot[p], ARG(&INS(p), k));
+    }
+#undef MOVES
+    E("    goto L%u;\n", to);
+}
+
+static void emit_return(Emitter *e, uint32_t n)
+{
+    const P8Ins *ins = &INS(n);
+    const uint32_t from = tuple_of(e, ins);
+    const uint32_t fixed = ins->nargs - (from ? 1 : 0);
+    if (e->cells) E("    p8_upval_close(R);\n");
+    for (uint32_t i = 0; i < fixed; ++i) set(e, e->area + i, ARG(ins, i));
+    E("    { const int n_ = %u%s;\n", fixed, from ? " + top" : "");
+    E("      for (int i_ = 0; i_ < n_; i_++) base[i_] = R[%u + i_];\n", e->area);
+    E("      p8_top = old_top; return n_; }\n");
+}
+
+static const char *const for_roles[] = { "initial value", "limit", "step" };
+
+static void emit_ins(Emitter *e, uint32_t n)
+{
+    const P8Ins *ins = &INS(n);
+    const uint32_t d = e->slot[n];
+    if (global_access(e, ins)) {
+        emit_global(e, n);
+        return;
+    }
+    switch (ins->op) {
+    case P8I_VARARG:
+        if (!e->expanded[n]) break;
+        E("    if (R + %u + nvar > p8_stack + P8_STACK_VALS) p8_error(\"stack overflow\", \"\");\n",
+          e->area + e->offset[n]);
+        E("    for (int i_ = 0; i_ < nvar; i_++) R[%u + i_] = base[%u + i_];\n    top = nvar;\n",
+          e->area + e->offset[n], e->params);
+        break;
+    case P8I_UNARY: emit_unary(e, n); break;
+    case P8I_BINARY: emit_binary(e, n); break;
+    case P8I_NEWTABLE: emit_newtable(e, n); break;
+    case P8I_INDEX: case P8I_STORE: emit_access(e, n); break;
+    case P8I_SETLIST: emit_setlist(e, n); break;
+    case P8I_CALL: emit_call(e, n); break;
+    case P8I_PICK:
+        if (INS(ins->a).op == P8I_VARARG)
+            E("    R[%u] = %u < nvar ? base[%u] : p8_k_nil;\n", d, ins->b, e->params + ins->b);
+        else
+            E("    R[%u] = %u < top ? R[%u] : p8_k_nil;\n", d, ins->b,
+              e->area + e->offset[ins->a] + ins->b);
+        break;
+    case P8I_CELL:
+        E("    p8_upval_close_one(&R[%u]);\n", d);
+        set(e, d, ins->a);
+        break;
+    case P8I_LOAD:
+        if (!produces_slot(e, n)) break;
+        E("    R[%u] = ", d);
+        cell(e, ins->a);
+        E(";\n");
+        break;
+    case P8I_SAVE:
+        E("    ");
+        cell(e, ins->a);
+        E(" = ");
+        val(e, ins->b);
+        E(";\n");
+        break;
+    case P8I_CLOSURE: emit_closure(e, n); break;
+    case P8I_FORNUM:
+        E("    for_number(&R[%u], ", d);
+        ref(e, ins->a);
+        E(", \"'for' %s must be a number\");\n", for_roles[e->role[n]]);
+        break;
+    case P8I_FORTEST: case P8I_FORMORE:
+        E("    R[%u] = (Val)V_BOOL(%s(", d, ins->op == P8I_FORTEST ? "for_test" : "for_more");
+        val(e, ins->a);
+        E(".u.n, ");
+        val(e, ins->b);
+        E(".u.n, ");
+        val(e, ins->c);
+        E(".u.n));\n");
+        break;
+    case P8I_FORNEXT:
+        E("    R[%u] = (Val)V_NUM(fix32_add(", d);
+        val(e, ins->a);
+        E(".u.n, ");
+        val(e, ins->b);
+        E(".u.n));\n");
+        break;
+    case P8I_JUMP: edge(e, ins->block, ins->a); break;
+    case P8I_BRANCH:
+        E("    if (P8_TRUTHY(");
+        val(e, ins->a);
+        E(")) {\n");
+        edge(e, ins->block, ins->b);
+        E("    } else {\n");
+        edge(e, ins->block, ins->c);
+        E("    }\n");
+        break;
+    case P8I_RETURN: emit_return(e, n); break;
+    default: break; /* constants, parameters, upvalue cells */
+    }
+}
+
+static void emit_function(Emitter *e, uint32_t index)
+{
+    const P8IrFunction *f = &e->ir->function[index];
+    e->function = index;
+    place_picks(e);
+    plan_tuples(e);
+    assign_slots(e);
+    if (e->failed) return;
+
+    uint32_t points = 0;
+    FOR_BLOCKS(b) {
+        for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next) {
+            const P8Ins *ins = &INS(n);
+            if (ins->op == P8I_CALL ||
+                ((ins->op == P8I_INDEX || ins->op == P8I_STORE) && !global_access(e, ins)))
+                e->point_of[n] = ++points;
+            if (ins->op == P8I_FORTEST) {
+                e->role[ins->a] = 0;
+                e->role[ins->b] = 1;
+                e->role[ins->c] = 2;
+            }
+        }
+    }
+
+    E("\nstatic int f%u(Val *base, int nargs, Clo *cl)\n{\n", index);
+    E("    Val *R = %s;\n", f->vararg ? "base + nargs" : "base");
+    E("    Val *const old_top = p8_top;\n    int top = 0;\n    (void)cl; (void)top;\n");
+    if (f->vararg)
+        E("    const int nvar = nargs > %u ? nargs - %u : 0;\n    (void)nvar;\n", f->params, f->params);
+    E("    if (R + %u > p8_stack + P8_STACK_VALS) p8_error(\"stack overflow\", \"\");\n", e->frame);
+    if (e->resumable) {
+        E("    const int slot = base - p8_stack;\n    if (resume[slot].pc) {\n");
+        E("        const int pc = resume[slot].pc;\n        resume[slot].pc = 0;\n");
+        E("        top = resume[slot].top;\n        p8_top = R + %u;\n        switch (pc) {\n", e->frame);
+        FOR_BLOCKS(b) {
+            for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next) {
+                if (!e->point_of[n]) continue;
+                E("        case %u: goto %c%u;\n", e->point_of[n],
+                  INS(n).op == P8I_CALL ? 'r' : 'm', e->point_of[n]);
+            }
+        }
+        E("        default: p8_error(\"invalid resume point\", \"\");\n        }\n    }\n");
+    }
+    if (f->vararg)
+        E("    for (int i = 0; i < %u; i++) R[i] = i < %u && i < nargs ? base[i] : p8_k_nil;\n",
+          e->frame, f->params);
+    else
+        E("    for (int i = nargs; i < %u; i++) R[i] = p8_k_nil;\n", e->frame);
+    E("    p8_top = R + %u;\n    P8_TRACK_STACK(p8_top);\n", e->frame);
+    FOR_BLOCKS(b) {
+        E("L%u:;\n", b);
+        for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next) emit_ins(e, n);
+    }
+    E("}\n");
+}
+
+/* ---- files ---- */
+
+static void c_string(FILE *f, const char *s, size_t length)
+{
+    fputc('"', f);
+    for (size_t i = 0; i < length; ++i) {
+        const unsigned char ch = (unsigned char)s[i];
+        if (ch == '"' || ch == '\\') fprintf(f, "\\%c", ch);
+        else if (ch >= 32 && ch < 127 && ch != '?') fputc(ch, f);
+        else fprintf(f, "\\%03o", ch);
+    }
+    fputc('"', f);
+}
+
+static void emit_str(Emitter *e, const char *chars, const char *object, uint32_t id,
+                     const char *s, size_t length)
+{
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < length; ++i) hash = (hash ^ (uint8_t)s[i]) * 16777619u;
+    E("static const char %s%u[] = ", chars, id);
+    c_string(e->out, s, length);
+    E(";\nstatic const Str %s%u = { %s%u, 0x%xu, %zu };\n", object, id, chars, id, hash, length);
+}
+
+static const char runtime_helpers[] =
+    "__attribute__((unused)) static inline void for_number(Val *d, const Val *v, const char *message)\n"
+    "{\n"
+    "    if (v->t == P8_NUM) { *d = *v; return; }\n"
+    "    int ok;\n"
+    "    const fix32_t n = p8_tonumber_slow(*v, &ok);\n"
+    "    if (!ok) p8_error(message, \"\");\n"
+    "    d->u.n = n;\n"
+    "    d->t = P8_NUM;\n"
+    "}\n"
+    "/* the first turn of a numeric loop, then a later one */\n"
+    "__attribute__((unused)) static inline int for_test(fix32_t i, fix32_t limit, fix32_t step)\n"
+    "{\n"
+    "    return step > 0 ? i <= limit : limit <= i;\n"
+    "}\n"
+    "__attribute__((unused)) static inline int for_more(fix32_t i, fix32_t limit, fix32_t step)\n"
+    "{\n"
+    "    const fix32_t next = fix32_add(i, step);\n"
+    "    const int wrapped = step > 0 ? next < i && i <= limit : i < next && limit <= i;\n"
+    "    return !wrapped && for_test(next, limit, step);\n"
+    "}\n";
+
+static void emit_declarations(Emitter *e, const char *path)
+{
+    E("/* Generated by p8n from %s. */\n", path);
+    E("#if defined(__GNUC__) && !defined(__clang__)\n"
+      "#if defined(P8_GEN_SIZE)\n#pragma GCC optimize (\"Os\")\n#else\n#pragma GCC optimize (\"O2\")\n#endif\n#endif\n");
+    E("#include \"p8rt.h\"\n#include <string.h>\n\n#define P8_GEN_FUNCTIONS %u\n", e->ir->functions);
+    for (uint32_t f = 0; f < e->ir->functions; ++f)
+        E("static int f%u(Val *base, int nargs, Clo *cl);\n", f);
+    E("\n");
+    for (uint32_t f = 0; f < e->ir->functions; ++f)
+        if (!upvalue_count(e, f)) E("static const Clo C%u = { f%u, { 0 } };\n", f, f);
+    E("\n#define P8_NATIVE(name, fn) extern int fn(Val *base, int nargs, Clo *cl);\n"
+      "#include \"p8_natives.def\"\n#undef P8_NATIVE\n\n");
+    for (uint32_t i = 0; i < e->strings; ++i)
+        emit_str(e, "T", "S", i, e->string[i].text, e->string[i].size);
+    for (uint32_t i = 0; i < e->constants; ++i) {
+        if (e->constant[i].string)
+            E("static const Val K%u = {{ .s = &S%u }, P8_STR};\n", i, e->constant[i].value);
+        else
+            E("static const Val K%u = {{ .n = (fix32_t)%dL }, P8_NUM};\n", i, (int32_t)e->constant[i].value);
+    }
+    E("\nconst P8Shape p8_shapes[] = { { 0, 0 } };\n"
+      "const P8Method p8_methods[] = { { 0, 0 } };\n"
+      "const P8MethodSet p8_method_sets[] = { { 0, 0 } };\n\n");
+    for (uint32_t i = 0; i < e->globals; ++i) {
+        const Global *g = &e->global[i];
+        if (!has_global_slot(g)) continue;
+        if (g->native >= 0) E("static Val G%u = {{ .f = %s }, P8_CFN};\n", i, native_fns[g->native]);
+        else if (g->constant >= 0)
+            E("static Val G%u = {{ .n = (fix32_t)0x%xu }, P8_NUM};\n", i, const_globals[g->constant].raw);
+        else E("static Val G%u;\n", i);
+    }
+    if (e->env_table) E("static Val env_value, main_value;\n");
+    E("\n%s", runtime_helpers);
+}
+
+/* Identities for the comparison harness: functions in lexical preorder, which
+ * is their numbering, with the names of the variables they capture. */
+static void emit_identities(Emitter *e)
+{
+    E("\n#ifdef P8_CAPTURE_IDENTITIES\nP8Binding p8_bindings[] = {\n");
+    if (e->env_table) E("    { \"@env\", &env_value }, { \"@main\", &main_value },\n");
+    for (uint32_t i = 0; i < e->globals; ++i) {
+        if (!has_global_slot(&e->global[i])) continue;
+        E("    { ");
+        c_string(e->out, e->global[i].name, e->global[i].size);
+        E(", &G%u },\n", i);
+    }
+    E("    { 0, 0 }\n};\nconst P8Identity p8_identities[] = {\n");
+    for (uint32_t f = 0; f < e->ir->functions; ++f) {
+        const P8Function *function = &e->scopes->function[f];
+        E("    { f%u, %u, (const char *const[]){ ", f, f);
+        for (uint32_t u = 0; u < function->upvalues; ++u) {
+            if (!e->env_table && env_upvalue(e, f, u)) continue;
+            const uint32_t symbol = e->scopes->upvalue[function->first_upvalue + u].symbol;
+            const uint32_t node = e->scopes->symbol[symbol].node;
+            if (symbol == e->env) c_string(e->out, "_ENV", 4);
+            else c_string(e->out, e->tree->pool + NODE(node).value, NODE(node).size);
+            E(", ");
+        }
+        E("0 } },\n");
+    }
+    E("    { 0, 0, 0 }\n};\n#endif\n");
+}
+
+static void emit_roots(Emitter *e, const char *signature, const char *visit)
+{
+    E("\n%s\n{\n", signature);
+    if (e->env_table) E("    %s(&env_value);\n    %s(&main_value);\n", visit, visit);
+    for (uint32_t i = 0; i < e->globals; ++i)
+        if (has_global_slot(&e->global[i])) E("    %s(&G%u);\n", visit, i);
+    E("}\n");
+}
+
+static void emit_state(Emitter *e)
+{
+    E("\nvoid p8_gen_reset_globals(void)\n{\n");
+    for (uint32_t i = 0; i < e->globals; ++i) {
+        const Global *g = &e->global[i];
+        if (!has_global_slot(g)) continue;
+        if (g->native >= 0) E("    G%u = (Val)V_CFN(%s);\n", i, native_fns[g->native]);
+        else if (g->constant >= 0)
+            E("    G%u = (Val)V_NUM((fix32_t)0x%xu);\n", i, const_globals[g->constant].raw);
+        else E("    G%u = p8_k_nil;\n", i);
+    }
+    E("}\n");
+    emit_roots(e, "void p8_gen_mark_roots(void (*mark)(const Val *v))", "mark");
+    emit_roots(e, "void p8_gen_state_globals(void (*visit)(Val *v))", "visit");
+    E("\nP8Resume resume[%s];\n", e->resumable ? "P8_STACK_VALS + 1" : "1");
+    E("void p8_gen_reset_resume(void)\n{\n");
+    if (e->resumable) E("    memset(resume, 0, sizeof resume);\n");
+    if (e->env_table) E("    env_value = main_value = p8_k_nil;\n");
+    E("}\nvoid p8_gen_save_resume(p8_state_fn io, void *ctx)\n{\n");
+    if (e->resumable)
+        E("    io(resume, sizeof resume, ctx);\n    io(p8_stack, sizeof p8_stack, ctx);\n"
+          "    io(&p8_top, sizeof p8_top, ctx);\n}\n");
+    else
+        E("    (void)io;\n    (void)ctx;\n}\n");
+}
+
+static void emit_environment(Emitter *e)
+{
+    const int named = N_NATIVES + N_CONSTS;
+    for (int i = 0; i < named + 4; ++i) {
+        const char *name = i < N_NATIVES ? native_names[i]
+                         : i < named ? const_globals[i - N_NATIVES].name
+                                     : callback_names[i - named];
+        emit_str(e, "NT", "N", (uint32_t)i, name, strlen(name));
+    }
+    E("static Val callbacks[4];\n");
+    for (int k = 0; k < 4; ++k) E("Val *const p8_cb%s = &callbacks[%d];\n", callback_names[k], k);
+    E("\nvoid p8_gen_callbacks(void)\n{\n    if (env_value.t != P8_TAB) return;\n");
+    for (int k = 0; k < 4; ++k)
+        E("    callbacks[%d] = p8_get_str(env_value, &N%d);\n", k, named + k);
+    E("}\n\n/* runs the main chunk: it defines the globals and the callbacks */\n"
+      "void p8_gen_run_main(void)\n{\n    P8_COUNT_SITE(direct_lua);\n"
+      "    if (main_value.t == P8_NIL) {\n");
+    E("        p8_stack[0] = (Val)V_TAB(p8_tab_new(0, %d));\n        p8_top = p8_stack + 1;\n", named + 16);
+    for (int i = 0; i < N_NATIVES; ++i)
+        E("        p8_set(p8_stack[0], (Val)V_STR(&N%d), (Val)V_CFN(%s));\n", i, native_fns[i]);
+    for (int i = 0; i < N_CONSTS; ++i)
+        E("        p8_set(p8_stack[0], (Val)V_STR(&N%d), (Val)V_NUM((fix32_t)0x%xu));\n",
+          N_NATIVES + i, const_globals[i].raw);
+    E("        env_value = p8_stack[0];\n        Clo *c = p8_clo_new(f0, 1);\n"
+      "        p8_stack[1] = (Val)V_FUN(c);\n        p8_top = p8_stack + 2;\n"
+      "        c->up[0] = p8_upval_find(&p8_stack[0]);\n        p8_upval_close(&p8_stack[0]);\n"
+      "        main_value = p8_stack[1];\n    }\n"
+      "    p8_top = p8_stack;\n    f0(p8_stack, 0, (Clo *)main_value.u.c);\n}\n");
+}
+
+static void emit_entry(Emitter *e)
+{
+    if (e->env_table) {
+        emit_environment(e);
+        return;
+    }
+    E("\nvoid p8_gen_callbacks(void) {}\nstatic Val nil_cb;\n");
+    for (int k = 0; k < 4; ++k) {
+        const Global *g = global_named(e, callback_names[k], (uint32_t)strlen(callback_names[k]));
+        if (g && has_global_slot(g))
+            E("Val *const p8_cb%s = &G%u;\n", callback_names[k], (unsigned)(g - e->global));
+        else E("Val *const p8_cb%s = &nil_cb;\n", callback_names[k]);
+    }
+    E("\n/* runs the main chunk: it defines the globals and the callbacks */\n"
+      "void p8_gen_run_main(void)\n{\n    P8_COUNT_SITE(direct_lua);\n    f0(p8_stack, 0, 0);\n}\n");
+}
+
+static FILE *create(const char *folder, const char *name)
+{
+    char path[1024];
+    if (snprintf(path, sizeof path, "%s/%s", folder, name) >= (int)sizeof path) return NULL;
+    FILE *file = fopen(path, "w");
+    if (!file) perror(path);
+    return file;
+}
+
+static int finish(FILE *file)
+{
+    const int bad = ferror(file);
+    return fclose(file) || bad;
+}
+
+/* The window title: the first comment line, else the file name. */
+static void emit_title(Emitter *e, const P8EmitInput *input)
+{
+    const char *title = input->title + strspn(input->title, " \t\r\n");
+    size_t length = 0;
+    if (!strncmp(title, "--", 2) && title[2] != '[') {
+        title += 2 + strspn(title + 2, " \t-~");
+        length = strcspn(title, "\r\n");
+    }
+    if (!length) {
+        const char *slash = strrchr(input->path, '/');
+        title = slash ? slash + 1 : input->path;
+        length = strcspn(title, ".");
+    }
+    while (length && strchr(" \t-~", title[length - 1])) --length;
+    E("const char m0_pc_title[] = \"");
+    for (size_t i = 0; i < length && i < 63; ++i)
+        if (title[i] >= ' ' && title[i] < 127 && title[i] != '"' && title[i] != '\\' && title[i] != '?')
+            E("%c", title[i]);
+    E("\";\n");
+}
+
+static void emit_bytes(Emitter *e, const uint8_t *image)
+{
+    for (int i = 0; i < 0x4300; ++i) E("%s%u,", i % 32 ? "" : "\n", image[i]);
+    E("\n};\n");
+}
+
+static int write_data(Emitter *e, const P8EmitInput *input)
+{
+    if (!(e->out = create(input->folder, "p8_cart.c"))) return 1;
+    E("/* Generated by p8n: sprites, map, flags, music and sound effects. */\n#include \"p8gfx.h\"\n\n");
+    E(e->cart_writable ? "uint8_t p8_cart[P8_CART_BYTES] = {"
+                       : "const uint8_t p8_cart[P8_CART_BYTES] P8_ROM = {");
+    emit_bytes(e, input->image);
+    if (e->uses_reload) {
+        E("const uint8_t p8_cart_rom[P8_CART_BYTES] P8_ROM = {");
+        emit_bytes(e, input->image);
+    }
+    emit_title(e, input);
+    if (finish(e->out)) return 1;
+
+    if (!(e->out = create(input->folder, "p8_gen_config.h"))) return 1;
+    E("/* Generated by p8n. */\n#pragma once\n");
+    if (e->cart_writable) E("#define P8_CART_WRITABLE 1 /* the cartridge data is in RAM */\n");
+    if (e->uses_mem) E("#define P8_USES_MEM 1 /* peek, poke, memcpy: the PICO-8 memory map */\n");
+    if (e->uses_reload) E("#define P8_CART_RELOAD 1 /* the data as built is kept */\n");
+    if (!e->uses_pow) E("#define P8_NO_POW 1 /* no ^ operator: pow stays out */\n");
+    return finish(e->out);
+}
+
+/* What the cartridge asks of the runtime, and the names it misspells. */
+static unsigned scan_names(Emitter *e)
+{
+    unsigned warnings = 0;
+    if (e->env_table) { /* any name can be reached: go by the strings held */
+        for (uint32_t n = 1; n < e->ir->instructions; ++n)
+            if (INS(n).op == P8I_STRING)
+                note_name(e, e->tree->pool + NODE(INS(n).a).value, NODE(INS(n).a).size);
+    }
+    for (uint32_t i = 0; i < e->globals; ++i) {
+        const Global *g = &e->global[i];
+        const int flip = (g->size == 4 && !memcmp(g->name, "flip", 4)) ||
+                         (g->size == 8 && !memcmp(g->name, "coresume", 8));
+        if (g->get && flip) e->resumable = 1;
+        if (!g->get || g->set) continue;
+        note_name(e, g->name, g->size);
+        if (g->native < 0 && g->constant < 0) {
+            fprintf(stderr, "warning: global '%.*s' is read but never defined (calling it stops the cartridge)\n",
+                    (int)g->size, g->name);
+            ++warnings;
+        }
+    }
+    if (e->uses_run && e->cart_writable) e->uses_reload = 1; /* run() takes the data as built again */
+    return warnings;
+}
+
+int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitInput *input)
+{
+    Emitter em = { .tree = tree, .scopes = scopes, .ir = ir }, *e = &em;
+    char *body = NULL;
+    size_t body_size = 0;
+    int status = 1;
+
+    /* the implicit "_ENV" is upvalue 0 of the main chunk */
+    e->env = scopes->upvalue[scopes->function[0].first_upvalue].symbol;
+    e->slot = calloc(ir->instructions, sizeof *e->slot);
+    e->offset = calloc(ir->instructions, sizeof *e->offset);
+    e->point_of = calloc(ir->instructions, sizeof *e->point_of);
+    e->expanded = calloc(ir->instructions, 1);
+    e->role = calloc(ir->instructions, 1);
+    if (!e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
+
+    e->env_table = needs_env_table(e);
+    if (!e->env_table) find_globals(e);
+    if (e->failed) goto done;
+    const unsigned warnings = scan_names(e);
+
+    FILE *functions = open_memstream(&body, &body_size);
+    if (!functions) goto done;
+    e->out = functions;
+    for (uint32_t f = 0; f < ir->functions && !e->failed; ++f) emit_function(e, f);
+    if (finish(functions) || e->failed) goto done;
+
+    if (!input->folder) {
+        printf("functions %u, globals %u, strings %u, warnings %u\n", ir->functions,
+               e->globals, e->strings, warnings);
+        status = 0;
+        goto done;
+    }
+    if (!(e->out = create(input->folder, "p8_gen.c"))) goto done;
+    emit_declarations(e, input->path);
+    fwrite(body, 1, body_size, e->out);
+    emit_identities(e);
+    emit_state(e);
+    emit_entry(e);
+    if (finish(e->out) || write_data(e, input)) goto done;
+    status = 0;
+done:
+    if (status) fprintf(stderr, "p8n: cannot write the C of %s\n", input->path);
+    free(body);
+    free(e->slot);
+    free(e->offset);
+    free(e->point_of);
+    free(e->expanded);
+    free(e->role);
+    free(e->global);
+    free(e->string);
+    free(e->constant);
+    return status;
+}

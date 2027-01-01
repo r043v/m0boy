@@ -175,6 +175,17 @@ target_link_libraries(m0recomp_build PUBLIC m0recomp_lib PRIVATE ZLIB::ZLIB)
 # m0boy: the one-argument front end (ROM [target] -> release + source archive)
 add_executable(m0boy src/m0boy_main.cpp)
 target_link_libraries(m0boy PRIVATE m0recomp_build)
+# PICO-8, own chain (no femto8): lexer, parser, scopes, representation and C
+add_library(m0boy_p8n STATIC src/system/pico8/p8_lex.c src/system/pico8/p8_parse.c
+    src/system/pico8/p8_scope.c src/system/pico8/p8_ir.c src/system/pico8/p8_ir_print.c
+    src/system/pico8/p8_emit.c src/system/pico8/p8_text.c src/system/pico8/p8_png.c
+    src/system/pico8/p8_code.c)
+target_link_libraries(m0boy_p8n PRIVATE ZLIB::ZLIB)
+target_include_directories(m0boy_p8n PRIVATE ${PROJECT_SOURCE_DIR}/targets/pico8/runtime)
+target_compile_definitions(m0boy_p8n PRIVATE _GNU_SOURCE)
+add_executable(p8n src/system/pico8/p8n_main.c)
+target_link_libraries(p8n PRIVATE m0boy_p8n)
+
 # PICO-8: the cartridge reader and the Lua 5.2 (PICO-8 flavour, fix32 numbers)
 # compiler of femto8 do the front end on the PC; the generated C needs none of
 # it.  femto8 stays a separate checkout (FEMTO8_DIR).
