@@ -183,6 +183,7 @@ int main(int argc, char **argv) {
         "16=suspect,32=start) hits run\n";
     const int cov_report = m0_cov_on(cov_header);
     const char *ramcode_path = getenv("M0_RAMCODE");
+    if (ramcode_path && !*ramcode_path) ramcode_path = NULL;
     FILE *ramcode = ramcode_path ? fopen(ramcode_path, "w") : NULL;
     uint8_t *ramcode_seen = ramcode ? calloc(RAM_SIZE / 8u, 1) : NULL;
     if (ramcode_path && !ramcode_seen) {

@@ -652,6 +652,25 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
                     found.push_back(e.path());
             return found;
         };
+        // A packed DOS program only exists in RAM once it has run: the host records
+        // the code that is not in the file, and it is generated a second time with it.
+        if (system == "dos" && !rq.scout) {
+            const std::vector<fs::path> made = programs();
+            if (made.size() == 1) {
+                const fs::path ramcode = out / (name + ".ramcode");
+                m0proc::set_env("M0_RAMCODE", fs::absolute(ramcode).string());
+                direct_run(made[0], {"--steps", "20000000"}, b, b / "ramcode.log");
+                m0proc::set_env("M0_RAMCODE", "");
+                std::ifstream records(ramcode);
+                std::string line;
+                if (std::getline(records, line) && std::getline(records, line)) {
+                    say("dos: the program builds code in RAM; generating it too");
+                    gen.insert(gen.end(), {"--coverage", ramcode.string()});
+                    if (int rc = m0recomp_call(gen)) die("m0recomp failed (" + std::to_string(rc) + ")");
+                    must({"cmake", "--build", b.string(), "-j", std::to_string(jobs)}, true);
+                }
+            }
+        }
         if (pgo) {
             std::vector<fs::path> built;
             if (direct) for (const auto& n : direct_programs(project)) built.push_back(b / n);
