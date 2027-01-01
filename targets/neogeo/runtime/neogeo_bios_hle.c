@@ -2200,7 +2200,7 @@ static int service(NgMachine *m, const Hook *hk)
         O(0x2B4F);                          /* move.l a7,$a00(a5) */
         wram_wr32(s, 0xFD00, sp);
         O(0x1B7C); w[0xFCF4] = 0xff;        /* move.b #$ff,$9f4(a5) */
-        O(0x1039); unsigned d0v = ng_peek16(m, 0x380000) & 0xff;
+        O(0x1039); unsigned d0v = ng_peek16(m, 0x380000) >> 8;   /* move.b $380000: the even byte */
         O(0x0200); d0v &= 0x30;             /* andi.b #$30,d0 */
         if (!d0v) { BR(10); goto card_present; }
         BR(8);

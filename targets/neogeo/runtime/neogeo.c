@@ -33,6 +33,8 @@ struct NgMachine {
     void *pcm_user;
     void *user;
     NgBiosHle *bios_hle;
+    uint8_t *card;                 /* host's card data, NULL: empty slot */
+    uint8_t card_protected;
     uint32_t exec_offset;
     NgDomain exec_domain;
     uint8_t zfetch;
@@ -202,6 +204,12 @@ static uint16_t video_read(const NgState *s, unsigned reg)
     }
 }
 
+void ng_card_insert(NgMachine *m, uint8_t *data, int write_protected)
+{
+    m->card = data;
+    m->card_protected = write_protected != 0;
+}
+
 static uint32_t main_read(const NgMachine *m, uint32_t a, unsigned n,
                           NgDomain *domain, uint32_t *off)
 {
@@ -227,6 +235,11 @@ static uint32_t main_read(const NgMachine *m, uint32_t a, unsigned n,
             *domain = NG_PALETTE;
             *off = (a & 0x1fff) | ((s->sys & 0x80) ? 0x2000 : 0);
             io = s->palette[*off >> 13][(*off & 0x1fff) >> 1];
+        } else if ((a >> 22) == 2) {
+            /* $800000-$BFFFFF: an 8-bit card answers on the low byte of word accesses (a byte access to the low
+             * half does not select the card) */
+            *domain = NG_IO;
+            if (m->card && !(n == 1 && (a & 1))) io = (uint16_t)(0xff00 | m->card[(a >> 1) & (NG_CARD_SIZE - 1)]);
         } else if ((a >> 20) == 3) {
             *domain = NG_IO;
             switch (a & 0xfe0000) {
@@ -247,6 +260,8 @@ static uint32_t main_read(const NgMachine *m, uint32_t a, unsigned n,
                                  12-14 set, next/previous game 9/11 set (active low), P1/P2
                                  start 8/10 go low while pressed (MAME startsel_edge_joy_r) */
                 io = (uint16_t)(0xfa00 | ((~s->input.starts & 0x05) << 8) | 0xff);
+                /* bits 4-5 of the high byte go low with a card in the slot, bit 6 stays high if it is protected */
+                if (m->card) io &= (uint16_t)~(m->card_protected ? 0x3000 : 0x7000);
                 break;
             case 0x3c0000: io = n == 1 && (a & 1) ? 0xffff : video_read(s, a & 14); break;
             }
@@ -487,6 +502,11 @@ void ng68k_bus_write(M68kMachine *cpu, uint32_t a, unsigned n, uint32_t value)
             if (n == 2) ram[off] = (uint8_t)(value >> 8);
             ram[(off + n - 1) & 0xffff] = (uint8_t)byte;
         }
+    } else if ((a >> 22) == 2) {
+        domain = NG_IO;
+        /* unlocked by $3A0005 (bit 2 low) and $3A0017 (bit 3 high); only a word access reaches the low byte */
+        if (m->card && !m->card_protected && n == 2 && (s->sys & 0x0c) == 0x08)
+            m->card[(a >> 1) & (NG_CARD_SIZE - 1)] = (uint8_t)byte;
     } else if ((a >> 22) == 1) {
         domain = NG_PALETTE;
         off = (a & 0x1fff) | ((s->sys & 0x80) ? 0x2000 : 0);
@@ -1232,6 +1252,14 @@ void ng_poke(NgMachine *m, uint32_t address, uint8_t value)
     NgObserve observer = m->observe;
     m->observe = NULL;
     ng68k_bus_write(&m->main.cpu, address & 0xffffff, 1, value);
+    m->observe = observer;
+}
+
+void ng_poke16(NgMachine *m, uint32_t address, uint16_t value)
+{
+    NgObserve observer = m->observe;
+    m->observe = NULL;
+    ng68k_bus_write(&m->main.cpu, address & 0xfffffe, 2, value);
     m->observe = observer;
 }
 

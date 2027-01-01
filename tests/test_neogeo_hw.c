@@ -65,10 +65,41 @@ static int palette_bytes(void)
     return 0;
 }
 
+/* The memory card: status bits, the two unlock latches, one byte per word. */
+static int memory_card(void)
+{
+    static const uint8_t blank[0x20000] = {0};
+    static uint8_t card[NG_CARD_SIZE];
+    NgRom stub = {blank, sizeof blank};
+    NgRoms roms = {.p = stub, .bios = stub, .m = stub};
+    NgMachine *m = ng_create(&roms);
+    CHECK(m);
+    CHECK((ng_peek16(m, 0x380000) >> 8 & 0x70) == 0x70);
+    CHECK(ng_peek16(m, 0x800000) == 0xffff);
+    ng_card_insert(m, card, 0);
+    CHECK((ng_peek16(m, 0x380000) >> 8 & 0x70) == 0);
+    ng_poke(m, 0x800003, 0x5a);                 /* a byte write does not reach the card */
+    CHECK(card[1] == 0);
+    ng_poke(m, 0x3a0017, 0);                    /* unlock 2; unlock 1 is the power-on state */
+    ng_poke16(m, 0x800002, 0x125a);
+    CHECK(card[1] == 0x5a);
+    CHECK(ng_peek16(m, 0x800002) == 0xff5a && ng_peek16(m, 0x801002) == 0xff5a);
+    ng_poke(m, 0x3a0015, 0);                    /* lock 1 */
+    ng_poke16(m, 0x800002, 0x0033);
+    CHECK(card[1] == 0x5a);
+    ng_poke(m, 0x3a0005, 0);
+    ng_card_insert(m, card, 1);
+    CHECK((ng_peek16(m, 0x380000) >> 8 & 0x70) == 0x40);
+    ng_poke16(m, 0x800002, 0x0033);
+    CHECK(card[1] == 0x5a);
+    ng_destroy(m);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; int (*run)(void); } tests[] = {
-        {"ports", sound_ports}, {"palette", palette_bytes}
+        {"ports", sound_ports}, {"palette", palette_bytes}, {"card", memory_card}
     };
     int failed = 0;
     for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; ++i)

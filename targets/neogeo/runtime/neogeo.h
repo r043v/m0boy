@@ -103,6 +103,10 @@ NgBiosHle *ng_bios_hle_state(NgMachine *m);
 void ng_set_bios_hle_state(NgMachine *m, NgBiosHle *h);
 
 NgMachine *ng_create(const NgRoms *rom);
+/* A memory card in the slot: 2 KiB, 8 bits wide, as the original one.  The host owns and stores `data`; NULL takes
+ * the card out (the power-on state).  The card is not part of NgState: it is a medium, like a disk. */
+enum { NG_CARD_SIZE = 0x800 };
+void ng_card_insert(NgMachine *m, uint8_t *data, int write_protected);
 void ng_destroy(NgMachine *m);
 const uint8_t *ng_dac_table(const NgMachine *m);
 void ng_render_line(NgMachine *m, unsigned line, uint32_t pixels[NG_WIDTH]);
@@ -145,6 +149,7 @@ void ng_cov_main(const NgMachine *m, uint32_t pc);
 void ng_cov_sound(const NgMachine *m, uint16_t pc, NgDomain domain, uint32_t off, const z80_decoded_t *d);
 int ng_arm_read(NgMachine *m, uint32_t address, uint8_t value);
 void ng_poke(NgMachine *m, uint32_t address, uint8_t value);
+void ng_poke16(NgMachine *m, uint32_t address, uint16_t value);  /* same, one word access */
 void ng_reset(NgMachine *m);
 /* One main CPU instruction, interrupt or idle period, plus elapsed peripheral cycles. */
 extern int ng_native_off; /* --interp: both CPUs run the reference interpreter */

@@ -757,7 +757,7 @@ int main(int argc, char **argv)
 {
     const char *bios_entry = NULL, *picture = NULL, *boot_profile = NULL;
     const char *bios_key = NULL, *freeze_path = NULL, *hle_variant = NULL;
-    const char *check_profile = NULL, *rtc_arg = NULL, *video_arg = NULL, *wav_arg = NULL;
+    const char *check_profile = NULL, *card_path = NULL, *rtc_arg = NULL, *video_arg = NULL, *wav_arg = NULL;
     uint32_t rtc_epoch = NG_DEFAULT_RTC;
     int check_armed = 0;
     unsigned frames = 0, check_frames = 0, live_frames = 0;
@@ -778,6 +778,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--bios-freeze") && i + 1 < argc) freeze_path = argv[++i];
         else if (!strcmp(argv[i], "--check-profile") && i + 1 < argc) check_profile = argv[++i];
         else if (!strcmp(argv[i], "--rtc") && i + 1 < argc) rtc_arg = argv[++i];
+        else if (!strcmp(argv[i], "--card") && i + 1 < argc) card_path = argv[++i];
         else if (!strcmp(argv[i], "--check-blob")) {
             fprintf(stderr, "neogeo_host: --check-blob removed: the boot state is computed, not frozen\n");
             return 2;
@@ -953,6 +954,21 @@ int main(int argc, char **argv)
         return 2;
     }
     ng_set_rtc_epoch(m, rtc_epoch);
+    static uint8_t card[NG_CARD_SIZE];   /* --card: a missing file is a blank card, to be formatted */
+    if (card_path && (hle_variant || getenv("NG_BIOS_HLE"))) {
+        /* the HLE BIOS has no CARD services: their checksums are not documented */
+        fprintf(stderr, "neogeo_host: --card needs the real BIOS\n");
+        ng_destroy(m); ng_roms_free(&rom); return 2;
+    }
+    if (card_path) {
+        FILE *cf = fopen(card_path, "rb");
+        if (cf && fread(card, 1, sizeof card, cf) != sizeof card) {
+            fprintf(stderr, "neogeo_host: %s: a memory card file is %u bytes\n", card_path, (unsigned)sizeof card);
+            fclose(cf); ng_destroy(m); ng_roms_free(&rom); return 1;
+        }
+        if (cf) fclose(cf);
+        ng_card_insert(m, card, 0);
+    }
     PcRing ring = {0};
     if (getenv("NG_PC_RING")) ng_observe(m, pc_ring_observe, &ring);
     WatchPc wp = {m, 0, 0};
@@ -1071,6 +1087,11 @@ int main(int argc, char **argv)
     if (ng_wait_skipped(m))
         printf("wait loops: m68k %" PRIu64 " instructions skipped\n", ng_wait_skipped(m));
     ok = ok && (!picture || write_picture(m, picture));
+    if (card_path) {
+        FILE *cf = fopen(card_path, "wb");
+        const int stored = cf && fwrite(card, 1, sizeof card, cf) == sizeof card;
+        if (!cf || fclose(cf) || !stored) { perror(card_path); ok = 0; }
+    }
     ng_destroy(m);
     ng_roms_free(&rom);
     return ok ? 0 : 1;
@@ -1080,6 +1101,6 @@ usage:
                     "  BIOS is optional with --bios-hle: the boot state is computed in C\n"
                     "  [--check-profile FILE] [--check-blob] [--check-armed] [--live-run FRAMES]\n"
                     "  [--rtc ISO|SECONDS|system] [--play [--input-trace]] [--frames N] [--ppm FILE] [--wav FILE]\n"
-                    "  [--interp] [--no-render] [--no-audio] [--video sdl|vulkan]\n");
+                    "  [--interp] [--no-render] [--no-audio] [--video sdl|vulkan] [--card FILE]\n");
     return 2;
 }
