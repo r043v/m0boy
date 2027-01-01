@@ -204,11 +204,13 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                << "#define NES_CHR_SIZE " << (chr_ram ? 8192u : chr_size) << "u\n"
                << "#define NES_CHR_RAM " << (chr_ram ? 1 : 0) << "\n"
                << "#define NES_VERTICAL_MIRROR " << (header[6] & 1) << "\n"
-               << "#define NES_NO_PRG_RAM " << ((header[6] & 0x02) || mapper == 1 || mapper == 4 ? 0 : 1) << "\n"
+               << "#define NES_NO_PRG_RAM " << (o.scout || (header[6] & 0x02) || mapper == 1 || mapper == 4 ? 0 : 1) << "\n"
                << "#define NES_BATTERY " << ((header[6] & 0x02) ? 1 : 0) << "\n"
                << "#define NES_PAL " << (pal ? 1 : 0) << "\n"
                << "/* the panel's byte order: the META's SPI takes the high byte first */\n"
                << "#define NES_PANEL_SWAP " << (o.target == TargetId::meta ? 1 : 0) << "\n";
+        /* a scout loads the explorer's states: the same machine layout as its all-mapper build */
+        if (o.scout) config << "#define NES_MMC3_ABLE 1\n";
         if (o.frame_hz)
             config << "#ifndef NES_FRAME_HZ\n#define NES_FRAME_HZ " << o.frame_hz << "\n#endif\n";
         if (o.port)

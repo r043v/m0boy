@@ -511,7 +511,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 target = argv[++at];
             }
         } else if (arg == "--scout") {
-            scout_build = true;   // Saturn: the explorer's binary
+            scout_build = true;   // Saturn, NES: the explorer's binary
         } else if (arg == "--coverage") {
             if (at + 1 < argc) {
                 coverage_paths.emplace_back(argv[++at]);
@@ -1357,6 +1357,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.precise = !nes_port; /* faithful by default, the port is the fast mode */
         options.interpret = nes_interp;
         options.port = nes_port;
+        options.scout = scout_build;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
         options.frame_hz = nes_frame_hz;

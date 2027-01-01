@@ -615,6 +615,7 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         gen.insert(gen.end(), {"--coverage", code.string()});
     }
     for (const fs::path& extra_cov : v1_files) gen.insert(gen.end(), {"--coverage", extra_cov.string()});
+    if (rq.scout && system == "nes") gen.push_back("--scout");   // loads the explorer's states: its layout of the machine
     if (discovered.proven + discovered.suspect) {
         say(partial.string() + ": " + std::to_string(discovered.proven) + " instructions with their context, " +
             std::to_string(discovered.suspect) + " suspect ones with them" +

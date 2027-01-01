@@ -20,6 +20,7 @@ struct GenerateOptions {
     bool precise = false;         /* --meta-precise: the interpreter's slices, exactly */
     bool interpret = false;       /* no recompiled code (--nes-interp) */
     bool port = false;            /* --nes-port: true-port mode (time at events, direct calls) */
+    bool scout = false;           /* --scout: deepeel's explorer binary, which loads the explorer's states */
     size_t code_budget_bytes = 0; /* 0: the target's default */
     unsigned bytes_per_instruction = 0; /* 0: the default estimate */
     unsigned frame_hz = 0;        /* --frame-hz: the build's display rate
