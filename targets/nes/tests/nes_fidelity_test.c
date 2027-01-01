@@ -347,6 +347,41 @@ static void test_noise(void) {
     quarters(20);
     CHECK("noise length halt", nes_apu_read(apu) & 8, 8);
 }
+/* what the CPU sees, on CPU time: no sound rendered */
+static void cpu_time(unsigned cycles) {
+    while (cycles) {
+        const unsigned run = cycles < 113u ? cycles : 113u;
+        nes_apu_line(apu, run);
+        cycles -= run;
+    }
+}
+static void test_frame_sequencer(void) {
+    boot(0, 0);
+    reg(0x4015, 1);
+    reg(0x4003, 0x18); /* length 2 */
+    cpu_time(14913);
+    CHECK("one half frame", nes_apu_read(apu), 1);
+    cpu_time(14916);
+    CHECK("the fourth step ends it: no IRQ yet", apu->frame_irq, 1);
+    CHECK("$4015 reports the IRQ and the length ran out", nes_apu_read(apu), 0x40);
+    CHECK("reading acknowledges", nes_apu_read(apu), 0);
+    cpu_time(29830);
+    CHECK("the IRQ comes back each sequence", apu->frame_irq, 1);
+    nes_bus_write(0x4017, 0x40);
+    CHECK("inhibit clears the flag", apu->frame_irq, 0);
+    cpu_time(60000);
+    CHECK("and keeps it clear", apu->frame_irq, 0);
+    reg(0x4003, 0x18);
+    nes_bus_write(0x4017, 0x80);
+    CHECK("five steps clock at once", apu->cpu_length[0], 1);
+    CHECK("no IRQ with five steps", apu->frame_irq, 0);
+    nes_bus_write(0x4017, 0x00);
+    nes_frame();
+    nes_frame();
+    CHECK("the frame loop drives the IRQ line", machine.cpu.irq_line & NES_IRQ_APU, NES_IRQ_APU);
+    nes_bus_read(0x4015);
+    CHECK("and the read drops it", machine.cpu.irq_line, 0);
+}
 static void test_envelope(void) {
     boot(0, 0);
     reg(0x4015, 1);
@@ -605,7 +640,7 @@ static void test_dummy_indexed_reads(void) {
     machine.ram[0xF1] = 0x40;
     machine.cpu.y = 0x21;
     machine.cpu.pc = 0x8000;
-    machine.apu.length[0] = 1;
+    machine.apu.cpu_length[0] = 1;
     step();
     CHECK("dummy read reaches $4015", seen_read(0x4015, 1), 1);
     CHECK("dummy $4015 result is discarded", machine.cpu.a, 0);
@@ -745,6 +780,7 @@ int main(void) {
     test_dummy_indexed_reads();
     test_rmw_double_write();
     test_uxrom_sizes();
+    test_frame_sequencer();
     printf("nes_fidelity: %d failure(s)\n", failures);
     return failures != 0;
 }

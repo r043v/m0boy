@@ -126,7 +126,11 @@ static inline __attribute__((always_inline)) void nes_gen_port_oam_dma(uint8_t p
 }
 static inline __attribute__((always_inline)) uint8_t nes_gen_port_io_rd(uint16_t at) {
     nes_t *n = &machine;
-    if (at == 0x4015u) return nes_apu_read(&n->apu);
+    if (at == 0x4015u) {
+        const uint8_t status = nes_apu_read(&n->apu);
+        nes_apu_irq_line(n);
+        return status;
+    }
     if (at == 0x4016u || at == 0x4017u) {
         const unsigned pad = at & 1u;
         /* only D0 is driven: the upper bits keep the address's high byte
@@ -153,7 +157,10 @@ static inline __attribute__((always_inline)) void nes_gen_port_io_wr(uint16_t at
         n->strobe = (uint8_t)(v & 1u);
         return;
     }
-    if (at < 0x4018u) nes_apu_write(&n->apu, (unsigned)(at - 0x4000u), v);
+    if (at < 0x4018u) {
+        nes_apu_write(&n->apu, (unsigned)(at - 0x4000u), v);
+        nes_apu_irq_line(n);
+    }
 }
 static inline __attribute__((always_inline)) void nes_gen_port_bank_write(uint8_t v) {
     nes6502_t *c = &machine.cpu;

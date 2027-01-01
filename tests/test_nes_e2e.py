@@ -1123,6 +1123,8 @@ routine_ran:
         sta $e001
         lda #$08
         sta $2001
+        lda #$40        ; no APU frame IRQ: only the mapper's
+        sta $4017
         cli
 wait:
         lda $10

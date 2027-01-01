@@ -6,8 +6,7 @@
 /* The sampled APU: every output sample advances each channel by the CPU
  * cycles it spans (fractional cycles carried), and the envelope, length
  * and sweep counters at their own 240/120 Hz marks.  Mixing is the plain
- * sum the console's DACs approximate.  The frame-counter IRQ stays masked:
- * no game in scope waits on it. */
+ * sum the console's DACs approximate. */
 static const uint8_t duty_table[4][8] = {
     {0, 0, 0, 0, 0, 0, 0, 1}, {0, 0, 0, 0, 0, 0, 1, 1},
     {0, 0, 0, 0, 1, 1, 1, 1}, {1, 1, 1, 1, 1, 1, 0, 0},
@@ -53,11 +52,37 @@ void nes_apu_reset(nes_apu_t *apu) {
     apu->env_start = apu->noise_short = 0;
     apu->timer[3] = 3; /* noise period 4 */
     apu->triangle_halt = apu->triangle_linear = apu->triangle_value = 0;
+    for (unsigned i = 0; i < 4; i++) apu->cpu_length[i] = 0;
+    apu->frame_mode = apu->frame_irq = 0;
+    apu->seq_pos = 0;
     apu->enable = 0;
     apu->lfsr = 1;
     apu->env_div = apu->len_div = apu->sweep_div[0] = apu->sweep_div[1] = 0;
     apu->triangle_reload = 0;
     apu->sample_frac = 0;
+}
+
+/* a half frame of the CPU-time length counters */
+static void half_frame(nes_apu_t *apu) {
+    const uint8_t halt[4] = { apu->envelope_halt[0], apu->envelope_halt[1], apu->triangle_halt, apu->envelope3_halt };
+    for (unsigned i = 0; i < 4; i++)
+        if (apu->cpu_length[i] && !halt[i]) apu->cpu_length[i]--;
+}
+
+/* The frame sequencer: half frames at 14913 and at its last step (29829, or
+ * 37281 with five steps), which in the four-step mode also raises the IRQ. */
+void nes_apu_line(nes_apu_t *apu, unsigned cycles) {
+    const unsigned half = apu->pal ? 16627u : 14913u;
+    const unsigned last = apu->frame_mode & 0x80 ? (apu->pal ? 41565u : 37281u) : (apu->pal ? 33253u : 29829u);
+    const unsigned old = apu->seq_pos;
+    unsigned pos = old + cycles;
+    if (old < half && pos >= half) half_frame(apu);
+    if (old < last && pos >= last) {
+        half_frame(apu);
+        if (!(apu->frame_mode & 0xC0)) apu->frame_irq = 1;
+    }
+    if (pos > last) pos -= last + 1u;
+    apu->seq_pos = (uint16_t)pos;
 }
 
 void nes_apu_write(nes_apu_t *apu, unsigned reg, uint8_t value) {
@@ -66,9 +91,14 @@ void nes_apu_write(nes_apu_t *apu, unsigned reg, uint8_t value) {
         if (reg == 0x15) {
             apu->enable = value & 0x1F;
             for (unsigned i = 0; i < 4; i++)
-                if (!(value & (1u << i))) apu->length[i] = 0;
+                if (!(value & (1u << i))) apu->length[i] = apu->cpu_length[i] = 0;
+        } else if (reg == 0x17) {
+            apu->frame_mode = value & 0xC0;
+            apu->seq_pos = 0;
+            if (value & 0x40) apu->frame_irq = 0;
+            if (value & 0x80) half_frame(apu);
         }
-        return; /* $4017: the IRQ stays masked whatever the game asks */
+        return;
     }
     switch (reg & 3) {
     case 0:
@@ -104,7 +134,8 @@ void nes_apu_write(nes_apu_t *apu, unsigned reg, uint8_t value) {
     case 3:
         if (voice != 3)
             apu->timer[voice] = (uint16_t)((apu->timer[voice] & 0x00FF) | ((value & 7) << 8));
-        if (apu->enable & (1u << voice)) apu->length[voice] = length_table[(value >> 3) & 0x1F];
+        if (apu->enable & (1u << voice))
+            apu->length[voice] = apu->cpu_length[voice] = length_table[(value >> 3) & 0x1F];
         if (voice == 2) apu->triangle_reload = 1;
         else {
             apu->env_start |= (uint8_t)(1u << voice);
@@ -115,9 +146,10 @@ void nes_apu_write(nes_apu_t *apu, unsigned reg, uint8_t value) {
 }
 
 uint8_t nes_apu_read(nes_apu_t *apu) {
-    uint8_t out = 0;
+    uint8_t out = (uint8_t)(apu->frame_irq << 6);
     for (unsigned i = 0; i < 4; i++)
-        if (apu->length[i]) out |= 1u << i;
+        if (apu->cpu_length[i]) out |= 1u << i;
+    apu->frame_irq = 0;   /* the read acknowledges it */
     return out;
 }
 

@@ -93,6 +93,9 @@ typedef struct {
 #define M0_TL   /* -DM0_TL=__thread: one machine per worker thread */
 #endif
 extern M0_TL unsigned nes_mapper;
+/* cpu.irq_line is the wired OR of its sources */
+#define NES_IRQ_MAPPER 1u
+#define NES_IRQ_APU    2u
 /* the UxROM bank a written value selects among `banks` 16 KiB ones: the address lines of the next power of two,
  * the unpopulated banks mirroring the first ones (a 48 KiB image) */
 static inline unsigned nes_uxrom_bank(uint8_t value, unsigned banks) {
@@ -108,6 +111,17 @@ void nes_axrom_write(uint8_t value);
 #define M0_TL
 #endif
 extern M0_TL nes_t machine;
+
+/* the APU's share of the IRQ line */
+static inline void nes_apu_irq_line(nes_t *nes) {
+    nes->cpu.irq_line = (uint8_t)((nes->cpu.irq_line & ~NES_IRQ_APU) | (nes->apu.frame_irq ? NES_IRQ_APU : 0u));
+}
+/* a line's CPU time to the frame sequencer, once line_until and dots have
+ * moved past it: 113 or 114 cycles (PAL 106 or 107), as the thirds fell */
+static inline void nes_apu_tick_line(nes_t *nes) {
+    nes_apu_line(&nes->apu, nes->ppu.pal ? (nes->dots < 9u ? 107u : 106u) : (nes->dots == 2u ? 113u : 114u));
+    nes_apu_irq_line(nes);
+}
 void nes_init(const uint8_t *prg, uint32_t prg_bytes,
               const uint8_t *chr, uint32_t chr_bytes, int vertical_mirror);
 void nes_reset(void);

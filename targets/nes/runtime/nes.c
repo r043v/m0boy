@@ -27,7 +27,11 @@ uint8_t nes_bus_read(uint16_t at) {
     if (nes->arm_at == (uint32_t)at + 1u) { nes->arm_at = 0; return nes->arm_val; }
     if (at < 0x2000) return nes->ram[at & 0x7FF];
     if (at < 0x4000) return nes_ppu_read(&nes->ppu, at & 7);
-    if (at == 0x4015) return nes_apu_read(&nes->apu);
+    if (at == 0x4015) {
+        const uint8_t status = nes_apu_read(&nes->apu);
+        nes_apu_irq_line(nes);
+        return status;
+    }
     if (at == 0x4016 || at == 0x4017) {
         const unsigned pad = at & 1;
         /* only D0 is driven: the upper bits keep the address's high byte
@@ -171,7 +175,7 @@ static void mmc3_write(uint16_t at, uint8_t value) {
     case 0xA000: nes_ppu_set_mirroring(&nes->ppu, value & 1u ? 0u : 1u); break;
     case 0xC000: nes->mmc3_latch = value; break;
     case 0xC001: nes->mmc3_count = 0; break;
-    case 0xE000: nes->mmc3_irq_on = 0; nes->cpu.irq_line = 0; break;
+    case 0xE000: nes->mmc3_irq_on = 0; nes->cpu.irq_line &= (uint8_t)~NES_IRQ_MAPPER; break;
     case 0xE001: nes->mmc3_irq_on = 1; break;
     default: break; /* $A001, the PRG-RAM protect: left open */
     }
@@ -183,7 +187,7 @@ static void mmc3_line(unsigned line) {
     if ((line >= 240u && line != 261u) || !(nes->ppu.mask & 0x18u)) return;
     if (!nes->mmc3_count) nes->mmc3_count = nes->mmc3_latch;
     else nes->mmc3_count--;
-    if (!nes->mmc3_count && nes->mmc3_irq_on) nes->cpu.irq_line = 1;
+    if (!nes->mmc3_count && nes->mmc3_irq_on) nes->cpu.irq_line |= NES_IRQ_MAPPER;
 }
 #endif
 
@@ -234,7 +238,11 @@ void nes_bus_write(uint16_t at, uint8_t value) {
         nes->strobe = value & 1;
         return;
     }
-    if (at < 0x4018) { nes_apu_write(&nes->apu, at - 0x4000, value); return; }
+    if (at < 0x4018) {
+        nes_apu_write(&nes->apu, at - 0x4000, value);
+        nes_apu_irq_line(nes);
+        return;
+    }
 }
 
 #ifdef NES_PPU_REFERENCE
@@ -449,6 +457,7 @@ void nes_frame_rest(void) {
         }
 #endif
         nes->line_left = 0;
+        nes_apu_tick_line(nes);
         const int vblank = nes_ppu_line(&nes->ppu, line);
         if (vblank) nes->cpu.nmi_edge = 1;
 #if NES_MMC3_ABLE

@@ -731,6 +731,14 @@ void nes6502_run(nes6502_t *cpu, uint32_t until) {
             budget -= 7;
             continue;
         }
+        if (cpu->irq_line && cpu->irq_poll == 2) {
+            /* CLI/PLP delay the IRQ by one instruction: interpreted, as a
+             * translated region would see the line again at its entry */
+            cpu->cycles = until - (uint32_t)budget;
+            nes6502_interp(cpu, cpu->cycles + 1u, 0);
+            budget = (int32_t)(until - cpu->cycles);
+            continue;
+        }
         if (cpu->irq_line) {
             const int irq_take = cpu->irq_poll == 1 ||
                 (cpu->irq_poll != 2 && !(cpu->p & NES_P_I));
@@ -868,6 +876,7 @@ void nes_port_frame(void) {
                 if (nes->dots >= 3u) { nes->dots -= 3u; nes->line_until++; }
             }
             nes->cpu.cycles = nes->line_until;
+            nes_apu_tick_line(nes);
             if (nes_ppu_line(&nes->ppu, line)) nes->cpu.nmi_edge = 1;
 #if NES_MMC3_ABLE
             if (nes->cpu.fine) mmc3_line(line);
