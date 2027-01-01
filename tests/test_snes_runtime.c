@@ -1436,6 +1436,13 @@ static void dsp1_test(void) {
      * done and the chip asking), and a write there is ignored */
     CHECK(snes_bus_read(0x30C000) == 0x84);
     snes_bus_write(0x30C000, 0xff);
+
+    /* a LoROM board with RAM decodes the chip from bank $20 (Fullsnes,
+     * "DSP Mapping"); without RAM, banks $20-$2F stay cartridge ROM */
+    CHECK(snes_bus_read(0x20C000) != 0x84);
+    snes_init(rom, sizeof rom, 0, 8192, 1, 0, 0, 0);
+    CHECK(snes_bus_read(0x20C000) == 0x84 && snes_bus_read(0xA0C000) == 0x84);
+    CHECK(snes_rom_index(0x20C000) < 0);
 }
 
 /* the SuperFX: a small GSU program through the register window — IWT,

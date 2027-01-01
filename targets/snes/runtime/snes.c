@@ -645,17 +645,20 @@ static uint32_t sram_bank_index(uint32_t at) {
     return (((at >> 16) & 0x0Fu) * 0x8000u + (at & 0x7FFFu)) & (machine.sram_bytes - 1);
 }
 
-/* the DSP-1's register window: LoROM banks $30-$3F/$B0-$BF, DR at
- * $8000-$BFFF and SR at $C000-$FFFF; HiROM banks $00-$1F/$80-$9F, DR at
- * $6000-$6FFF and SR at $7000-$7FFF */
+/* the DSP-1's register window: LoROM banks $30-$3F/$B0-$BF ($20-$3F/$A0-$BF
+ * on a board with RAM, Fullsnes "DSP Mapping"), DR at $8000-$BFFF and SR at
+ * $C000-$FFFF; HiROM banks $00-$1F/$80-$9F, DR at $6000-$6FFF and SR at
+ * $7000-$7FFF. The DSP-1B HiROM boards decode $20-$2F instead of $10-$1F,
+ * where the older boards mirror their SRAM: the header cannot tell them
+ * apart, so those banks stay SRAM. */
 static int dsp1_window(snes_cpu_t *c, uint32_t at) {
     if (!machine.dsp1_attached) return 0;
     const unsigned bank = at >> 16, off = at & 0xFFFF;
     if (c->hirom)
         return off >= 0x6000 && off < 0x8000 &&
                (bank <= 0x1F || (bank >= 0x80 && bank <= 0x9F));
-    return off >= 0x8000 &&
-           ((bank >= 0x30 && bank <= 0x3F) || (bank >= 0xB0 && bank <= 0xBF));
+    const unsigned low = machine.sram_bytes ? 0x20u : 0x30u;
+    return off >= 0x8000 && (bank & 0x7Fu) >= low && (bank & 0x7Fu) <= 0x3Fu;
 }
 
 static int dsp1_status(const snes_cpu_t *c, uint32_t at) {

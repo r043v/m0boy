@@ -821,7 +821,7 @@ bool Emitter::io_in_range(uint32_t lo, uint32_t hi) const {
                              (olo <= 0x37FFu && ohi >= 0x3000u))) return true;
         }
         if (opt_.dsp1) {
-            if (((b >= 0x30 && b <= 0x3F) || (b >= 0xB0 && b <= 0xBF)) && ohi >= 0x8000u)
+            if (((b >= 0x20 && b <= 0x3F) || (b >= 0xA0 && b <= 0xBF)) && ohi >= 0x8000u)
                 return true;
             if ((b <= 0x1F || (b >= 0x80 && b <= 0x9F)) && olo < 0x8000u && ohi >= 0x6000u)
                 return true;
