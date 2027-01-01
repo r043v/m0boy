@@ -535,6 +535,62 @@ static void spc_core_test(void) {
     CHECK(ram[0x26] == 0x99);
 }
 
+/* $F0: RAM write enable, timer stop and timer enable, written with P clear only */
+static void spc_test_register_test(void) {
+    static const uint8_t program[] = {
+        0x8F, 0x01, 0xFA,       /* timer 0 target 1 */
+        0x8F, 0x01, 0xF1,       /* run it */
+        0x8F, 0x08, 0xF0,       /* TEST: RAM read-only, timers on */
+        0x8F, 0x11, 0x20,       /* MOV $20,#$11: lost */
+        0x8F, 0x0B, 0xF0,       /* timers stopped, RAM writable */
+        0xE4, 0xFD,             /* read and clear the counter */
+        0xCD, 0x00,             /* MOV X,#0 */
+        0x1D, 0xD0, 0xFD,       /* DEC X / BNE: let time pass */
+        0x1D, 0xD0, 0xFD,
+        0xE4, 0xFD,
+        0xC4, 0x21,             /* MOV $21,A: 0 */
+        0x8F, 0x02, 0xF0,       /* timers disabled by bit 3 */
+        0x1D, 0xD0, 0xFD,
+        0xE4, 0xFD,
+        0xC4, 0x22,             /* 0 */
+        0x8F, 0x0A, 0xF0,       /* reset value */
+        0x1D, 0xD0, 0xFD,
+        0xE4, 0xFD,
+        0xC4, 0x23,             /* not 0 */
+        0x40,                   /* SETP */
+        0xE8, 0x00,             /* MOV A,#0 */
+        0xC5, 0xF0, 0x00,       /* MOV !$00F0,A: ignored with P set */
+        0x20,                   /* CLRP */
+        0x8F, 0x33, 0x24,       /* RAM still writable */
+        0xFF,
+    };
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0, 0);
+    uint8_t *ram = machine.smp.ram;
+    memcpy(ram + 0x0200, program, sizeof program);
+    ram[0x21] = ram[0x22] = 0xAA;
+    machine.smp.control = 0;
+    machine.smp.pc = 0x0200;
+    snes_apu_run(200000);
+    CHECK(machine.smp.halted == 2);
+    CHECK(ram[0x20] == 0 && ram[0x21] == 0 && ram[0x22] == 0 && ram[0x23] != 0);
+    CHECK(ram[0x24] == 0x33 && machine.smp.test_xor == 0);
+}
+
+/* the GSU's RAM is 32 KiB mirrored, 64 KiB when the extended header says so */
+static void fx_ram_size_test(void) {
+    static uint8_t fx_rom[0x8000];
+    for (int big = 0; big < 2; big++) {
+        fx_rom[0x7FDA] = big ? 0x33 : 0;
+        fx_rom[0x7FBD] = 6;
+        snes_init(fx_rom, sizeof fx_rom, 0, 0, 0, 0, 1, 0);
+        snes_bus_write(0x700000, 0x12);
+        snes_bus_write(0x708000, 0x34);
+        CHECK(snes_bus_read(0x700000) == (big ? 0x12 : 0x34));
+        CHECK(snes_bus_read(0x710000) == snes_bus_read(0x700000));
+        CHECK(snes_bus_read(0x006000) == snes_bus_read(0x700000));
+    }
+}
+
 static void spc_ipl_store_test(void) {
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0, 0);
     machine.spc_clock_hz = 3579545u; /* one SPC cycle per test step */
@@ -2188,6 +2244,8 @@ int main(void) {
     s9x_dma_master_clock_test();
     dma_frame_carry_test();
     speed_test();
+    spc_test_register_test();
+    fx_ram_size_test();
     direct_page_cycles_test();
     muldiv_test();
     irq_test();

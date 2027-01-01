@@ -677,13 +677,15 @@ static int fx_window(snes_cpu_t *c, uint32_t at) {
 }
 
 /* the GSU's RAM: the CPU's windows are banks $00-$3F/$80-$BF at $6000-$7FFF
- * and banks $70-$7F over the full offset (mirrored 32 KiB); writes always
- * land; when the GSU holds the RAM bus — running, RAN set — the reads see
- * open bus */
+ * and banks $70-$7F over the full offset (banks $70/$71 are 128 KiB of space,
+ * the installed 32 or 64 KiB mirrored); writes always land; when the GSU
+ * holds the RAM bus — running, RAN set — the reads see open bus */
+uint32_t snes_fx_ram_mask = 0x7FFF;
+
 static unsigned fx_ram_index(uint32_t at) {
     const unsigned bank = at >> 16;
     /* banks $00-$3F/$80-$BF: the 8 KiB window shows the RAM's start */
-    return (bank >= 0x70 && bank <= 0x7F) ? (at & 0x7FFFu) : (at & 0x1FFFu);
+    return (bank >= 0x70 && bank <= 0x7F) ? (at & snes_fx_ram_mask) : (at & 0x1FFFu);
 }
 
 static int fx_ram_window(snes_cpu_t *c, uint32_t at) {
@@ -1107,6 +1109,7 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
     }
     if (machine.spc7110_attached && !sram_bytes) machine.sram_bytes = 8192;
     if (machine.obc1_attached && !sram_bytes) machine.sram_bytes = 8192;
+    snes_fx_ram_mask = snes_header_fx_ram_size(rom, rom_bytes) - 1;
     if (machine.fx_attached) memset(machine.fx_ram, 0xff, sizeof machine.fx_ram); /* powered on */
     snes_dsp1_reset();
     snes_fx_reset();

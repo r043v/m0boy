@@ -80,8 +80,11 @@ static inline uint8_t smp_read(uint16_t at) {
     return smp_read_special(at);
 }
 
+/* TEST ($F0) bit 1, for the SPC700's and the S-DSP's writes */
+static inline int smp_ram_writable(void) { return !(machine.smp.test_xor & 0x02); }
+
 static inline void smp_push_(uint8_t *sp, uint8_t v) {
-    machine.smp.ram[0x100u | *sp] = v;
+    if (smp_ram_writable()) machine.smp.ram[0x100u | *sp] = v;
     (*sp)--;
 }
 static inline uint8_t smp_pop_(uint8_t *sp) {
@@ -151,6 +154,7 @@ static inline uint8_t cmpv(uint8_t reg, uint8_t m, uint8_t *psw) {
                       const uint8_t rv_ = smp_read(ra_); smp_pos2 += 1; SMP_TICK(); rv_; })
 #define SMP_WR(at, v) do { const uint16_t wa_ = (uint16_t)(at); \
                            const uint8_t wv_ = (uint8_t)(v); \
+                           if (wa_ == 0x00F0u) machine.smp.psw = psw_; /* TEST looks at P */ \
                            smp_pos2 += 2; smp_write(wa_, wv_); SMP_TICK(); } while (0)
 #define SMP_P8() SMP_RD(pc_++)
 #define SMP_P16() ({ const uint8_t plo_ = SMP_RD(pc_++); (uint16_t)(plo_ | SMP_RD(pc_++) << 8); })

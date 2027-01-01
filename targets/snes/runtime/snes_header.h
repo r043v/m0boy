@@ -13,6 +13,11 @@ static inline uint8_t snes_header_byte(const uint8_t *rom, uint32_t bytes, int m
     const size_t at = (size_t)(map == 0 ? 0x7FC0u : (map == 1 ? 0xFFC0u : 0x40FFC0u)) + field;
     return at < bytes ? rom[at] : 0;
 }
+/* The GSU's RAM: the expansion RAM size of the extended header ($FFBD, valid
+ * with maker $33 at $FFDA; LoROM).  64 KiB when it says so, else 32 KiB. */
+static inline uint32_t snes_header_fx_ram_size(const uint8_t *rom, uint32_t bytes) {
+    return bytes > 0x7FDAu && rom[0x7FDA] == 0x33 && rom[0x7FBD] == 6 ? 0x10000u : 0x8000u;
+}
 /* Zero declares no SRAM; 2 KiB up to 128 KiB. */
 static inline uint32_t snes_header_sram_size(uint8_t field) {
     return field >= 1 && field <= 7 ? 1024u << field : 0;

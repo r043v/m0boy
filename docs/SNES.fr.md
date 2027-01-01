@@ -77,7 +77,9 @@ recompilateur.
 - **APU** : le SPC700 interprété (les 256 opcodes avec leurs cycles, +2 par
   branche prise ; les timers à 8/64 kHz, un compteur 8 bits comparé à la
   cible, 0 valant 256, remis à zéro quand le bit de marche monte ; sorties
-  $FD-$FF sur quatre bits, effacées à la lecture), la RAM A de 64 Kio et l'amorce IPL
+  $FD-$FF sur quatre bits, effacées à la lecture), le registre TEST ($F0, écrit
+  avec P à 0 : arrêt des timers, écriture de la RAM A, marche des timers ; ni son bit 2 ni
+  ses états d'attente), la RAM A de 64 Kio et l'amorce IPL
   simulée en C avec la durée de chaque instruction SPC700 de l'amorce.
   Le DSP rend l'écho (le tampon dans la RAM A, le FIR à huit prises, le
   feedback, le EDL et les EVOL, les écritures coupées par ECEN), le bruit
@@ -130,7 +132,8 @@ recompilateur.
   lecture, implémentation C maison). Horloge : le CPU crédite six coups
   d'horloge GSU par cycle aux mêmes tranches que l'APU et à chaque accès
   de registre ; la fenêtre de registres ($3000-$34FF, banques
-  $00-$3F/$80-$BF, comme bsnes ; $6000-$7FFF est la RAM du GSU, 32 Kio,
+  $00-$3F/$80-$BF, comme bsnes ; $6000-$7FFF est la RAM du GSU, 32 ou 64 Kio
+  selon l'en-tête étendu ($FFBD = 6 avec $FFDA = $33 ; 32 Kio sinon),
   qui démarre à 0xff) répond comme la puce (R0-R15, SFR avec l'acquittement
   de l'IRQ par $3031, PBR, ROMBR, CBR, SCBR/SCMR/CLSR, le registre de
   version $04) et l'octet haut de R15 met le drapeau go. Pendant que le

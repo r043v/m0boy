@@ -73,14 +73,14 @@ static uint8_t fx_read(uint32_t addr) {
         return machine.cpu.rom[addr % machine.cpu.rom_bytes];
     }
     if ((addr & 0xe00000) == 0x600000u) { /* banks $60-$7F: the GSU's RAM */
-        return machine.fx_ram[addr & 0x7FFFu]; /* the GSU's RAM is 32 KiB */
+        return machine.fx_ram[addr & snes_fx_ram_mask];
     }
     return 0x00; /* open bus */
 }
 
 static void fx_write(uint32_t addr, uint8_t v) {
     if ((addr & 0xe00000) == 0x600000u) {
-        const unsigned off = addr & 0x7FFFu;
+        const unsigned off = addr & snes_fx_ram_mask;
         machine.fx_ram[off] = v;
     }
 }

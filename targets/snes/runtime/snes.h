@@ -103,6 +103,9 @@ typedef struct {
     uint8_t halted;     /* SLEEP/STOP */
     uint16_t timer_phase[3];
     uint8_t timer_out[3];
+    /* $F0 TEST ^ $0A: zero is the reset value.  In what was padding, so the
+     * saved states keep their layout. */
+    uint8_t test_xor;
     uint16_t wip_phase[3];      /* compat: the WIP per-scanline timer stages */
     uint8_t tick8k, tick64k;
     uint32_t compat_clock;      /* biased Snes9x SPC master-clock offset */
@@ -458,7 +461,7 @@ typedef struct {
     snes_fx_t fx;
     uint8_t fx_attached;   /* the header declared a SuperFX */
     uint8_t fx_irq;        /* the GSU's request on the CPU's IRQ line */
-    uint8_t fx_ram[65536]; /* the GSU's RAM, the CPU's window at $70-$7F */
+    uint8_t fx_ram[65536]; /* the GSU's RAM (32 or 64 KiB), the CPU's window at $70-$7F */
     snes_sa1_t sa1;
     uint8_t sa1_attached;  /* the header declared an SA-1 */
     uint8_t sa1_cpu_irq;   /* the SA-1's request on the S-CPU's IRQ line */
@@ -733,6 +736,8 @@ uint8_t snes_bus_read(uint32_t at);
 uint8_t snes_read_rdnmi_timed(uint32_t ticks_after_fetch);
 uint8_t snes_read_4212_timed(uint32_t ticks_after_fetch);
 void snes_bus_write(uint32_t at, uint8_t v);
+/* the size of the inserted cartridge's GSU RAM, minus one */
+extern uint32_t snes_fx_ram_mask;
 /* the interrupt sequence on the machine's fields (the dispatcher's;
  * the B bit clear on the stack, D cleared) */
 void snes_take_interrupt(snes_cpu_t *c, uint16_t vector);

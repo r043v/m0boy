@@ -10,8 +10,10 @@
  * firmware image. CPU writes only update input latches; the IPL polls
  * those latches, acknowledges bytes, and writes them to A-RAM itself.
  *
- * Not modelled: the TEST register ($F0) and the SPC700's own cycle-level
- * bus interleaving. */
+ * TEST ($F0, written with P clear): timer stop (bit 0), RAM write enable
+ * (bit 1) and timer enable (bit 3); ignored under the snes9x profile, as
+ * snes9x does.  Not modelled: its bit 2, its wait states (bits 4-7) and the
+ * SPC700's own cycle-level bus interleaving. */
 #include "snes.h"
 #include "snes_smp_gen.h"
 
@@ -257,7 +259,7 @@ void smp_write(uint16_t at, uint8_t v) {
     const int skip_ports = !machine.spc_ports_in_ram && at >= 0xF4 && at <= 0xF7;
     const int skip_s9x = machine.s9x_idle_skip &&
         (at == 0xF3 || (at >= 0xFD && at <= 0xFF));
-    if (!skip_ports && !skip_s9x) {
+    if (!skip_ports && !skip_s9x && smp_ram_writable()) {
         SNES_SINK(smp_store, at, v);   /* before the store: the sink sees the previous byte */
         machine.smp.ram[at] = v;
 #ifdef SNES_SMP_NATIVE
@@ -273,6 +275,9 @@ void smp_write(uint16_t at, uint8_t v) {
             fprintf(stderr, "SPCTGT f=%u l=%u reg=%x v=%02x\n",
                     machine.frames, machine.scanline, at & 0xF, v);
         switch (at & 0xF) {
+        case 0:
+            if (!machine.s9x_idle_skip && !(machine.smp.psw & PSW_P)) machine.smp.test_xor = v ^ 0x0Au;
+            return;
         case 1: smp_control(v); return;
         case 2: machine.smp.dsp_addr = v; return;
         case 3:
@@ -970,7 +975,11 @@ void snes_smp_wip_line(unsigned master_clocks, unsigned vc) {
 /* the timers tick at 8 kHz (T0/T1) and 64 kHz (T2); the outputs count at
  * source/target (0 = 256) while the run bits of $F1 stand.  Under the
  * compat profile the WIP per-scanline cadence above replaces them. */
+/* TEST: the timers count only with bit 0 clear and bit 3 set */
+static inline int smp_timers_stopped(void) { return machine.smp.test_xor & 0x09; }
+
 static void smp_tick8k(void) {
+    if (smp_timers_stopped()) return;
     for (unsigned t = 0; t < 2; t++) {
         if (!(machine.smp.control & (1u << t))) continue;
         /* an 8-bit stage against the target (0 = 256): a target lowered
@@ -988,7 +997,7 @@ static void smp_tick8k(void) {
     }
 }
 static void smp_tick64k(void) {
-    if (!(machine.smp.control & 4)) return;
+    if (!(machine.smp.control & 4) || smp_timers_stopped()) return;
     if ((uint8_t)++machine.smp.timer_phase[2] == machine.smp.ram[0xFC]) {
         machine.smp.timer_phase[2] = 0;
         machine.smp.timer_out[2]++;

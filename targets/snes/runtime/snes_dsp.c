@@ -105,7 +105,7 @@ static void echo_store(unsigned at, uint8_t v) {
         undo.echo[undo.writes].at = (uint16_t)at;
         undo.echo[undo.writes++].old = machine.smp.ram[at];
     }
-    machine.smp.ram[at] = v;
+    if (!(machine.smp.test_xor & 0x02)) machine.smp.ram[at] = v;   /* TEST bit 1 */
 }
 
 /* ---- voices ---- */
