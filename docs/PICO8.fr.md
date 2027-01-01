@@ -30,8 +30,9 @@ change de mode d'affichage.
   texte entières (16 niveaux, 1 Mio cumulé, source produite inférieure à 128 Kio).
   Une erreur arrête la conversion. Pour comparer une cartouche de confiance à
   l’ancien lecteur, lancer `p8c --legacy-reader jeu.p8 --lua`.
-  La lecture des `.p8.png` utilise encore femto8, ainsi que le
-  compilateur Lua de [femto8](https://github.com/benbaker76/femto8) (Lua 5.2
+  Les `.p8.png` passent par `p8_png.c` et `p8_code.c` (zlib ≥ 1.2.9,
+  RGBA8 non entrelacé 160 × 205, 1 Mio maximum, code brut, `:c:` ou `pxa`).
+  La compilation Lua utilise toujours le compilateur de [femto8](https://github.com/benbaker76/femto8) (Lua 5.2
   PICO-8, nombres 16.16). femto8 reste un dépôt à part : `FEMTO8_DIR` (par
   défaut `../femto8`) ; sans lui, CMake construit m0boy sans PICO-8.
 - **Générateur** (`recompiler/src/system/pico8/p8c.c`) : une fonction C par

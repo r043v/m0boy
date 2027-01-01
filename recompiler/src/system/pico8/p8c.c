@@ -17,6 +17,7 @@
 #include "lstate.h"
 #include "lstring.h"
 #include "p8_text.h"
+#include "p8_png.h"
 #include "p8_parser.h"
 
 uint8_t *m_file_buffer;
@@ -1504,6 +1505,8 @@ int p8c_main(int argc, char **argv) {
     if (!legacy && len >= 3 && path[len-3] == '.' &&
         (path[len-2] == 'p' || path[len-2] == 'P') && path[len-1] == '8') {
         if (p8_read_text(path, cart, cart_lua, sizeof cart_lua)) return 1;
+    } else if (!legacy) {
+        if (p8_read_png(path, cart, cart_lua, sizeof cart_lua)) return 1;
     } else {
         static uint8_t scratch[128 * 1024];
         m_file_buffer = malloc(sizeof scratch);
