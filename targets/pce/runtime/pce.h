@@ -96,6 +96,10 @@ extern void (*pce_video_capture_hook)(const pce_t *p, unsigned row);
 #endif
 /* The state as blocks through io (m0_state_io.h); host pointers stay. */
 void pce_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
+#ifndef PCE_CD
+/* The explorer's snapshots (pce_bridge_state.h). */
+void pce_bridge_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
+#endif
 void pce_init(const uint8_t *rom, uint32_t rom_bytes);
 void pce_reset(void);
 /* an in-process snapshot: the machine and the frame loop's clocks (host

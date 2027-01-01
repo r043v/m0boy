@@ -7,6 +7,8 @@
  * dialect), --record-input writes one: a line per frame the game
  * receives buttons on, replayable by the harness untouched. */
 #include "pce.h"
+#include "pce_gen.h"
+#include "m0_train.h"
 #include "pc_frontend.h"
 #include "pc_input.h"
 #include <SDL.h>
@@ -50,13 +52,40 @@ static uint32_t fnv(const void *data, size_t n, uint32_t h) {
     return h;
 }
 
+#ifndef PCE_CD
+/* Profile training and scouting: the next of the explorer's snapshots and
+ * random buttons. */
+static uint8_t pc_train(uint8_t input) {
+    if (!m0_training()) return input;
+    FILE *f = m0_train_frame();
+    if (f) {
+        pce_bridge_state_io(m0_train_read, f, 1);
+        m0_train_loaded(f); /* closes it */
+    } else {
+        FILE *out = m0_scout_due();
+        if (out) {
+            pce_bridge_state_io(m0_train_write, out, 0);
+            m0_scout_saved(out);
+        }
+    }
+    /* a b select start right left up down -> I II Select Run Right Left Up Down */
+    static const uint8_t bits[8] = { PCE_BTN_I, PCE_BTN_II, PCE_BTN_SELECT, PCE_BTN_RUN,
+                                     PCE_BTN_RIGHT, PCE_BTN_LEFT, PCE_BTN_UP, PCE_BTN_DOWN };
+    input = 0;
+    for (unsigned i = 0; i < 8; i++) if (m0_train_pad & (1u << i)) input |= bits[i];
+    return input;
+}
+#else
+static uint8_t pc_train(uint8_t input) { return input; }
+#endif
+
 int main(int argc, char **argv) {
 #ifdef M0_ROM_EXTERNAL
     m0_romx_args(&argc, argv);
     if (!(pce_rom = m0_romx_load(PCE_ROM_EXPECT_SIZE, PCE_ROM_EXPECT_CRC32, PCE_ROM_NAME))) return 2;
 #endif
     unsigned limit = 0;
-    const char *ppm = NULL, *input_path = NULL, *record_path = NULL, *video_arg = NULL;
+    const char *ppm = NULL, *input_path = NULL, *record_path = NULL, *video_arg = NULL, *load_path = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc)
             limit = (unsigned)strtoul(argv[++i], NULL, 10);
@@ -64,8 +93,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input_path = argv[++i];
         else if (!strcmp(argv[i], "--record-input") && i + 1 < argc) record_path = argv[++i];
         else if (!strcmp(argv[i], "--video") && i + 1 < argc) video_arg = argv[++i];
+        /* one of the explorer's snapshots */
+        else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) load_path = argv[++i];
+        else if (!strcmp(argv[i], "--interp")) pce_native = 0;
         else {
-            fprintf(stderr, "usage: pce_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f] [--video sdl|vulkan]\n");
+            fprintf(stderr, "usage: pce_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f] [--video sdl|vulkan] [--load-state f] [--interp]\n");
             return 2;
         }
     }
@@ -96,6 +128,18 @@ int main(int argc, char **argv) {
 
     pce_init(pce_rom, PCE_ROM_SIZE);
     machine.row = on_row;
+    if (load_path) {
+#ifndef PCE_CD
+        FILE *f = fopen(load_path, "rb");
+        if (!f) { perror(load_path); return 2; }
+        pce_bridge_state_io(m0_train_read, f, 1);
+        fclose(f);
+        if (limit) limit += machine.frames; /* --frames counts from the state */
+#else
+        fprintf(stderr, "pce_pc: no snapshot loading on a CD build\n");
+        return 2;
+#endif
+    }
 
     int running = 1;
     unsigned carry = 0;
@@ -113,6 +157,7 @@ int main(int argc, char **argv) {
             (b & PC_SELECT ? PCE_BTN_SELECT : 0));
         machine.input |= (uint8_t)pc_input_keys(&script, machine.frames);
         pc_record_buttons(record, machine.frames, machine.input, pce_pad_names, 8);
+        machine.input = pc_train(machine.input);
         pce_frame();
         if (audio) {
             carry += AUDIO_RATE * 119210u;
@@ -126,7 +171,8 @@ int main(int argc, char **argv) {
                 pcm[i] = (int16_t)(((int)samples[i] - 128) * 256);
             pc_audio_queue(audio, pcm, count * 2, AUDIO_RATE);
         }
-        if (machine.have_frame) {
+        /* a training shows one picture in 32: nobody watches it */
+        if (machine.have_frame && (!m0_training() || !(machine.frames & 31))) {
             const unsigned w = machine.vdc.active_width, h = machine.vdc.active_height;
 #ifdef M0BOY_PC_VULKAN
             if (!gpu_on && pc.vk && w && h && w <= 512 && h <= 262) {
@@ -155,7 +201,22 @@ int main(int argc, char **argv) {
                 break;
             }
         }
-        pc_frontend_pace(&pc);
+        /* the scout's picture for the campaign's window */
+        if (m0_train_draw()) {
+            /* black while the game shows nothing: the campaign still hears from its scout */
+            static uint32_t shown[262 * 512];
+            unsigned w = machine.vdc.active_width, h = machine.vdc.active_height;
+            const int seen = machine.have_frame && w && w <= 512 && h && h <= 262;
+            if (!seen) { w = 256; h = 224; }
+            for (unsigned y = 0; y < h; y++)
+                for (unsigned x = 0; x < w; x++) {
+                    const uint16_t c = seen ? rows[machine.first_active_line + y][x] : 0;
+                    shown[y * w + x] = 0xff000000u | (uint32_t)(c >> 8 & 0xF8) << 16 |
+                                       (uint32_t)(c >> 3 & 0xFC) << 8 | (uint8_t)(c << 3);
+                }
+            m0_train_screen(w, h, shown);
+        }
+        if (!m0_training()) pc_frontend_pace(&pc);
     }
     const int saved = !ppm || (machine.have_frame && ({
         FILE *file = fopen(ppm, "wb");

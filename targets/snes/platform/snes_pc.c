@@ -302,6 +302,15 @@ int main(int argc, char **argv) {
             }
         if (!pc_frontend_present(&pc, pixels, 256, 224, 256)) { running = 0; break; }
         }
+        /* the scout's picture for the campaign's window */
+        if (m0_train_draw()) {
+            static uint32_t shown[224 * 256];
+            for (unsigned i = 0; i < 224 * 256; i++) {
+                const uint8_t *p = machine.screen + i * 3u;
+                shown[i] = 0xff000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+            }
+            m0_train_screen(256, 224, shown);
+        }
         if (!m0_training()) pc_frontend_pace(&pc);
     }
     int ok = 1;

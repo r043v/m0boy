@@ -515,6 +515,50 @@ void pce_snapshot_load(const void *state) {
 }
 
 #include "m0_state_io.h"
+#include "pce_bridge_state.h"
+
+#ifndef PCE_CD
+/* The explorer's snapshot converted to and from this frame loop.  The explorer
+ * cuts its frames at line boundaries, so the machine resumes with what was left
+ * of its line; its VCE vblank counter has no counterpart here and is written
+ * back as it came. */
+void pce_bridge_state_io(M0StateIo io, void *ctx, int load) {
+    static M0_TL PceBridgeState s;
+    pce_t *const m = &s.m;
+    if (!load) {
+        memcpy(m, &machine, sizeof machine);
+        m->row = 0; m->host = 0;
+        m->cpu.wram = 0; m->cpu.rom = 0;
+        memset(m->cpu.rbase, 0, sizeof m->cpu.rbase);
+        memset(m->cpu.wbase, 0, sizeof m->cpu.wbase);
+        s.carry = master_carry;
+        s.line_left = cpu_target_init ? (int32_t)(cpu_target - machine.cpu.cycles) : 0;
+        io(&s, sizeof s, ctx);
+        return;
+    }
+    memcpy(m, &machine, sizeof machine); /* a short file leaves the rest as it was */
+    io(&s, sizeof s, ctx);
+    void (*const row)(void *, unsigned, const uint16_t *, unsigned) = machine.row;
+    void *const host = machine.host;
+    const uint8_t *const rom = machine.cpu.rom;
+    const uint32_t rom_bytes = machine.cpu.rom_bytes;
+    memcpy(&machine, m, sizeof machine);
+    machine.row = row;
+    machine.host = host;
+    machine.cpu.rom = rom;
+    machine.cpu.rom_bytes = rom_bytes;
+    machine.cpu.wram = machine.wram;
+    huc6280_map(&machine.cpu);
+    master_carry = s.carry;
+    cpu_target = machine.cpu.cycles + (uint32_t)(s.line_left - (int)s.line_budget);
+    cpu_target_init = 1;
+#ifdef PCE_VIDEO_CAPTURE
+    memset(pce_vram_dirty, 1, sizeof pce_vram_dirty);
+    memset(pce_sat_dirty, 1, sizeof pce_sat_dirty);
+    memset(pce_pal_dirty, 1, sizeof pce_pal_dirty);
+#endif
+}
+#endif
 
 void pce_state_io(M0StateIo io, void *ctx, int load) {
     static const M0HostField host[] = {

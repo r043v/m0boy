@@ -222,12 +222,13 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         write(src / "pce_config.h", config);
 
         for (const char* name :
-             { "huc6280.c", "huc6280.h", "huc6280_poll.h", "vdc.c", "vdc.h", "psg.c", "psg.h", "pce.c", "pce.h", "pce_gen.h" })
+             { "huc6280.c", "huc6280.h", "huc6280_poll.h", "vdc.c", "vdc.h", "psg.c", "psg.h", "pce.c", "pce.h", "pce_gen.h", "pce_bridge_state.h" })
             copy_template(tpl / "runtime" / name, src / name);
         /* the idle loops' count (pce_gen.h, the dispatcher) */
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_idle.h", src / "m0_idle.h");
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_state_io.h", src / "m0_state_io.h");
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_partial_cov.h", src / "m0_partial_cov.h");
+        copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_train.h", src / "m0_train.h");
         /* the input scripts' reader (the harness's --input, the window's
          * --input / --record-input) */
         copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / "pc_input.h", src / "pc_input.h");
