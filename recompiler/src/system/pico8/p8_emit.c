@@ -95,6 +95,7 @@ typedef struct {
     uint8_t *role;         /* FORNUM: initial, limit or step */
     uint8_t *used;         /* operand count of a value, saturating at 2 */
     uint8_t *in_branch;    /* a condition written in the "if" that reads it */
+    uint8_t *in_place;     /* LOAD: its one reader names the cell itself */
 
     /* the function being written */
     uint32_t function;
@@ -347,8 +348,12 @@ static void place_picks(Emitter *e)
     free(pick);
 }
 
+static int constant_number(const Emitter *e, uint32_t v, uint32_t *raw);
+
 static int produces_slot(const Emitter *e, uint32_t v)
 {
+    uint32_t raw;
+    if ((INS(v).op == P8I_UNARY || INS(v).op == P8I_BINARY) && constant_number(e, v, &raw)) return 0;
     switch (INS(v).op) {
     case P8I_LOAD: return e->env_table || !env_load(e, e->function, v);
     case P8I_PARAM: case P8I_PHI: case P8I_UNARY: case P8I_BINARY: case P8I_NEWTABLE:
@@ -746,15 +751,49 @@ static void emit_shapes(Emitter *e)
 }
 
 /* The C lvalue holding a value. */
+static void cell(Emitter *e, uint32_t c);
+
+/* The value of arithmetic on number literals, in fixed point. */
+static int constant_number(const Emitter *e, uint32_t v, uint32_t *raw)
+{
+    const P8Ins *ins = &INS(v);
+    uint32_t a, b;
+    if (ins->op == P8I_NUMBER) {
+        *raw = ins->a;
+        return 1;
+    }
+    if (ins->op == P8I_UNARY && ins->sub == P8T_SUB && constant_number(e, ins->a, &a)) {
+        *raw = 0u - a;
+        return 1;
+    }
+    if (ins->op != P8I_BINARY || (ins->sub != P8T_ADD && ins->sub != P8T_SUB && ins->sub != P8T_MUL) ||
+        !constant_number(e, ins->a, &a) || !constant_number(e, ins->b, &b))
+        return 0;
+    *raw = ins->sub == P8T_ADD ? a + b : ins->sub == P8T_SUB ? a - b
+         : (uint32_t)(((int64_t)(int32_t)a * (int32_t)b) >> 16);
+    return 1;
+}
+
 static void val(Emitter *e, uint32_t v)
 {
     const P8Ins *ins = &INS(v);
+    uint32_t raw;
+    if ((ins->op == P8I_UNARY || ins->op == P8I_BINARY) && constant_number(e, v, &raw)) {
+        E("K%u", constant_id(e, 0, raw));
+        return;
+    }
     switch (ins->op) {
     case P8I_NIL: E("p8_k_nil"); break;
     case P8I_TRUE: E("p8_k_true"); break;
     case P8I_FALSE: E("p8_k_false"); break;
     case P8I_NUMBER: E("K%u", constant_id(e, 0, ins->a)); break;
     case P8I_STRING: E("K%u", constant_id(e, 1, node_string(e, ins->a))); break;
+    case P8I_LOAD:
+        if (e->in_place[v]) {
+            cell(e, ins->a);
+            break;
+        }
+        /* fall through */
     default: E("R[%u]", e->slot[v]); break;
     }
 }
@@ -767,6 +806,12 @@ static void ref(Emitter *e, uint32_t v)
 
 static void set(Emitter *e, uint32_t to, uint32_t from)
 {
+    const int op = INS(from).op;
+    /* already there: a value computed in the call area */
+    uint32_t raw;
+    if (e->slot[from] == to && !e->in_place[from] && !constant_number(e, from, &raw) && op != P8I_NIL && op != P8I_TRUE &&
+        op != P8I_FALSE && op != P8I_NUMBER && op != P8I_STRING)
+        return;
     E("    R[%u] = ", to);
     val(e, from);
     E(";\n");
@@ -1079,6 +1124,32 @@ static void find_branch_conditions(Emitter *e)
     }
 }
 
+static int reads(const Emitter *e, const P8Ins *ins, uint32_t v)
+{
+    const unsigned named = operands(ins->op);
+    if (((named & 1) && ins->a == v) || ((named & 2) && ins->b == v) || ((named & 4) && ins->c == v))
+        return 1;
+    for (uint32_t i = 0; i < ins->nargs; ++i)
+        if (ARG(ins, i) == v) return 1;
+    return 0;
+}
+
+/* A variable read once, with nothing that could change it in between, needs no
+ * copy in a slot of its own. */
+static void find_loads_in_place(Emitter *e)
+{
+    for (uint32_t v = 1; v < e->ir->instructions; ++v) {
+        if (INS(v).op != P8I_LOAD || e->used[v] != 1) continue;
+        for (uint32_t n = INS(v).next; n; n = INS(n).next) {
+            if (reads(e, &INS(n), v)) {
+                e->in_place[v] = 1;
+                break;
+            }
+            if (p8_ir_effects(&INS(n)) & (P8E_WRITE | P8E_CALL)) break;
+        }
+    }
+}
+
 static void emit_binary(Emitter *e, uint32_t n)
 {
     const P8Ins *ins = &INS(n);
@@ -1188,6 +1259,7 @@ static const char *const for_roles[] = { "initial value", "limit", "step" };
 
 static void emit_ins(Emitter *e, uint32_t n)
 {
+    uint32_t raw;
     const P8Ins *ins = &INS(n);
     const uint32_t d = e->slot[n];
     if (global_access(e, ins)) {
@@ -1202,8 +1274,12 @@ static void emit_ins(Emitter *e, uint32_t n)
         E("    for (int i_ = 0; i_ < nvar; i_++) R[%u + i_] = base[%u + i_];\n    top = nvar;\n",
           e->area + e->offset[n], e->params);
         break;
-    case P8I_UNARY: if (!e->in_branch[n]) emit_unary(e, n); break;
-    case P8I_BINARY: if (!e->in_branch[n]) emit_binary(e, n); break;
+    case P8I_UNARY:
+        if (!e->in_branch[n] && !constant_number(e, n, &raw)) emit_unary(e, n);
+        break;
+    case P8I_BINARY:
+        if (!e->in_branch[n] && !constant_number(e, n, &raw)) emit_binary(e, n);
+        break;
     case P8I_NEWTABLE: emit_newtable(e, n); break;
     case P8I_INDEX: case P8I_STORE: emit_access(e, n); break;
     case P8I_SETLIST: emit_setlist(e, n); break;
@@ -1220,7 +1296,7 @@ static void emit_ins(Emitter *e, uint32_t n)
         set(e, d, ins->a);
         break;
     case P8I_LOAD:
-        if (!produces_slot(e, n)) break;
+        if (e->in_place[n] || !produces_slot(e, n)) break;
         E("    R[%u] = ", d);
         cell(e, ins->a);
         E(";\n");
@@ -1272,6 +1348,34 @@ static void emit_ins(Emitter *e, uint32_t n)
     }
 }
 
+/* Whether an instruction writes the call area on its own account. */
+static int uses_call_area(const P8Ins *ins)
+{
+    return ins->op == P8I_CALL || ins->op == P8I_VARARG || ins->op == P8I_SETLIST ||
+           (ins->op == P8I_BINARY && ins->sub == P8T_CONCAT);
+}
+
+/* A value only a call reads is computed where the call wants it, when nothing
+ * on the way needs the call area. Results of calls stay out: writing one could
+ * overwrite another that is still to be picked. */
+static void place_arguments(Emitter *e, uint32_t call)
+{
+    const P8Ins *ins = &INS(call);
+    if (tuple_of(e, ins)) return;
+    for (uint32_t i = 0; i <= ins->nargs; ++i) {
+        const uint32_t v = i ? ARG(ins, i - 1) : ins->a;
+        const P8Ins *def = &INS(v);
+        if (e->used[v] != 1 || e->in_place[v] || e->in_branch[v] || def->block != ins->block ||
+            !(def->op == P8I_INDEX || def->op == P8I_UNARY || def->op == P8I_BINARY ||
+              def->op == P8I_LOAD || def->op == P8I_NEWTABLE || def->op == P8I_CLOSURE) ||
+            !produces_slot(e, v))
+            continue;
+        uint32_t n = def->next;
+        while (n && n != call && !uses_call_area(&INS(n))) n = INS(n).next;
+        if (n == call) e->slot[v] = e->area + e->offset[call] + i;
+    }
+}
+
 static void emit_function(Emitter *e, uint32_t index)
 {
     const P8IrFunction *f = &e->ir->function[index];
@@ -1285,6 +1389,7 @@ static void emit_function(Emitter *e, uint32_t index)
     FOR_BLOCKS(b) {
         for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next) {
             const P8Ins *ins = &INS(n);
+            if (ins->op == P8I_CALL) place_arguments(e, n);
             if (ins->op == P8I_CALL ||
                 ((ins->op == P8I_INDEX || ins->op == P8I_STORE) && !global_access(e, ins)))
                 e->point_of[n] = ++points;
@@ -1631,7 +1736,8 @@ int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitIn
     e->shape_of = calloc(ir->instructions, sizeof *e->shape_of);
     e->used = calloc(ir->instructions, 1);
     e->in_branch = calloc(ir->instructions, 1);
-    if (!e->used || !e->in_branch || !e->shape_of || !e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
+    e->in_place = calloc(ir->instructions, 1);
+    if (!e->in_place || !e->used || !e->in_branch || !e->shape_of || !e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
 
     e->env_table = needs_env_table(e);
     if (!e->env_table) find_globals(e);
@@ -1639,6 +1745,7 @@ int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitIn
     const unsigned warnings = scan_names(e);
     find_shapes(e);
     find_branch_conditions(e);
+    find_loads_in_place(e);
 
     FILE *functions = open_memstream(&body, &body_size);
     if (!functions) goto done;
@@ -1665,6 +1772,7 @@ done:
     free(body);
     free(e->used);
     free(e->in_branch);
+    free(e->in_place);
     free(e->shape_of);
     free(e->shape);
     free(e->key_slot);
