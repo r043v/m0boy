@@ -156,6 +156,9 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         const bool ines_pal = (header[9] & 1) != 0 && !(header[12] | header[13] | header[14] | header[15]);
         const bool pal = nes2 ? (header[12] & 3) == 1 : ines_pal;
                 std::vector<uint8_t> prg(prg_size), chr(chr_ram ? 0u : chr_size);
+        /* a copier's 512-byte trainer sits between the header and the PRG */
+        if (header[6] & 0x04)
+            file.ignore(512);
         file.read(reinterpret_cast<char*>(prg.data()), prg_size);
         if (file.gcount() != (std::streamsize)prg_size)
             throw std::runtime_error("Truncated cartridge: " + cartridge.string());
@@ -204,7 +207,10 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                << "#define NES_CHR_SIZE " << (chr_ram ? 8192u : chr_size) << "u\n"
                << "#define NES_CHR_RAM " << (chr_ram ? 1 : 0) << "\n"
                << "#define NES_VERTICAL_MIRROR " << (header[6] & 1) << "\n"
-               << "#define NES_NO_PRG_RAM " << (o.scout || (header[6] & 0x02) || mapper == 1 || mapper == 4 ? 0 : 1) << "\n"
+               /* the 8 KiB at $6000 without a battery: only the small devices
+                * do without it */
+               << "#define NES_NO_PRG_RAM " << ((o.target == TargetId::meta || pokitto) && !o.scout &&
+                                                !(header[6] & 0x02) && mapper != 1 && mapper != 4 ? 1 : 0) << "\n"
                << "#define NES_BATTERY " << ((header[6] & 0x02) ? 1 : 0) << "\n"
                << "#define NES_PAL " << (pal ? 1 : 0) << "\n"
                << "/* the panel's byte order: the META's SPI takes the high byte first */\n"

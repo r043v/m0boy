@@ -774,6 +774,115 @@ def axrom(work):
     return reference
 
 
+def unrom_window_switch(work):
+    """bank switches by indexed and (zp),Y stores run from the $8000 window:
+    the bytes under the program counter change, so the recompiled region
+    has to leave; a 512-byte trainer precedes the PRG and is skipped"""
+    fixed, labels = assemble("""
+reset:
+    sei
+    cld
+    ldx #$FF
+    txs
+    lda #$00
+    sta $20
+    sta $21
+    sta $22
+    sta $23
+    sta $24
+    sta $30
+    lda #$C0
+    sta $31           ; ($30) -> $C000
+main:
+    inc $24           ; every other pass stays in bank 0
+    lda $24
+    and #$01
+    sta $24
+    lda #$00
+    sta $FFF0
+    jsr $8000
+    lda #$00
+    sta $FFF0
+    jsr $8100
+    jmp main
+irq:
+    rti
+""", origin=0xC000)
+
+    def switcher(store, counter):
+        code, _ = assemble(f"""
+entry:
+    lda $24
+    ldx #$00
+    ldy #$00
+    {store}
+    inc {counter}
+    rts
+""")
+        return code
+
+    banks = []
+    for first, second in (("$20", "$22"), ("$21", "$23")):
+        page = bytearray(b"\xEA" * 16384)
+        for at, code in ((0, switcher("sta $FFF0,x", first)), (0x100, switcher("sta ($30),y", second))):
+            page[at:at + len(code)] = code
+        banks.append(bytes(page))
+    page = bytearray(fixed.ljust(16384, b"\xEA"))
+    page[-6:] = bytes([labels["irq"] & 0xFF, labels["irq"] >> 8, 0x00, 0xC0,
+                       labels["irq"] & 0xFF, labels["irq"] >> 8])
+    rom = work / "unrom-window.nes"
+    # flags 6 = $24: mapper 2, trainer
+    rom.write_bytes(bytes([0x4E, 0x45, 0x53, 0x1A, 4, 0, 0x24, 0x00] + [0] * 8) + bytes(512)
+                    + banks[0] + banks[1] + banks[1] + bytes(page))
+    frames = ("--frames", "30")
+    coverage = work / "window.cov"
+    interp = project(rom, work / "window-interp", "--nes-interp")
+    reference = run_hash(run(interp, *frames, "--coverage", coverage))
+    precise = project(rom, work / "window-precise", "--meta-precise", "--coverage", coverage)
+    native = run_hash(run(precise, *frames))
+    assert native == reference, f"bank switch from the window: precise {native} != interpreter {reference}"
+    plain = work / "unrom-window-plain.nes"
+    data = rom.read_bytes()
+    plain.write_bytes(data[:6] + b"\x20" + data[7:16] + data[16 + 512:])
+    untrained = run_hash(run(project(plain, work / "window-plain", "--nes-interp"), *frames))
+    assert untrained == reference, f"the trainer shifted the PRG: {reference} != {untrained}"
+
+
+def prg_ram(work):
+    """an NROM cartridge without a battery still has its PRG-RAM on the PC:
+    the backdrop is red when $6000 reads back what was stored"""
+    code, labels = assemble("""
+reset:
+    sei
+    cld
+    lda #$5A
+    sta $6000
+    ldx #$16
+    lda $6000
+    cmp #$5A
+    beq show
+    ldx #$12
+show:
+    lda #$3F
+    sta $2006
+    lda #$00
+    sta $2006
+    stx $2007
+    lda #$08
+    sta $2001
+idle:
+    jmp idle
+""", origin=0xC000)
+    page = bytearray(code.ljust(16384, b"\xEA"))
+    page[-6:] = bytes([labels["idle"] & 0xFF, labels["idle"] >> 8, 0x00, 0xC0,
+                       labels["idle"] & 0xFF, labels["idle"] >> 8])
+    rom = work / "prgram.nes"
+    rom.write_bytes(bytes([0x4E, 0x45, 0x53, 0x1A, 1, 0, 0x00, 0x00] + [0] * 8) + bytes(page))
+    run(project(rom, work / "prgram", "--meta-precise"), "--frames", "10", "--ppm", work / "prgram.ppm")
+    px = (work / "prgram.ppm").read_bytes().split(b"\n255\n", 1)[1][:3]
+    assert px[0] > 150 and px[2] < 100, f"PRG-RAM did not read back: {tuple(px)}"
+
+
 def mmc1_write(register):
     """A into an MMC1 register, a bit at a time"""
     return "".join(f"    sta {register}\n    lsr a\n" for _ in range(4)) + f"    sta {register}\n"
@@ -1043,6 +1152,8 @@ def main():
     h = picture(work)
     r = recompiler(work)
     u = unrom(work)
+    unrom_window_switch(work)
+    prg_ram(work)
     cnrom(work)
     axrom(work)
     mmc1(work)

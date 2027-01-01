@@ -428,6 +428,16 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
             if (m == Mode::abs) return "ram_[" + hex(w & 0x7FFu, 3) + "] = " + value + ";";
             return "ram_[" + at + " & 0x7FFu] = " + value + ";";
         }
+        /* a mapper write moves the code under the program counter (set
+         * before the early returns: a (zp),Y store may be that write) */
+        const bool may_map = m == Mode::izx || m == Mode::izy ||
+            ((m == Mode::abs || m == Mode::absx || m == Mode::absy) && w + 0xFFu >= 0x8000u);
+        if (may_map && moves_code())
+            bank_check = "if (" + moved(in.bank) + ") { pc_ = " + hex(in.next) + "; goto out; }";
+        /* UxROM: an indexed store from the switchable window leaves too (the
+         * absolute one is handled with the constant addresses below) */
+        else if (may_map && banked() && m != Mode::abs && in.bank != BANK_FIXED)
+            bank_check = "{ pc_ = " + hex(in.next) + "; goto out; }";
         if ((m == Mode::absx || m == Mode::absy) && (w < 0x8000u)) {
             const std::string r = m == Mode::absx ? "x" : "y";
             const std::string dummy = "(void)nes_gen_rd((uint16_t)(" + hex(w & 0xFF00u) +
@@ -438,10 +448,6 @@ bool NesPlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool, bo
             const std::string dummy = "(void)nes_gen_rd((uint16_t)((p_ & 0xFF00u) | ((p_ + y) & 0xFFu))); ";
             return dummy + "nes_gen_wr(" + at + ", " + value + ");";
         }
-        if (moves_code() && (m == Mode::izx || m == Mode::izy ||
-                          ((m == Mode::abs || m == Mode::absx || m == Mode::absy) && w + 0xFFu >= 0x8000u)))
-            /* a mapper write moves the code under the program counter */
-            bank_check = "if (" + moved(in.bank) + ") { pc_ = " + hex(in.next) + "; goto out; }";
         if (m == Mode::abs && w >= 0x8000u) {
             if (moves_code()) return "nes_bus_write(" + hex(w) + ", " + value + ");";
             if (banked()) {
