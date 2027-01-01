@@ -37,6 +37,8 @@ typedef struct M0Machine {
     /* Streams the machine through io, between two frames: the same blocks in the
      * same order to save (load 0) and to load.  NULL: no save states yet. */
     void (*state_io)(M0StateIo io, void *ctx, int load);
+    /* the loaded cartridge's frame duration, when it differs from frame_ns (PAL); NULL: frame_ns */
+    unsigned (*loaded_frame_ns)(void);
 } M0Machine;
 
 /* M0_* bit -> console bit, for map_pad */

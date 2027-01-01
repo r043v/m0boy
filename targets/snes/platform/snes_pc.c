@@ -215,7 +215,7 @@ int main(int argc, char **argv) {
     static uint32_t pixels[224 * 256];
     int16_t *captured = 0;
     size_t captured_n = 0, captured_cap = 0;
-    pc.nominal_hz = 60.0988; /* NTSC */
+    pc.nominal_hz = machine.pal ? 50.007 : 60.0988;
     while (running && (!limit || machine.frames < limit)) {
         pc_frontend_poll(&pc, 1);
         pc_frontend_states(&pc, argv[0], "snes", snes_state_io);

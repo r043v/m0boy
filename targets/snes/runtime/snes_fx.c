@@ -280,6 +280,7 @@ static void fx_ins_stop(void) {
     if (!(fx->cfgr & 0x80)) {
         fx->sfr |= FX_IRQ;
         machine.fx_irq = 1; /* the CPU's IRQ line rises */
+        machine.cpu.irq_line = 1; /* now, not at the next line boundary */
     }
     fx->sfr &= (uint16_t)~FX_G;
     fx->pipeline = 0x01; /* nop */

@@ -140,7 +140,8 @@ int m0boy_play(int argc, char **argv) {
         if (m->state_io) pc_frontend_states(&pc, rom_path, m->id, m->state_io);
         m->run_frame(m->map_pad(pc_frontend_buttons(&pc)) | pc_input_keys(&script, frame));
         /* the fraction of a sample carries over, so the rate is exact */
-        samples_due += (uint64_t)m->audio_rate * m->frame_ns;
+        const unsigned frame_ns = m->loaded_frame_ns ? m->loaded_frame_ns() : m->frame_ns;
+        samples_due += (uint64_t)m->audio_rate * frame_ns;
         unsigned count = (unsigned)(samples_due / 1000000000u);
         samples_due %= 1000000000u;
         if (count > sizeof pcm / sizeof *pcm / 2) count = sizeof pcm / sizeof *pcm / 2;
@@ -154,7 +155,7 @@ int m0boy_play(int argc, char **argv) {
             deadline_ns = SDL_GetTicks64() * 1000000u;
             continue;
         }
-        deadline_ns += m->frame_ns;
+        deadline_ns += frame_ns;
         const uint64_t now_ns = SDL_GetTicks64() * 1000000u;
         if (deadline_ns > now_ns) SDL_Delay((uint32_t)((deadline_ns - now_ns) / 1000000u));
         else if (now_ns - deadline_ns > 100000000u) deadline_ns = now_ns;
