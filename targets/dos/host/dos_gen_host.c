@@ -4,6 +4,8 @@
  * the shared dos_x86 interpreter.  --interp forces the interpreter oracle and
  * --ram-dump/--ppm give the RAM and VGA mode 13h image.  M0_COVERAGE=... writes
  * the interpreted instruction heads in deepeel's coverage v1 format.
+ * M0_RAMCODE=... writes the interpreted heads whose bytes are not the file's
+ * (unpacked or rewritten code), with those bytes, for m0recomp --coverage.
  * --capture F records the machine (DRP1 stream, `desync ingest`) every
  * --capture-every instructions, in deepeel's DOS `cpu` and `ram` layout.
  * --video opens the common PC window (dos_window.c). */
@@ -180,6 +182,14 @@ int main(int argc, char **argv) {
         "# deepeel dos coverage v1: bank offset flags(1=exec,4=speculative,8=data,"
         "16=suspect,32=start) hits run\n";
     const int cov_report = m0_cov_on(cov_header);
+    const char *ramcode_path = getenv("M0_RAMCODE");
+    FILE *ramcode = ramcode_path ? fopen(ramcode_path, "w") : NULL;
+    uint8_t *ramcode_seen = ramcode ? calloc(RAM_SIZE / 8u, 1) : NULL;
+    if (ramcode_path && !ramcode_seen) {
+        fprintf(stderr, "dos_gen_host: cannot write %s\n", ramcode_path);
+        return 1;
+    }
+    if (ramcode) fputs("# m0 dos ramcode v1: address bytes\n", ramcode);
     uint64_t step = 0, capture_at = 0;
     FILE *capture = NULL;
     if (capture_path) {
@@ -235,6 +245,16 @@ int main(int argc, char **argv) {
                     m0_cov_add(off, "%x %x 21 1 1", (unsigned)(off >> 14), (unsigned)off);
             }
         }
+        if (!cpu.halted && ramcode) {
+            const uint32_t pc = cpu.seg[X86_CS].base + cpu.eip;
+            if (pc <= RAM_SIZE - 15u && !(ramcode_seen[pc >> 3] & 1u << (pc & 7)) &&
+                (source[pc] >= dos_program_size || ram[pc] != dos_program[source[pc]])) {
+                ramcode_seen[pc >> 3] |= (uint8_t)(1u << (pc & 7));
+                fprintf(ramcode, "%x ", (unsigned)pc);
+                for (unsigned i = 0; i < 15; ++i) fprintf(ramcode, "%02x", ram[pc + i]); /* the longest x86 */
+                fputc('\n', ramcode);
+            }
+        }
         result = dos_x86_execute(&cpu, &bus, NULL);
         if (result != DOS_X86_OK) break;
         ++step;
@@ -243,6 +263,8 @@ int main(int argc, char **argv) {
 #endif
     }
     if (capture) fclose(capture);
+    if (ramcode) fclose(ramcode);
+    free(ramcode_seen);
 #ifdef DOS_HOST_SDL
     if (host.audio) SDL_CloseAudioDevice(host.audio);
     host.audio = 0;

@@ -141,6 +141,42 @@ def timer(cli, work):
     assert ticks == 5 and irqs == 5, (ticks, irqs)
 
 
+def packed_program():
+    """A COM whose payload is ciphered in the file and unpacked 64 KiB higher, like a packed program."""
+    payload = bytes.fromhex("b9d007 31db"            # cx = 2000, bx = 0
+                            "01cb 2eff068000 e2f7"   # add bx,cx ; inc word cs:[80h] ; loop
+                            "2e891e8200 b8004c cd21")
+    stub = bytearray.fromhex("8cc8 050010 8ec0 be0000 31ff b9 0000 fc"
+                             "ac 345a aa e2fa"       # unpack
+                             "06 31c0 50 cb")        # retf to the copy
+    struct.pack_into("<H", stub, 8, 0x100 + len(stub))
+    struct.pack_into("<H", stub, 13, len(payload))
+    return bytes(stub) + bytes(b ^ 0x5a for b in payload)
+
+
+def packed(cli, work):
+    root = work / "packed"
+    root.mkdir()
+    exe = root / "PACKED.COM"
+    exe.write_bytes(packed_program())
+    os.chdir(root)
+    _, plain = build(cli, root / "plain", exe)
+    cov, ramcode = root / "packed.cov", root / "packed.ram"
+    run(plain, "--steps", 100000, env=dict(ENV, M0_COVERAGE=str(cov), M0_RAMCODE=str(ramcode)))
+    assert len(ramcode.read_text().splitlines()) == 9, ramcode.read_text()   # the payload's 8 heads
+    _, native = build(cli, root / "native", exe, "--coverage", cov, "--coverage", ramcode)
+    for steps in (1, 7, 100, 1001, 100000):
+        ram_n, ram_i = root / f"n{steps}.bin", root / f"i{steps}.bin"
+        out_n = run(native, "--steps", steps, "--ram-dump", ram_n)
+        out_i = run(native, "--steps", steps, "--interp", "--ram-dump", ram_i)
+        assert summary(out_n) == summary(out_i), f"packed steps {steps}: native != interp\n{out_n}\n{out_i}"
+        assert ram_n.read_bytes() == ram_i.read_bytes(), f"packed steps {steps}: RAM differs"
+    assert struct.unpack_from("<2H", (root / "i100000.bin").read_bytes(), 0x20080) == (2000, 2001000 & 0xffff)
+    left = root / "left.ram"
+    run(native, "--steps", 100000, env=dict(ENV, M0_RAMCODE=str(left)))
+    assert len(left.read_text().splitlines()) <= 3, left.read_text()   # the translated payload runs
+
+
 def build(cli, project, exe, *extra):
     out = run(cli, exe, "--system", "dos", "--target", "desktop", "--output-prefix", "real",
               "-o", project, *extra)
@@ -155,6 +191,7 @@ def main():
     cli = Path(sys.argv[1])
     work = Path(tempfile.mkdtemp(prefix="dos_real_"))
     try:
+        packed(cli, work)
         timer(cli, work)
         for name, data in (("REAL.COM", program(0x100, False)[0]), ("REAL.EXE", build_mz())):
             root = work / name.replace(".", "_")

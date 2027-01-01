@@ -10,6 +10,7 @@
 #include "m0boy/deepeel_cov.h"
 #include "m0boy/dos_emitter.h"
 #include "m0boy/console_project.h"
+#include <cstdio>
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -257,12 +258,36 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
          * file offsets, mapped to the loaded guest addresses. */
         std::set<uint32_t> starts;
         std::set<uint32_t> executed;
+        /* code the program built in RAM: the host's M0_RAMCODE records */
+        std::vector<uint8_t> patched;
         for (const auto& path : o.coverage) {
             std::ifstream cov(path);
             if (!cov) { error = "Cannot read coverage file: " + path.string(); return false; }
             std::string head;
             std::getline(cov, head);
             if (!head.empty() && head.back() == '\r') head.pop_back();
+            if (head.rfind("# m0 dos ramcode v1", 0) == 0) {
+                for (std::string line; std::getline(cov, line);) {
+                    unsigned at = 0;
+                    char hex[31] = {};
+                    if (std::sscanf(line.c_str(), "%x %30[0-9a-f]", &at, hex) != 2 || std::strlen(hex) != 30 ||
+                        at > 0x100000u - 15u) {
+                        error = path.string() + ": bad ramcode line: " + line;
+                        return false;
+                    }
+                    if (loaded.mem.size() < at + 15u) loaded.mem.resize(at + 15u, 0);
+                    if (patched.size() < at + 15u) patched.resize(at + 15u, 0);
+                    /* the first record of a byte wins; the entry guards compare
+                     * the bytes, so another version stays with the interpreter */
+                    for (unsigned k = 0; k < 15; ++k) {
+                        if (patched[at + k]) continue;
+                        loaded.mem[at + k] = (uint8_t)std::stoul(std::string(hex + 2 * k, 2), nullptr, 16);
+                        patched[at + k] = 1;
+                    }
+                    starts.insert(at);
+                }
+                continue;
+            }
             if (!m0boy::deepeel::is_cov_header(head)) {
                 error = path.string() + ": not a deepeel coverage v1 file";
                 return false;
