@@ -108,12 +108,22 @@ static void micro_dma(void) {
     machine.ram[0x100] = 0x5A;
     ngp_test_int_hdma(NGP_INT_TIMER0, 0x10);
     CHECK(machine.ram[0x200] == 0x5A && machine.dma_c[0] == 0xFFFF);
+    /* under DI (mask 7) the request is held, and EI grants one transfer */
+    boot();
+    machine.hdma_vector[0] = 0x10;
+    machine.dma_c[0] = 5; machine.dma_m[0] = 0x14;
+    machine.cpu.sr |= 0x7000;
+    ngp_test_int_hdma(NGP_INT_TIMER0, 0x10);
+    ngp_test_int_hdma(NGP_INT_TIMER0, 0x10);
+    CHECK(machine.dma_c[0] == 5 && ngp_read(0x7C) == 0x10);
+    RUN(1, 0x06, 0x00);                            /* EI 0 */
+    CHECK(machine.dma_c[0] == 4 && machine.dma_s[0] == 1 && !machine.int_pending[NGP_INT_TIMER0]);
     /* the end interrupt obeys INTETC01 and the mask */
     boot();
     vector(NGP_INT_DMA0, 0x4100);
     machine.hdma_vector[0] = 0x10;
     machine.dma_c[0] = 1; machine.dma_m[0] = 0x14; /* count only */
-    machine.cpu.sr |= 0x7000;                      /* DI */
+    machine.cpu.sr |= 0x6000;                      /* mask 6: micro-DMA only */
     ngp_write(0x79, 0x03);
     machine.cpu.pc = 0x4000;
     ngp_test_int_hdma(NGP_INT_TIMER0, 0x10);
@@ -126,7 +136,7 @@ static void micro_dma(void) {
 /* matches of timer `t` over a second, counted by a micro-DMA channel */
 static uint32_t matches(unsigned t, uint8_t mode, uint8_t threshold) {
     boot();
-    machine.cpu.sr |= 0x7000;
+    machine.cpu.sr |= 0x6000;   /* the micro-DMA still runs */
     ngp_write(0x22 + (t < 2 ? t : t + 2), threshold);
     ngp_write(t < 2 ? 0x24 : 0x28, (uint8_t)(mode << ((t & 1) * 2)));
     ngp_write(0x20, (uint8_t)(0x80 | (1u << t)));

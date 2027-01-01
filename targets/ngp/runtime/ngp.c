@@ -135,6 +135,27 @@ static const struct { uint8_t index, reg, nibble; } sources[] = {
     { NGP_INT_DMA2, 0xA, 0 },   { NGP_INT_DMA3, 0xA, 1 },
 };
 
+/* A micro-DMA request is a level 6 one: the CPU grants it unless its mask is 7
+ * (DI, or an interrupt routine of level 6), and keeps it until then.  The
+ * latch is bit 7 of the channel's DMAxV, which holds five bits. */
+#define DMA_REQUEST 0x80u
+
+static void dma_update(unsigned channel);
+
+static int dma_requested(void) {
+    uint32_t v;
+    memcpy(&v, machine.hdma_vector, sizeof v);
+    return (v & 0x80808080u) != 0;
+}
+
+static void dma_service(void) {
+    for (unsigned i = 0; i < 4; i++)
+        if ((machine.hdma_vector[i] & DMA_REQUEST) && ((machine.cpu.sr >> 12) & 7) != 7) {
+            machine.hdma_vector[i] &= (uint8_t)~DMA_REQUEST;
+            dma_update(i);
+        }
+}
+
 void ngp_check_pending(void) {
     static M0_TL struct { uint64_t pending[3], prio; unsigned mask; } quiet;
     _Static_assert(sizeof machine.int_prio >= sizeof quiet.prio, "int_prio");
@@ -142,6 +163,7 @@ void ngp_check_pending(void) {
     unsigned i;
     /* HALT ends on an accepted interrupt, so a halted CPU still scans; a faulted one stays stopped */
     if (machine.cpu.fault) return;
+    if (dma_requested()) dma_service();
     {   /* nearly always nothing is pending: three words say so */
         uint64_t any[3];
         _Static_assert(sizeof machine.int_pending == sizeof any, "int_pending");
@@ -223,11 +245,15 @@ static void dma_update(unsigned channel) {
 /* a hardware IRQ source fires: it either starts a micro-DMA channel whose
  * start vector names it (the vector numbers are the hardware IRQ numbers:
  * 0x0B V-INT, 0x0C Z80, 0x10-0x13 timers, 0x18/0x19 serial), or raises the
- * software interrupt */
+ * software interrupt; the transfer waits for the CPU to grant it */
 void ngp_test_int_hdma(unsigned index, uint8_t vector) {
     unsigned i;
     for (i = 0; i < 4; i++)
-        if (machine.hdma_vector[i] == vector) { dma_update(i); return; }
+        if ((machine.hdma_vector[i] & ~DMA_REQUEST) == vector) {
+            machine.hdma_vector[i] |= DMA_REQUEST;
+            dma_service();
+            return;
+        }
     ngp_set_int(index, 1);
 }
 
@@ -388,7 +414,7 @@ static uint8_t io_read(uint32_t addr) {
         case 0x77:
             return (uint8_t)((machine.int_pending[NGP_INT_RX0] ? 0x08 : 0) |
                              (machine.int_pending[NGP_INT_TX0] ? 0x80 : 0));
-        case 0x7C: case 0x7D: case 0x7E: case 0x7F: return machine.hdma_vector[addr - 0x7C];
+        case 0x7C: case 0x7D: case 0x7E: case 0x7F: return machine.hdma_vector[addr - 0x7C] & 0x1F;
         case 0x91: case 0x92: case 0x93: case 0x94:
         case 0x95: case 0x96: case 0x97: return machine.rtc_latch[addr - 0x91];
         case 0xA0: return ngp_psg_read_right();
@@ -436,10 +462,10 @@ static void io_write(uint32_t addr, uint8_t v) {
             }
             ngp_check_pending();
             return;
-        case 0x7C: machine.hdma_vector[0] = v; return;
-        case 0x7D: machine.hdma_vector[1] = v; return;
-        case 0x7E: machine.hdma_vector[2] = v; return;
-        case 0x7F: machine.hdma_vector[3] = v; return;
+        case 0x7C: machine.hdma_vector[0] = v & 0x1F; return;
+        case 0x7D: machine.hdma_vector[1] = v & 0x1F; return;
+        case 0x7E: machine.hdma_vector[2] = v & 0x1F; return;
+        case 0x7F: machine.hdma_vector[3] = v & 0x1F; return;
         case 0xA0: if (machine.chip_enabled) ngp_psg_write_right(v); return;
         case 0xA1: if (machine.chip_enabled) ngp_psg_write_left(v); return;
         case 0xA2: ngp_dac_write_left(v); return;
@@ -602,9 +628,10 @@ M0_TL ngp_rt_t ngp_rt;
 /* would ngp_check_pending take something now? */
 static int irq_takeable(void) {
     uint64_t any[3];
+    const unsigned mask = (machine.cpu.sr >> 12) & 7;
+    if (mask != 7 && dma_requested()) return 1;
     memcpy(any, machine.int_pending, sizeof any);
     if (!(any[0] | any[1] | any[2])) return 0;
-    const unsigned mask = (machine.cpu.sr >> 12) & 7;
     for (unsigned i = 0; i < sizeof sources / sizeof *sources; i++) {
         const unsigned raw = (machine.int_prio[sources[i].reg] >> (sources[i].nibble * 4)) & 7;
         if (machine.int_pending[sources[i].index] && raw && raw != 7 && mask <= raw) return 1;
