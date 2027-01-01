@@ -95,6 +95,7 @@ struct ngp_t {
     uint8_t timer_threshold[4];
     uint32_t timer_clock[4];        /* sub-counter, CPU ticks */
     uint32_t timer_hint;            /* ticks accumulated towards the next line */
+    uint32_t dma_stall;             /* ticks the micro-DMA took from the CPU, billed at the next tick */
     uint8_t timer0_tick, timer2_tick; /* chain flags */
     /* interrupt controller */
     uint8_t int_prio[0xB];          /* 0x70-0x7A, two levels a byte */

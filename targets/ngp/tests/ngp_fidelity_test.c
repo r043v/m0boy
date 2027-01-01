@@ -108,6 +108,14 @@ static void micro_dma(void) {
     machine.ram[0x100] = 0x5A;
     ngp_test_int_hdma(NGP_INT_TIMER0, 0x10);
     CHECK(machine.ram[0x200] == 0x5A && machine.dma_c[0] == 0xFFFF);
+    CHECK(machine.dma_stall == 16);                 /* 8 states */
+    machine.dma_s[0] = 0x200000; machine.dma_d[0] = 0x4201; machine.dma_m[0] = 0x09; /* a word, cartridge to odd RAM */
+    machine.dma_stall = 0;
+    ngp_test_int_hdma(NGP_INT_TIMER0, 0x10);
+    CHECK(machine.dma_stall == 24);
+    const uint64_t before = machine.cyc;
+    ngp_tick(2);
+    CHECK(machine.cyc - before == 26 && !machine.dma_stall);
     /* under DI (mask 7) the request is held, and EI grants one transfer */
     boot();
     machine.hdma_vector[0] = 0x10;
@@ -143,7 +151,8 @@ static uint32_t matches(unsigned t, uint8_t mode, uint8_t threshold) {
     machine.hdma_vector[0] = (uint8_t)(0x10 + t);
     machine.dma_m[0] = 0x14;
     machine.dma_c[0] = 0;
-    for (uint32_t done = 0; done < 6144000; done += 8) {
+    const uint64_t start = machine.cyc;     /* the transfers' own time counts too */
+    while (machine.cyc - start < 6144000) {
         machine.v_int = 0;
         ngp_tick(8);
     }

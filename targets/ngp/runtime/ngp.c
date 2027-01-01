@@ -241,6 +241,14 @@ void ngp_check_pending(void) {
 
 /* ---- micro-DMA -------------------------------------------------------------- */
 
+/* A transfer takes 8 states (12 for four bytes), 2 more for each address on the 8-bit cartridge bus or unaligned;
+ * a state is two CPU clocks. */
+static uint32_t dma_side_ticks(uint32_t addr, unsigned size) {
+    addr &= 0xFFFFFF;
+    const int cartridge = (addr >= 0x200000 && addr < 0x400000) || (addr >= 0x800000 && addr < 0xA00000);
+    return cartridge || (size && (addr & 1)) ? 4u : 0u;
+}
+
 static void dma_update(unsigned channel) {
     const uint8_t mode = (uint8_t)((machine.dma_m[channel] & 0x1C) >> 2);
     const uint8_t size = (uint8_t)(machine.dma_m[channel] & 3);
@@ -248,6 +256,8 @@ static void dma_update(unsigned channel) {
     const unsigned width = size == 0 ? 1u : size == 1 ? 2u : 4u;
     if (mode == 2 || mode == 3) ngp_trace_dma(machine.dma_s[channel], width);   /* the source walks: the bytes the hardware read */
 #endif
+    machine.dma_stall += (size >= 2 ? 24u : 16u) +
+        (mode > 4 ? 0u : dma_side_ticks(machine.dma_s[channel], size) + dma_side_ticks(machine.dma_d[channel], size));
     switch (mode) {
         case 0: /* destination INC, I/O to memory */
             if (size == 0) { ngp_write(machine.dma_d[channel], ngp_read(machine.dma_s[channel])); machine.dma_d[channel] += 1; }
@@ -410,6 +420,8 @@ static inline void timer_3(uint32_t ticks) {
 }
 
 void ngp_tick(uint32_t ticks) {
+    ticks += machine.dma_stall;
+    machine.dma_stall = 0;
     machine.cyc += ticks;
     machine.timer_hint += ticks;
     while (machine.timer_hint >= NGP_LINE_TICKS) {
@@ -715,7 +727,7 @@ static void timer_due(unsigned t, uint32_t rate, uint32_t *due) {
 /* ticks until ngp_tick does more than count: the next line, the next timer
  * step; 0: the next instruction must be ticked for real */
 static uint32_t hard_due(void) {
-    if (irq_takeable() || machine.timer_hint >= NGP_LINE_TICKS) return 0;
+    if (irq_takeable() || machine.dma_stall || machine.timer_hint >= NGP_LINE_TICKS) return 0;
     uint32_t due = NGP_LINE_TICKS - machine.timer_hint;
     const unsigned trun = machine.trun;
     if (trun & 0x01) {
@@ -792,8 +804,8 @@ int ngp_rt_event(int32_t left, uint32_t ticks, uint32_t next) {
         sound_time(acc);
         ngp_check_pending();
         ngp_rt.hard -= acc;
-        /* another source is left to take: at the next instruction */
-        if (irq_takeable()) ngp_rt.hard = 0;
+        /* another source is left to take, or a transfer to bill: at the next instruction */
+        if (irq_takeable() || machine.dma_stall) ngp_rt.hard = 0;
         set_limit();
     } else {                          /* this instruction's own tick */
         flush(acc - ticks);
