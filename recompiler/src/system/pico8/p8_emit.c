@@ -93,6 +93,8 @@ typedef struct {
     uint32_t *offset;      /* CALL, VARARG: where in the call area an open tuple is */
     uint8_t *expanded;     /* VARARG: consumed as an open tuple */
     uint8_t *role;         /* FORNUM: initial, limit or step */
+    uint8_t *used;         /* operand count of a value, saturating at 2 */
+    uint8_t *in_branch;    /* a condition written in the "if" that reads it */
 
     /* the function being written */
     uint32_t function;
@@ -901,6 +903,45 @@ static void cover(Emitter *e, uint32_t end)
     E("    if (R + %u + top > p8_top) p8_top = R + %u + top;\n", end, end);
 }
 
+/* A call of a built-in the cartridge never redefines, on arguments of the
+ * expected kind: the C operation in line, the plain call for anything else. */
+static const struct { const char *name, *function; uint32_t args; } inline_natives[] = {
+    { "count", NULL, 1 }, /* a table: its length */
+    { "abs", "fix32_abs", 1 }, { "flr", "fix32_flr", 1 },
+    { "max", "fix32_max", 2 }, { "min", "fix32_min", 2 },
+};
+enum { INLINE_NATIVES = sizeof inline_natives / sizeof *inline_natives };
+
+static int inline_native(Emitter *e, const P8Ins *ins)
+{
+    const P8Ins *callee = &INS(ins->a);
+    if (tuple_of(e, ins) || callee->op != P8I_INDEX || !global_access(e, callee)) return -1;
+    const uint32_t node = INS(callee->b).a;
+    const Global *g = global_named(e, e->tree->pool + NODE(node).value, NODE(node).size);
+    if (g->native < 0 || g->set) return -1;
+    for (int i = 0; i < INLINE_NATIVES; ++i)
+        if (ins->nargs == inline_natives[i].args && strlen(inline_natives[i].name) == g->size &&
+            !memcmp(inline_natives[i].name, g->name, g->size))
+            return i;
+    return -1;
+}
+
+/* Opens the "if" of the inline form; the plain call goes in its "else". */
+static void emit_inline_native(Emitter *e, int native, uint32_t at)
+{
+    const char *function = inline_natives[native].function;
+    if (!function) {
+        E("    if (R[%u].t == P8_TAB) { p8_len_p(&R[%u], &R[%u]);", at + 1, at, at + 1);
+    } else if (inline_natives[native].args == 1) {
+        E("    if (R[%u].t == P8_NUM) { R[%u].u.n = %s(R[%u].u.n); R[%u].t = P8_NUM;",
+          at + 1, at, function, at + 1, at);
+    } else {
+        E("    if (R[%u].t == P8_NUM && R[%u].t == P8_NUM) { R[%u].u.n = %s(R[%u].u.n, R[%u].u.n); R[%u].t = P8_NUM;",
+          at + 1, at + 2, at, function, at + 1, at + 2, at);
+    }
+    E(" top = 1; }\n    else\n");
+}
+
 static void emit_call(Emitter *e, uint32_t n)
 {
     const P8Ins *ins = &INS(n);
@@ -913,8 +954,12 @@ static void emit_call(Emitter *e, uint32_t n)
         if (fixed) E("    top += %u;\n", fixed);
         cover(e, at + 1);
     }
-    if (e->resumable) E("r%u:\n", e->point_of[n]);
-    E("    { const int n_ = p8_call(&R[%u], ", at);
+    const int native = inline_native(e, ins);
+    if (native >= 0) emit_inline_native(e, native, at);
+    E("    {\n");
+    /* a resumption enters the plain call, past the test of the inline form */
+    if (e->resumable) E("r%u:;\n", e->point_of[n]);
+    E("      const int n_ = p8_call(&R[%u], ", at);
     if (from) E("top");
     else E("%u", fixed);
     E(");");
@@ -974,20 +1019,78 @@ static void emit_unary(Emitter *e, uint32_t n)
     E(");\n");
 }
 
+/* A comparison, loop test or "not": yields a truth value and nothing else. */
+static int is_condition(const P8Ins *ins)
+{
+    if (ins->op == P8I_FORTEST || ins->op == P8I_FORMORE) return 1;
+    if (ins->op == P8I_UNARY) return ins->sub == P8T_NOT;
+    return ins->op == P8I_BINARY &&
+           (ins->sub == P8T_EQ || ins->sub == P8T_NE || ins->sub == P8T_LT ||
+            ins->sub == P8T_LE || ins->sub == P8T_GT || ins->sub == P8T_GE);
+}
+
+/* The C expression of a condition. */
+static void condition(Emitter *e, uint32_t n)
+{
+    const P8Ins *ins = &INS(n);
+    if (ins->op == P8I_FORTEST || ins->op == P8I_FORMORE) {
+        E("%s(", ins->op == P8I_FORTEST ? "for_test" : "for_more");
+        val(e, ins->a);
+        E(".u.n, ");
+        val(e, ins->b);
+        E(".u.n, ");
+        val(e, ins->c);
+        E(".u.n)");
+        return;
+    }
+    if (ins->op == P8I_UNARY) {
+        E("!P8_TRUTHY(");
+        val(e, ins->a);
+        E(")");
+        return;
+    }
+    const int swap = ins->sub == P8T_GT || ins->sub == P8T_GE;
+    const char *helper = ins->sub == P8T_EQ || ins->sub == P8T_NE ? "p8_eqi_p"
+                       : ins->sub == P8T_LT || ins->sub == P8T_GT ? "p8_lti_p" : "p8_lei_p";
+    E("%s%s(", ins->sub == P8T_NE ? "!" : "", helper);
+    ref(e, swap ? ins->b : ins->a);
+    E(", ");
+    ref(e, swap ? ins->a : ins->b);
+    E(")");
+}
+
+/* A condition that only the next branch reads needs no boolean value. */
+static void find_branch_conditions(Emitter *e)
+{
+    for (uint32_t n = 1; n < e->ir->instructions; ++n) {
+        const P8Ins *ins = &INS(n);
+        const unsigned named = operands(ins->op);
+        const uint32_t value[3] = { ins->a, ins->b, ins->c };
+        for (unsigned i = 0; i < 3; ++i)
+            if ((named >> i & 1) && e->used[value[i]] < 2) ++e->used[value[i]];
+        for (uint32_t i = 0; i < ins->nargs; ++i)
+            if (e->used[ARG(ins, i)] < 2) ++e->used[ARG(ins, i)];
+    }
+    for (uint32_t n = 1; n < e->ir->instructions; ++n) {
+        const uint32_t next = INS(n).next;
+        if (next && INS(next).op == P8I_BRANCH && INS(next).a == n && e->used[n] == 1 &&
+            is_condition(&INS(n)))
+            e->in_branch[n] = 1;
+    }
+}
+
 static void emit_binary(Emitter *e, uint32_t n)
 {
     const P8Ins *ins = &INS(n);
     const uint32_t d = e->slot[n];
-    const char *compare = NULL, *helper = NULL, *op = NULL;
-    uint32_t a = ins->a, b = ins->b;
-    int negate = 0;
+    const char *helper = NULL, *op = NULL;
+    if (is_condition(ins)) {
+        E("    R[%u] = (Val)V_BOOL(", d);
+        condition(e, n);
+        E(");\n");
+        return;
+    }
     switch (ins->sub) {
-    case P8T_EQ: compare = "p8_eqi_p"; break;
-    case P8T_NE: compare = "p8_eqi_p"; negate = 1; break;
-    case P8T_LT: compare = "p8_lti_p"; break;
-    case P8T_LE: compare = "p8_lei_p"; break;
-    case P8T_GT: compare = "p8_lti_p"; a = ins->b; b = ins->a; break;
-    case P8T_GE: compare = "p8_lei_p"; a = ins->b; b = ins->a; break;
     case P8T_ADD: helper = "p8_add_p"; break;
     case P8T_SUB: helper = "p8_sub_p"; break;
     case P8T_MUL: helper = "p8_mul_p"; break;
@@ -1013,17 +1116,15 @@ static void emit_binary(Emitter *e, uint32_t n)
         e->failed = 1;
         return;
     }
-    if (compare) {
-        E("    R[%u] = (Val)V_BOOL(%s%s(", d, negate ? "!" : "", compare);
-    } else if (helper) {
+    if (helper) {
         E("    %s(&R[%u], ", helper, d);
     } else {
         E("    p8_arith_p(P8_OP_%s, &R[%u], ", op, d);
     }
-    ref(e, a);
+    ref(e, ins->a);
     E(", ");
-    ref(e, b);
-    E(compare ? "));\n" : ");\n");
+    ref(e, ins->b);
+    E(");\n");
 }
 
 static void emit_closure(Emitter *e, uint32_t n)
@@ -1101,8 +1202,8 @@ static void emit_ins(Emitter *e, uint32_t n)
         E("    for (int i_ = 0; i_ < nvar; i_++) R[%u + i_] = base[%u + i_];\n    top = nvar;\n",
           e->area + e->offset[n], e->params);
         break;
-    case P8I_UNARY: emit_unary(e, n); break;
-    case P8I_BINARY: emit_binary(e, n); break;
+    case P8I_UNARY: if (!e->in_branch[n]) emit_unary(e, n); break;
+    case P8I_BINARY: if (!e->in_branch[n]) emit_binary(e, n); break;
     case P8I_NEWTABLE: emit_newtable(e, n); break;
     case P8I_INDEX: case P8I_STORE: emit_access(e, n); break;
     case P8I_SETLIST: emit_setlist(e, n); break;
@@ -1138,13 +1239,10 @@ static void emit_ins(Emitter *e, uint32_t n)
         E(", \"'for' %s must be a number\");\n", for_roles[e->role[n]]);
         break;
     case P8I_FORTEST: case P8I_FORMORE:
-        E("    R[%u] = (Val)V_BOOL(%s(", d, ins->op == P8I_FORTEST ? "for_test" : "for_more");
-        val(e, ins->a);
-        E(".u.n, ");
-        val(e, ins->b);
-        E(".u.n, ");
-        val(e, ins->c);
-        E(".u.n));\n");
+        if (e->in_branch[n]) break;
+        E("    R[%u] = (Val)V_BOOL(", d);
+        condition(e, n);
+        E(");\n");
         break;
     case P8I_FORNEXT:
         E("    R[%u] = (Val)V_NUM(fix32_add(", d);
@@ -1155,9 +1253,15 @@ static void emit_ins(Emitter *e, uint32_t n)
         break;
     case P8I_JUMP: edge(e, ins->block, ins->a); break;
     case P8I_BRANCH:
-        E("    if (P8_TRUTHY(");
-        val(e, ins->a);
-        E(")) {\n");
+        E("    if (");
+        if (e->in_branch[ins->a]) {
+            condition(e, ins->a);
+        } else {
+            E("P8_TRUTHY(");
+            val(e, ins->a);
+            E(")");
+        }
+        E(") {\n");
         edge(e, ins->block, ins->b);
         E("    } else {\n");
         edge(e, ins->block, ins->c);
@@ -1525,13 +1629,16 @@ int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitIn
     e->expanded = calloc(ir->instructions, 1);
     e->role = calloc(ir->instructions, 1);
     e->shape_of = calloc(ir->instructions, sizeof *e->shape_of);
-    if (!e->shape_of || !e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
+    e->used = calloc(ir->instructions, 1);
+    e->in_branch = calloc(ir->instructions, 1);
+    if (!e->used || !e->in_branch || !e->shape_of || !e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
 
     e->env_table = needs_env_table(e);
     if (!e->env_table) find_globals(e);
     if (e->failed) goto done;
     const unsigned warnings = scan_names(e);
     find_shapes(e);
+    find_branch_conditions(e);
 
     FILE *functions = open_memstream(&body, &body_size);
     if (!functions) goto done;
@@ -1556,6 +1663,8 @@ int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitIn
 done:
     if (status) fprintf(stderr, "p8n: cannot write the C of %s\n", input->path);
     free(body);
+    free(e->used);
+    free(e->in_branch);
     free(e->shape_of);
     free(e->shape);
     free(e->key_slot);
