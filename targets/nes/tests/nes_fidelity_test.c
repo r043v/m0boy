@@ -708,6 +708,23 @@ static void test_backdrop_override(void) {
     machine.row = 0;
 }
 
+/* the bank register of a 32 KiB UxROM and of one whose bank count is not a power of two */
+static void test_uxrom_sizes(void) {
+    static uint8_t image[3 * 16384];
+    for (unsigned banks = 2; banks <= 3; banks++) {
+        for (unsigned b = 0; b < banks; b++) memset(image + b * 16384u, 0x40 + b, 16384);
+        nes_mapper = 2;
+        nes_init(image, banks * 16384u, 0, 0, 1);
+        check("UxROM first bank at power-on", nes_bus_read(0x8000), 0x40, __LINE__);
+        nes_bus_write(0x8000, 1);
+        check("UxROM bank 1", nes_bus_read(0x8000), 0x41, __LINE__);
+        check("UxROM last bank fixed", nes_bus_read(0xC000), 0x40 + banks - 1, __LINE__);
+        nes_bus_write(0x8000, 3);   /* past the end: 1 of 2 banks, 0 of 3 */
+        check("UxROM bank out of range", nes_bus_read(0x8000), banks == 2 ? 0x41 : 0x40, __LINE__);
+    }
+    nes_mapper = 0;
+}
+
 int main(void) {
     test_pal();
     test_backdrop_override();
@@ -727,6 +744,7 @@ int main(void) {
     test_interrupt_hijack();
     test_dummy_indexed_reads();
     test_rmw_double_write();
+    test_uxrom_sizes();
     printf("nes_fidelity: %d failure(s)\n", failures);
     return failures != 0;
 }

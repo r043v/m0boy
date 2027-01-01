@@ -190,7 +190,7 @@ private:
 
     void detect_waits();
 
-    bool banked() const { return opt_.wide || opt_.mmc1 || opt_.mmc3 || opt_.prg_size > 0x8000u; }
+    bool banked() const { return opt_.wide || opt_.uxrom || opt_.mmc1 || opt_.mmc3 || opt_.prg_size > 0x8000u; }
     /* the lowest address whose bytes no mapper write can change */
     uint16_t fixed_from() const { return opt_.mmc3 ? 0xE000u : 0xC000u; }
     /* a mapper write can move the code under the program counter */

@@ -93,6 +93,14 @@ typedef struct {
 #define M0_TL   /* -DM0_TL=__thread: one machine per worker thread */
 #endif
 extern M0_TL unsigned nes_mapper;
+/* the UxROM bank a written value selects among `banks` 16 KiB ones: the address lines of the next power of two,
+ * the unpopulated banks mirroring the first ones (a 48 KiB image) */
+static inline unsigned nes_uxrom_bank(uint8_t value, unsigned banks) {
+    unsigned mask = 1;
+    while (mask < banks) mask <<= 1;
+    const unsigned bank = value & (mask - 1u);
+    return bank < banks ? bank : bank - banks;
+}
 void nes_axrom_write(uint8_t value);
 
 /* NROM: prg 16 or 32 KiB, chr 8 KiB, vertical_mirror from iNES flags 6. */

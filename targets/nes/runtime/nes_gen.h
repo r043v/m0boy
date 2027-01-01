@@ -159,8 +159,7 @@ static inline __attribute__((always_inline)) void nes_gen_port_bank_write(uint8_
     nes6502_t *c = &machine.cpu;
     if (c->wide) { nes_axrom_write(v); return; }
     if (!c->banked) return;
-    const unsigned banks = (unsigned)(machine.prg_size / 16384u);
-    c->bank = (uint8_t)(v & (banks - 1u));
+    c->bank = (uint8_t)nes_uxrom_bank(v, c->bank_count);
     c->bank_base = (uint32_t)c->bank * 16384u;
 }
 #endif

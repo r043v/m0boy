@@ -207,8 +207,7 @@ void nes_bus_write(uint16_t at, uint8_t value) {
         } else if (nes->cpu.wide) {
             nes_axrom_write(value);
         } else if (nes->cpu.banked) {
-            const unsigned banks = (unsigned)(nes->prg_size / 16384u);
-            nes->cpu.bank = (uint8_t)(value & (banks - 1));
+            nes->cpu.bank = (uint8_t)nes_uxrom_bank(value, nes->cpu.bank_count);
             nes->cpu.bank_base = (uint32_t)nes->cpu.bank * 16384u;
         } else if (nes->chr_banks > 1) {
             /* CNROM: the value picks the 8 KiB CHR bank */
@@ -278,7 +277,7 @@ void nes_init(const uint8_t *prg, uint32_t prg_bytes,
     nes->cpu.bank_base = 0;
     nes->cpu.fixed_base = prg_bytes - 16384u;
     nes->cpu.bank = 0;
-    nes->cpu.banked = (uint8_t)(prg_bytes > 32768u);
+    nes->cpu.banked = (uint8_t)(prg_bytes > 32768u || (nes_mapper == 2 && prg_bytes > 16384u));
     nes->cpu.bank_count = (uint8_t)(prg_bytes / 16384u);
     nes->cpu.wide = (uint8_t)(nes_mapper == 7);
     if (nes->cpu.wide) {

@@ -26,6 +26,7 @@ struct EmitOptions {
                                   * $C000-$FFFF the last 16 KiB (UxROM) */
     bool precise = false;        /* the slice ends after the same instruction as the interpreter's */
     bool wide = false;           /* AxROM: the whole window switches in 32 KiB banks */
+    bool uxrom = false;          /* mapper 2 with more than 16 KiB: banked even at 32 KiB */
     bool mmc1 = false;                /* mapper 1: see NesPlatform::moved */
     bool mmc3 = false;           /* mapper 4: only $E000-$FFFF, always the last 8 KiB, is translated */
     bool port = false;           /* true-port mode: direct calls, constant registers, waits to events */

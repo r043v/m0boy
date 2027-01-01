@@ -641,6 +641,51 @@ def unrom(work):
     return reference
 
 
+def unrom_32k(work):
+    """a 32 KiB UxROM still switches: two banks, the second also fixed at
+    $C000; the recompiled code equals the interpreter, static and profiled"""
+    fixed, labels = assemble("""
+reset:
+    sei
+    ldx #$FF
+    txs
+    lda #$1E
+    sta $2001
+main:
+    lda #$00
+    sta $FFF0
+    jsr $8000
+    lda #$01
+    sta $FFF0         ; the fixed bank shows through the window
+    lda $8100
+    sta $13
+    jmp main
+nmi:
+irq:
+    rti
+""", origin=0xC000)
+    worker, _ = assemble("""
+worker:
+    inc $10
+    rts
+""")
+    low = bytearray(worker.ljust(16384, b"\xEA"))
+    high = bytearray(fixed.ljust(16384, b"\xEA"))
+    high[0x100] = 0x5A
+    high[-6:] = bytes([labels["nmi"] & 0xFF, labels["nmi"] >> 8, labels["reset"] & 0xFF, labels["reset"] >> 8,
+                       labels["irq"] & 0xFF, labels["irq"] >> 8])
+    rom = work / "unrom32.nes"
+    rom.write_bytes(bytes([0x4E, 0x45, 0x53, 0x1A, 2, 0, 0x20, 0x00] + [0] * 8) + low + high)
+    frames = ("--frames", "30")
+    coverage = work / "unrom32.cov"
+    host = project(rom, work / "unrom32-interp", "--nes-interp")
+    reference = run_hash(run(host, *frames, "--coverage", coverage))
+    assert re.search(r"^00 0000 .*@8000", coverage.read_text(), re.M), "the window of a 32 KiB UxROM did not switch"
+    for name, options in (("unrom32-precise", ()), ("unrom32-profiled", ("--coverage", coverage))):
+        host = project(rom, work / name, "--meta-precise", *options)
+        assert run_hash(run(host, *frames)) == reference, f"{name} differs from the interpreter"
+
+
 def cnrom(work):
     """the picture ROM as a CNROM cartridge, its tile in CHR bank 1: the
     bank write brings it back, without it the tile is blank"""
@@ -1153,6 +1198,7 @@ def main():
     r = recompiler(work)
     u = unrom(work)
     unrom_window_switch(work)
+    unrom_32k(work)
     prg_ram(work)
     cnrom(work)
     axrom(work)

@@ -55,7 +55,8 @@ std::string name83(std::string base, std::string ext) {
 /* the harness's coverage files: "addr[:bank] hits [d]" lines, summed.  No
  * bank: the fixed window (all of NROM); with one: the switchable bank the
  * fetch ran under. */
-std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files, const std::vector<uint8_t>& prg) {
+std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files, const std::vector<uint8_t>& prg,
+                                         bool uxrom) {
     const uint32_t prg_size = uint32_t(prg.size());
     /* a 16 KiB NROM is mirrored: the reset vector says which copy it runs */
     const uint32_t reset = prg[prg_size - 4] | (prg[prg_size - 3] << 8);
@@ -77,7 +78,7 @@ std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files, con
             if (at >= prg_size) return;
             uint16_t pc;
             unsigned bank = 0xFF;
-            if (prg_size <= 32768u)
+            if (prg_size <= 32768u && !uxrom)
                 pc = uint16_t(base + at);
             else if (at >= prg_size - 16384u)
                 pc = uint16_t(0xC000u + (at & 0x3FFF));
@@ -95,7 +96,7 @@ std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files, con
             /* the last UxROM bank may also run through the switchable window: only its @ tokens tell */
             bool low = false, high = false;
             for (const uint32_t cpu : l.cpu) (cpu >= 0x8000u && cpu < 0xC000u ? low : high) = true;
-            const bool last = prg_size > 32768u && bank == 0xFF;
+            const bool last = (prg_size > 32768u || uxrom) && bank == 0xFF;
             if (last && low) take(uint16_t(0x8000u + (at & 0x3FFF)), prg_size / 16384u - 1u);
             if (!last || high || !low) take(pc, bank);
         });
@@ -265,6 +266,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             emit.wide = mapper == 7;
             emit.mmc1 = mapper == 1;
             emit.mmc3 = mapper == 4;
+            emit.uxrom = mapper == 2 && prg_size > 16384u;
             /* the PC has the time for the interpreter's own interrupt
              * timing; the port and the microcontrollers keep the block budget */
             emit.precise = o.precise || (!o.port && (o.target == TargetId::pc || o.target == TargetId::desktop));
@@ -285,7 +287,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                                          " (use --nes-interp, or give --code-budget): " + cartridge.string());
             emit.max_instructions = budget ? budget / bpi : 0;
             EmitStats es;
-            write(src / "nes_gen.c", emit_code(prg, read_coverage(o.coverage, prg), emit, es));
+            write(src / "nes_gen.c", emit_code(prg, read_coverage(o.coverage, prg, emit.uxrom), emit, es));
             stats.compiled = es.compiled;
             stats.covered = es.covered;
             stats.regions = es.regions;
