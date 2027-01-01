@@ -256,6 +256,7 @@ static int skip(Lexer *l, uint8_t *flags)
         const int c = peek(l, 0);
         const uint32_t line = l->line;
         const size_t start = l->at;
+        int comment = 0;
         if (is_blank(c)) {
             ++l->at;
         } else if (is_break(c)) {
@@ -266,6 +267,7 @@ static int skip(Lexer *l, uint8_t *flags)
             const int level = c == '-' ? long_level(l, &equals) : -1;
             if (level >= 0) {
                 if (long_body(l, level, 0)) return 1;
+                comment = 1; /* line ends inside it do not count */
             } else {
                 while (peek(l, 0) >= 0 && !is_break(peek(l, 0))) ++l->at;
             }
@@ -273,7 +275,7 @@ static int skip(Lexer *l, uint8_t *flags)
             return 0;
         }
         if (l->at != start) *flags |= P8T_SPACE_BEFORE;
-        if (l->line != line) *flags |= P8T_LINE_BEFORE;
+        if (l->line != line && !comment) *flags |= P8T_LINE_BEFORE;
     }
 }
 

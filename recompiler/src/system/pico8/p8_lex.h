@@ -47,7 +47,8 @@ typedef enum {
 } P8Kind;
 
 /* What separates a token from the previous one: the short "if", "while" and
- * "?" forms depend on line ends. */
+ * "?" forms depend on line ends. Line ends inside a long comment do not set
+ * P8T_LINE_BEFORE, as in the dialect. */
 enum { P8T_SPACE_BEFORE = 1, P8T_LINE_BEFORE = 2 };
 
 typedef struct {
