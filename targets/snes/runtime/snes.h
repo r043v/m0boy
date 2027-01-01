@@ -205,6 +205,10 @@ typedef struct {
     uint16_t hcnt, vcnt, hcr, vcr;
     uint32_t va;
     uint8_t vbit, vb, hl;
+    /* the SA-1's own H/V timer, in SA-1 cycles: TMC, the counters' origin
+     * and the last match already raised (HCNT/VCNT are hcnt/vcnt) */
+    uint8_t tmc;
+    uint32_t timer_base, timer_seen;
 } snes_sa1_t;
 
 /* The DSP-1 coprocessor's protocol state (the FSM and the projection

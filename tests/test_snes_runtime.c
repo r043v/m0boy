@@ -2080,6 +2080,26 @@ static void dma_mirror_test(void) {
     CHECK(snes_bus_read(0x00430B) == 0x5A);
 }
 
+static void sa1_timer_test(void) {
+    snes_init(rom, sizeof rom, 0, 0, 0, 1, 0, 0);
+    snes_sa1_bus_write(0x3000, 0x80); snes_sa1_bus_write(0x3001, 0xfe); /* bra itself */
+    snes_bus_write(0x2203, 0x00); snes_bus_write(0x2204, 0x30);
+    snes_bus_write(0x2200, 0x00); /* out of reset */
+    snes_sa1_bus_write(0x2212, 10); snes_sa1_bus_write(0x2214, 2);
+    snes_sa1_bus_write(0x2210, 0x03); /* H and V: dot 10 of line 2 = cycle 1384 */
+    snes_sa1_bus_write(0x2211, 0);
+    snes_sa1_run(400); /* 1200 SA-1 cycles */
+    CHECK(!(snes_sa1_bus_read(0x2301) & 0x40));
+    snes_sa1_run(500);
+    CHECK(snes_sa1_bus_read(0x2301) & 0x40);
+    (void)snes_sa1_bus_read(0x2302); /* latches both counters */
+    CHECK(snes_sa1_bus_read(0x2304) == 2 && snes_sa1_bus_read(0x2305) == 0);
+    snes_sa1_bus_write(0x220b, 0x40);
+    CHECK(!(snes_sa1_bus_read(0x2301) & 0x40));
+    snes_sa1_run(1000); /* the same frame: no second match */
+    CHECK(!(snes_sa1_bus_read(0x2301) & 0x40));
+}
+
 static void fidelity_test(void) {
     /* LoROM drops only A23: bank $40 starts at 2 MiB, $C0 mirrors $40;
      * a 3 MiB image repeats its last megabyte at 3 MiB (bank $60) */
@@ -2260,6 +2280,7 @@ int main(void) {
     fidelity_test();
     exhirom_test();
     dma_mirror_test();
+    sa1_timer_test();
     return 0;
 }
 

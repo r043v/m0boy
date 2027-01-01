@@ -3,7 +3,7 @@
  * S-CPU through $2200-$23FF.  The register semantics follow the
  * published SA-1 documentation (Anomie's regs.txt, fullsnes) with the
  * bsnes core as reading reference; the implementation is our own C.
- * Not modelled: DMA bus contention, H/V timer IRQ matches, arithmetic carry-in. */
+ * Not modelled: DMA bus contention, arithmetic carry-in. */
 #include <stdint.h>
 #include <string.h>
 #include "snes.h"
@@ -410,6 +410,25 @@ void snes_sa1_cpu_write(uint32_t at, uint8_t v) {
 
 /* ---- the SA-1's side of the register file ---- */
 
+/* The timer counts on its own, restarted by $2211: 682 cycles (341 dots) a
+ * line and the console's line count, or 512 dots by 512 lines in linear
+ * mode (TMC bit 7).  One dot is two SA-1 cycles. */
+static uint32_t timer_line(void) { return s->tmc & 0x80 ? 1024u : 682u; }
+static uint32_t timer_lines(void) { return s->tmc & 0x80 ? 512u : machine.pal ? 312u : 262u; }
+static uint32_t timer_frame(void) { return timer_line() * timer_lines(); }
+
+/* the first match after timer_seen; 0: none can occur */
+static int timer_next(uint32_t *at) {
+    const unsigned mode = s->tmc & 3u;
+    const uint32_t line = timer_line(), h = mode & 1 ? s->hcnt * 2u : 0, v = mode & 2 ? s->vcnt : 0;
+    if (!mode || h >= line || v >= timer_lines()) return 0;
+    const uint32_t period = mode == 1 ? line : timer_frame();
+    const uint32_t pos = (s->timer_seen - s->timer_base) % period;
+    const uint32_t wait = (v * line + h + period - pos) % period;
+    *at = s->timer_seen + (wait ? wait : period);
+    return 1;
+}
+
 static void sa1_vbit_step(void) {
     s->vbit = (uint8_t)(s->vbit + s->vb);
     s->va += s->vbit >> 3;
@@ -420,8 +439,11 @@ static uint8_t sa1_reg_read(uint32_t at) {
     const unsigned off = at & 0xFFFF;
     switch (0x2200u | (off & 0x1FF)) {
     case 0x2302: /* HCR: the counters latch on the read */
-        s->hcr = (uint16_t)(machine.cpu.cycles & 0x3FF); /* the line's dot/4 */
-        s->vcr = (uint16_t)machine.frames;
+        {
+            const uint32_t pos = (s->cpu.cycles - s->timer_base) % timer_frame();
+            s->hcr = (uint16_t)(pos % timer_line() / 2u);
+            s->vcr = (uint16_t)(pos / timer_line());
+        }
         return (uint8_t)s->hcr;
     case 0x2303: return (uint8_t)(s->hcr >> 8);
     case 0x2304: return (uint8_t)s->vcr;
@@ -492,6 +514,12 @@ static void sa1_reg_write(uint32_t at, uint8_t v) {
         }
         return;
     }
+    case 0x2210: s->tmc = (uint8_t)(v & 0x83); s->timer_seen = s->cpu.cycles; return;
+    case 0x2211: s->timer_base = s->timer_seen = s->cpu.cycles; return; /* CTR: restart */
+    case 0x2212: s->hcnt = (uint16_t)((s->hcnt & 0x100) | v); s->timer_seen = s->cpu.cycles; return;
+    case 0x2213: s->hcnt = (uint16_t)((s->hcnt & 0xFF) | (v & 1) << 8); s->timer_seen = s->cpu.cycles; return;
+    case 0x2214: s->vcnt = (uint16_t)((s->vcnt & 0x100) | v); s->timer_seen = s->cpu.cycles; return;
+    case 0x2215: s->vcnt = (uint16_t)((s->vcnt & 0xFF) | (v & 1) << 8); s->timer_seen = s->cpu.cycles; return;
     case 0x2258: /* VBD: the variable-length decoder's step */
         s->hl = (uint8_t)(v & 0x80);
         s->vb = (uint8_t)((v & 0x0F) ? (v & 0x0F) : 16);
@@ -565,8 +593,24 @@ void snes_sa1_run(uint32_t target_cpu) {
         s->cpu.nmi_pending = 1;
     }
     s->active = 1;
-    snes_interp_run(&s->cpu, target);
+    for (;;) { /* the slice stops at each timer match */
+        uint32_t next;
+        const int timed = timer_next(&next) && (int32_t)(target - next) >= 0;
+        if (timed && (int32_t)(s->cpu.cycles - next) >= 0) {
+            s->timer_seen = next;
+            s->timer_irqfl = 1;
+            sa1_update_irq();
+            continue;
+        }
+        const uint32_t stop = timed ? next : target, before = s->cpu.cycles;
+        if ((int32_t)(stop - before) <= 0) break;
+        snes_interp_run(&s->cpu, stop);
+        if (s->cpu.cycles == before) break;
+    }
     s->active = 0;
+    /* keep the origin near: the 32-bit cycle count wraps */
+    const uint32_t elapsed = s->cpu.cycles - s->timer_base, frame = timer_frame();
+    if (elapsed >= 2 * frame) s->timer_base += (elapsed / frame - 1) * frame;
 }
 
 void snes_sa1_reset(void) {
