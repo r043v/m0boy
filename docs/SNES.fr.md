@@ -13,7 +13,7 @@ preuve de compatibilité.
 La fenêtre garde la sauvegarde cartouche (la SRAM de l'en-tête, au format
 `.srm`) à côté du programme, `--save f` choisit le fichier ; avec `--frames`
 ou `--input`, rien n'est lu ni écrit sans `--save`. La BW-RAM du SA-1 et la
-RAM du GSU ne sont pas encore écrites.
+RAM du GSU à pile sont sauvegardées aussi.
 
 ```sh
 cmake -G Ninja -B build . -DBUILD_TESTS=ON && ninja -C build
@@ -47,9 +47,9 @@ recompilateur.
 - **Unité de multiplication/division** ($4202-$4217) : WRMPYA (8×8 non signé →
   produit $4216/7, le multiplicateur restant dans $4214) et WRDIV (16/8 non
   signé → quotient $4214/5, reste dans $4216/7 ; division par zéro = $FFFF et
-  le dividende). Le résultat est disponible dès l'écriture (les cycles de
-  calcul de la puce ne sont pas modélisés).
-  La SRAM de la cartouche (2 à 32 Kio selon l’exposant de l’en-tête : en HiROM $6000-$7FFF des
+  le dividende). Le résultat arrive après le délai de calcul de la puce,
+  compté approximativement (en unités maître/6).
+  La SRAM de la cartouche (jusqu’à 128 Kio selon l’exposant de l’en-tête : en HiROM $6000-$7FFF des
   banques $20-$3F/$A0-$BF, en LoROM les banques $70-$7D/$F0-$FF) et le port
   WRAM sont mappés. Les modes de cartouche : LoROM, HiROM et ExHiROM (l'en-tête
   à $40FFC0, checksum apparié et nibble de map 5 ; banques $C0-$FF au début
@@ -103,7 +103,7 @@ recompilateur.
 - **DSP-1** : la cartouche qui déclare le coprocesseur (octet chipset
   $FFD6, $03-$06) voit sa
   fenêtre de registres répondre au protocole : LoROM banques
-  $30-$3F/$B0-$BF dès $8000, HiROM banques $00-$0F/$80-$8F à $6000-$7FFF ;
+  $30-$3F/$B0-$BF dès $8000, HiROM banques $00-$1F/$80-$9F à $6000-$7FFF ;
   octet pair = DR (données), octet impair = SR (état). La machine
   d'états du protocole (DRC/DRS/RQM, les commandes figées $1A/$2A/$3A, le
   mode continu du raster $0A) et les commandes mathématiques calculées
@@ -160,7 +160,9 @@ recompilateur.
   le bit ivsw qui fait répondre SNV/SIV aux vecteurs IRQ du S-CPU
   ($00:FFEE-F), et l'unité arithmétique ($2250-$2254, résultat 40 bits à
   $2306-$230B : multiplication signée, division non signée, sigma) — les
-  opérandes se verrouillent à l'écriture de MBH. La demande d'IRQ de la
+  opérandes se verrouillent à l'écriture de MBH. Le minuteur H/V
+  ($2210-$2215, compteurs lus en $2302-$2305, IRQ par $220A bit 6) est
+  modélisé, linéaire compris. La demande d'IRQ de la
   puce monte sur la ligne du S-CPU avec celle du GSU. Testé par
   `sa1_test` (les trois commandes arithmétiques, un programme en I-RAM qui
   rend le message + 1 avec son IRQ, les fenêtres BW-RAM croisées, la main
