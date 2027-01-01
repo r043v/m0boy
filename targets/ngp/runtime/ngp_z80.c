@@ -8,6 +8,7 @@
 #define M0_TL
 #endif
 #include "ngp.h"
+#include "ngp_trace.h"
 #include "z80.h"
 #include <stddef.h>
 #include <stdio.h>
@@ -178,6 +179,14 @@ static __attribute__((noinline)) void z80_catch_up(void) {
                 if (m0_cov_fresh(h | 1))
                     m0_cov_add_z80_v1(pc, 1u | 32u, machine.ram + 0x3000 + pc, zd.length);
             }
+        }
+#endif
+#ifdef NGP_TRACE
+        if (z80_cpu.pc < 0x1000u && !z80_cpu.halted && !z80_takes_interrupt(&z80_cpu)) {
+            z80_decoded_t td;
+            const uint16_t at = z80_cpu.pc;
+            if (z80_decode(&z80_cpu, &td) && td.length >= 1 && td.length <= 4 && at + td.length <= 0x1000u)
+                ngp_trace_z80(at, machine.ram + 0x3000 + at, td.length);
         }
 #endif
         const unsigned t = z80_step_fast(&z80_cpu);

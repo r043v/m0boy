@@ -16,6 +16,8 @@ extern void ngp_trace_write(uint32_t addr, uint8_t v);
 /* a micro-DMA unit moved from `addr` (`width` bytes: the source the hardware
  * read, the CPU never saw it) */
 extern void ngp_trace_dma(uint32_t addr, unsigned width);
+/* one sound Z80 instruction about to run from the shared RAM */
+extern void ngp_trace_z80(uint16_t pc, const uint8_t *bytes, unsigned len);
 #define NGP_TRACE_HOOK(pc, op) ngp_trace_step((pc), (op))
 #else
 #define NGP_TRACE_HOOK(pc, op) ((void)0)
