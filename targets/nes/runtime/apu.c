@@ -35,6 +35,18 @@ static const uint16_t noise_period_pal[16] = {
 #define MIX_PULSE 572u
 #define MIX_TRIANGLE 647u
 #define MIX_NOISE 376u
+#define MIX_DMC 255u /* 0.00335 per step */
+/* CPU cycles per output bit */
+static const uint16_t dmc_period[16] = {
+    428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54
+};
+static const uint16_t dmc_period_pal[16] = {
+    398, 354, 316, 298, 276, 236, 210, 198, 176, 148, 132, 118, 98, 78, 66, 50
+};
+/* the DMC level at each line since the last render */
+#define DMC_TRACE 320u
+static M0_TL uint8_t dmc_trace[DMC_TRACE];
+static M0_TL unsigned dmc_traced;
 
 void nes_apu_reset(nes_apu_t *apu) {
     for (unsigned i = 0; i < 4; i++) {
@@ -54,6 +66,13 @@ void nes_apu_reset(nes_apu_t *apu) {
     apu->triangle_halt = apu->triangle_linear = apu->triangle_value = 0;
     for (unsigned i = 0; i < 4; i++) apu->cpu_length[i] = 0;
     apu->frame_mode = apu->frame_irq = 0;
+    apu->dmc_ctrl = apu->dmc_level = apu->dmc_start = apu->dmc_length = 0;
+    apu->dmc_irq = apu->dmc_full = apu->dmc_buffer = apu->dmc_shift = 0;
+    apu->dmc_bits = 8;
+    apu->dmc_silent = 1;
+    apu->dmc_at = apu->dmc_left = 0;
+    apu->dmc_timer = 428;
+    dmc_traced = 0;
     apu->seq_pos = 0;
     apu->enable = 0;
     apu->lfsr = 1;
@@ -67,6 +86,42 @@ static void half_frame(nes_apu_t *apu) {
     const uint8_t halt[4] = { apu->envelope_halt[0], apu->envelope_halt[1], apu->triangle_halt, apu->envelope3_halt };
     for (unsigned i = 0; i < 4; i++)
         if (apu->cpu_length[i] && !halt[i]) apu->cpu_length[i]--;
+}
+
+static void dmc_restart(nes_apu_t *apu) {
+    apu->dmc_at = (uint16_t)(0xC000u | (unsigned)apu->dmc_start << 6);
+    apu->dmc_left = (uint16_t)(((unsigned)apu->dmc_length << 4) + 1u);
+}
+
+void nes_apu_dmc_fill(nes_apu_t *apu, uint8_t byte) {
+    apu->dmc_buffer = byte;
+    apu->dmc_full = 1;
+    apu->dmc_at = (uint16_t)((apu->dmc_at + 1u) | 0x8000u);
+    if (--apu->dmc_left) return;
+    if (apu->dmc_ctrl & 0x40) dmc_restart(apu);
+    else if (apu->dmc_ctrl & 0x80) apu->dmc_irq = 1;
+}
+
+/* One output bit.  An idle channel is not clocked at all: its phase is not
+ * observable enough to be worth a state that never stands still. */
+static void dmc_run(nes_apu_t *apu, unsigned cycles) {
+    if (apu->dmc_silent && !apu->dmc_full && !apu->dmc_left) return;
+    const unsigned period = (apu->pal ? dmc_period_pal : dmc_period)[apu->dmc_ctrl & 15u];
+    int t = apu->dmc_timer - (int)cycles;
+    while (t <= 0) {
+        t += (int)period;
+        if (!apu->dmc_silent) {
+            if (apu->dmc_shift & 1) { if (apu->dmc_level <= 125) apu->dmc_level += 2; }
+            else if (apu->dmc_level >= 2) apu->dmc_level -= 2;
+        }
+        apu->dmc_shift >>= 1;
+        if (!--apu->dmc_bits) {
+            apu->dmc_bits = 8;
+            apu->dmc_silent = !apu->dmc_full;
+            if (apu->dmc_full) { apu->dmc_shift = apu->dmc_buffer; apu->dmc_full = 0; }
+        }
+    }
+    apu->dmc_timer = (int16_t)t;
 }
 
 /* The frame sequencer: half frames at 14913 and at its last step (29829, or
@@ -83,20 +138,37 @@ void nes_apu_line(nes_apu_t *apu, unsigned cycles) {
     }
     if (pos > last) pos -= last + 1u;
     apu->seq_pos = (uint16_t)pos;
+    dmc_run(apu, cycles);
+    if (dmc_traced < DMC_TRACE) dmc_trace[dmc_traced++] = apu->dmc_level;
 }
 
 void nes_apu_write(nes_apu_t *apu, unsigned reg, uint8_t value) {
     const unsigned voice = reg >> 2;
-    if (voice > 3) {
+    if (reg > 0x13) {
         if (reg == 0x15) {
             apu->enable = value & 0x1F;
             for (unsigned i = 0; i < 4; i++)
                 if (!(value & (1u << i))) apu->length[i] = apu->cpu_length[i] = 0;
+            apu->dmc_irq = 0;
+            if (!(value & 0x10)) apu->dmc_left = 0;
+            else if (!apu->dmc_left) dmc_restart(apu);
         } else if (reg == 0x17) {
             apu->frame_mode = value & 0xC0;
             apu->seq_pos = 0;
             if (value & 0x40) apu->frame_irq = 0;
             if (value & 0x80) half_frame(apu);
+        }
+        return;
+    }
+    if (voice == 4) { /* $4010-$4013 */
+        switch (reg & 3) {
+        case 0:
+            apu->dmc_ctrl = value;
+            if (!(value & 0x80)) apu->dmc_irq = 0;
+            break;
+        case 1: apu->dmc_level = value & 0x7F; break;
+        case 2: apu->dmc_start = value; break;
+        default: apu->dmc_length = value; break;
         }
         return;
     }
@@ -146,7 +218,7 @@ void nes_apu_write(nes_apu_t *apu, unsigned reg, uint8_t value) {
 }
 
 uint8_t nes_apu_read(nes_apu_t *apu) {
-    uint8_t out = (uint8_t)(apu->frame_irq << 6);
+    uint8_t out = (uint8_t)(apu->dmc_irq << 7 | apu->frame_irq << 6 | (apu->dmc_left ? 0x10 : 0));
     for (unsigned i = 0; i < 4; i++)
         if (apu->cpu_length[i]) out |= 1u << i;
     apu->frame_irq = 0;   /* the read acknowledges it */
@@ -429,6 +501,9 @@ void nes_apu_render(nes_apu_t *apu, uint8_t *dst, unsigned n, unsigned rate) {
         if (!chunk) chunk = 1;
     }
     static M0_TL apu_chunk ch;
+    /* the traced lines spread over the n samples, without a division */
+    const unsigned total = n, lines = dmc_traced;
+    unsigned line = 0, spread = 0;
     while (n) {
         ch.n = n < chunk ? n : chunk;
         ch.marks = 0;
@@ -463,8 +538,15 @@ void nes_apu_render(nes_apu_t *apu, uint8_t *dst, unsigned n, unsigned rate) {
         pulse_pass(apu, 1, &ch);
         triangle_pass(apu, &ch);
         noise_pass(apu, &ch);
-        for (unsigned s = 0; s < ch.n; s++) dst[s] = (uint8_t)(128u + (ch.mix[s] >> 8));
+        for (unsigned s = 0; s < ch.n; s++) {
+            const unsigned level = lines ? dmc_trace[line] : apu->dmc_level;
+            const unsigned out = 128u + ((ch.mix[s] + level * MIX_DMC) >> 8);
+            dst[s] = (uint8_t)(out > 255u ? 255u : out); /* only full DMC peaks clip */
+            for (spread += lines; spread >= total; spread -= total)
+                if (line + 1u < lines) line++;
+        }
         dst += ch.n;
         n -= ch.n;
     }
+    dmc_traced = 0;
 }

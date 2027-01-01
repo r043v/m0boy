@@ -240,7 +240,7 @@ void nes_bus_write(uint16_t at, uint8_t value) {
     }
     if (at < 0x4018) {
         nes_apu_write(&nes->apu, at - 0x4000, value);
-        nes_apu_irq_line(nes);
+        nes_apu_written(nes);
         return;
     }
 }

@@ -159,7 +159,7 @@ static inline __attribute__((always_inline)) void nes_gen_port_io_wr(uint16_t at
     }
     if (at < 0x4018u) {
         nes_apu_write(&n->apu, (unsigned)(at - 0x4000u), v);
-        nes_apu_irq_line(n);
+        nes_apu_written(n);
     }
 }
 static inline __attribute__((always_inline)) void nes_gen_port_bank_write(uint8_t v) {

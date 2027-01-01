@@ -382,6 +382,27 @@ static void test_frame_sequencer(void) {
     nes_bus_read(0x4015);
     CHECK("and the read drops it", machine.cpu.irq_line, 0);
 }
+static void test_dmc(void) {
+    boot(0, 0);
+    nes_bus_write(0x4017, 0x40);
+    nes_bus_write(0x4010, 0x80); /* IRQ, 428 cycles a bit */
+    nes_bus_write(0x4011, 64);
+    nes_bus_write(0x4012, 0);
+    nes_bus_write(0x4013, 1);    /* 17 bytes */
+    nes_bus_write(0x4015, 0x10);
+    CHECK("one byte fetched at once", apu->dmc_left, 16);
+    CHECK("$4015 reports bytes left", nes_apu_read(apu), 0x10);
+    nes_frame();
+    CHECK("still playing after a frame", apu->dmc_irq, 0);
+    nes_frame();
+    nes_frame();
+    CHECK("the end of the sample raises the IRQ", machine.cpu.irq_line, NES_IRQ_APU);
+    CHECK("the output unit moved the level", apu->dmc_level != 64, 1);
+    CHECK("$4015 reports it without acknowledging", nes_apu_read(apu), 0x80);
+    CHECK("still set", apu->dmc_irq, 1);
+    nes_bus_write(0x4015, 0);
+    CHECK("a $4015 write acknowledges", machine.cpu.irq_line, 0);
+}
 static void test_envelope(void) {
     boot(0, 0);
     reg(0x4015, 1);
@@ -781,6 +802,7 @@ int main(void) {
     test_rmw_double_write();
     test_uxrom_sizes();
     test_frame_sequencer();
+    test_dmc();
     printf("nes_fidelity: %d failure(s)\n", failures);
     return failures != 0;
 }

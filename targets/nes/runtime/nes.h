@@ -114,12 +114,27 @@ extern M0_TL nes_t machine;
 
 /* the APU's share of the IRQ line */
 static inline void nes_apu_irq_line(nes_t *nes) {
-    nes->cpu.irq_line = (uint8_t)((nes->cpu.irq_line & ~NES_IRQ_APU) | (nes->apu.frame_irq ? NES_IRQ_APU : 0u));
+    nes->cpu.irq_line = (uint8_t)((nes->cpu.irq_line & ~NES_IRQ_APU) |
+                                  (nes->apu.frame_irq | nes->apu.dmc_irq ? NES_IRQ_APU : 0u));
+}
+uint8_t nes_bus_read(uint16_t at);
+/* hands the DMC the byte it asks for; 1 if one was fetched */
+static inline int nes_apu_dmc_feed(nes_t *nes) {
+    if (!nes_apu_dmc_wants(&nes->apu)) return 0;
+    nes_apu_dmc_fill(&nes->apu, nes_bus_read(nes_apu_dmc_address(&nes->apu)));
+    return 1;
+}
+/* after a write to an APU register: a sample just started is fetched at once
+ * (without the stolen cycles, which a translated region could not see) */
+static inline void nes_apu_written(nes_t *nes) {
+    nes_apu_dmc_feed(nes);
+    nes_apu_irq_line(nes);
 }
 /* a line's CPU time to the frame sequencer, once line_until and dots have
  * moved past it: 113 or 114 cycles (PAL 106 or 107), as the thirds fell */
 static inline void nes_apu_tick_line(nes_t *nes) {
     nes_apu_line(&nes->apu, nes->ppu.pal ? (nes->dots < 9u ? 107u : 106u) : (nes->dots == 2u ? 113u : 114u));
+    if (nes_apu_dmc_feed(nes)) nes6502_stall(&nes->cpu, 4); /* the DMA */
     nes_apu_irq_line(nes);
 }
 void nes_init(const uint8_t *prg, uint32_t prg_bytes,
