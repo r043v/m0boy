@@ -1706,7 +1706,7 @@ static inline int rom_at(const snes_cpu_t *c, uint32_t at, uint8_t *out) {
     }
     uint32_t fo;
     if (c->exhirom)
-        fo = bank >= 0xC0 ? (uint32_t)(bank - 0xC0) * 0x10000u + off
+        fo = bank >= 0x80 ? (uint32_t)(bank & 0x3F) * 0x10000u + off
                           : 0x400000u + (uint32_t)(bank & 0x3F) * 0x10000u + off;
     else if (c->hirom)
         fo = (uint32_t)(bank & 0x3F) * 0x10000u + off;

@@ -339,19 +339,6 @@ static uint8_t cpu_reg_read(unsigned off) {
     case 0x2300: /* SFR: the S-CPU's flag read */
         return (uint8_t)((s->cpu_irqfl << 7) | (s->cpu_ivsw ? 0x40 : 0) |
                          (s->char_irqfl << 5) | (s->cpu_nvsw ? 0x10 : 0) | s->cmeg);
-    case 0x2302: /* HCR: the counters latch on the read */
-        s->hcr = (uint16_t)(machine.cpu.cycles & 0x3FF); /* the line's dot/4 */
-        s->vcr = (uint16_t)machine.frames;
-        return (uint8_t)s->hcr;
-    case 0x2303: return (uint8_t)(s->hcr >> 8);
-    case 0x2304: return (uint8_t)s->vcr;
-    case 0x2305: return (uint8_t)(s->vcr >> 8);
-    case 0x2306: return (uint8_t)s->mr;
-    case 0x2307: return (uint8_t)(s->mr >> 8);
-    case 0x2308: return (uint8_t)(s->mr >> 16);
-    case 0x2309: return (uint8_t)(s->mr >> 24);
-    case 0x230A: return (uint8_t)(s->mr >> 32);
-    case 0x230B: return (uint8_t)(s->overflow << 7);
     default: return machine.cpu.mdr; /* open bus */
     }
 }
@@ -417,6 +404,57 @@ void snes_sa1_cpu_write(uint32_t at, uint8_t v) {
     case 0x2235: case 0x2236: case 0x2237:
         sa1_dma_write(off, v);
         return;
+    default: return;
+    }
+}
+
+/* ---- the SA-1's side of the register file ---- */
+
+static void sa1_vbit_step(void) {
+    s->vbit = (uint8_t)(s->vbit + s->vb);
+    s->va += s->vbit >> 3;
+    s->vbit &= 7;
+}
+
+static uint8_t sa1_reg_read(uint32_t at) {
+    const unsigned off = at & 0xFFFF;
+    switch (0x2200u | (off & 0x1FF)) {
+    case 0x2302: /* HCR: the counters latch on the read */
+        s->hcr = (uint16_t)(machine.cpu.cycles & 0x3FF); /* the line's dot/4 */
+        s->vcr = (uint16_t)machine.frames;
+        return (uint8_t)s->hcr;
+    case 0x2303: return (uint8_t)(s->hcr >> 8);
+    case 0x2304: return (uint8_t)s->vcr;
+    case 0x2305: return (uint8_t)(s->vcr >> 8);
+    case 0x2306: return (uint8_t)s->mr;
+    case 0x2307: return (uint8_t)(s->mr >> 8);
+    case 0x2308: return (uint8_t)(s->mr >> 16);
+    case 0x2309: return (uint8_t)(s->mr >> 24);
+    case 0x230A: return (uint8_t)(s->mr >> 32);
+    case 0x230B: return (uint8_t)(s->overflow << 7);
+    case 0x230C: case 0x230D: { /* VDP: 16 bits at the decoder's bit position */
+        const uint32_t w = (uint32_t)snes_sa1_bus_read(s->va) |
+                           (uint32_t)snes_sa1_bus_read((s->va + 1) & 0xFFFFFFu) << 8 |
+                           (uint32_t)snes_sa1_bus_read((s->va + 2) & 0xFFFFFFu) << 16;
+        const uint16_t data = (uint16_t)(w >> s->vbit);
+        if (!(off & 1)) return (uint8_t)data;
+        if (s->hl) sa1_vbit_step(); /* auto mode: the high byte advances */
+        return (uint8_t)(data >> 8);
+    }
+    case 0x2301: /* CFR: the SA-1's flag read */
+        return (uint8_t)((s->sa1_irqfl << 7) | (s->timer_irqfl << 6) |
+                         (s->dma_irqfl << 5) | (s->sa1_nmifl << 4) | s->smeg);
+    case 0x2200: return (uint8_t)((s->sa1_irq << 7) | (s->sa1_rdyb << 6) |
+                                  (s->sa1_resb << 5) | (s->sa1_nmi << 4) | s->smeg);
+    case 0x2209: return (uint8_t)((s->cpu_irq << 7) | (s->cpu_ivsw << 6) |
+                                  (s->cpu_nvsw << 4) | s->cmeg);
+    default: return machine.cpu.mdr;
+    }
+}
+
+static void sa1_reg_write(uint32_t at, uint8_t v) {
+    const unsigned off = at & 0xFFFF;
+    switch (0x2200u | (off & 0x1FF)) {
     /* the arithmetic unit: the multiply/divide latches on the MBH write
      * like the S-CPU's own unit latches on its B write */
     case 0x2250:
@@ -457,38 +495,11 @@ void snes_sa1_cpu_write(uint32_t at, uint8_t v) {
     case 0x2258: /* VBD: the variable-length decoder's step */
         s->hl = (uint8_t)(v & 0x80);
         s->vb = (uint8_t)((v & 0x0F) ? (v & 0x0F) : 16);
-        if (!s->hl) {
-            s->vbit = (uint8_t)(s->vbit + s->vb);
-            s->va += s->vbit >> 3;
-            s->vbit &= 7;
-        }
+        if (!s->hl) sa1_vbit_step();
         return;
     case 0x2259: s->va = (s->va & 0xFFFF00u) | (uint32_t)v << 0; return;
     case 0x225A: s->va = (s->va & 0xFF00FFu) | (uint32_t)v << 8; return;
     case 0x225B: s->va = (s->va & 0x00FFFFu) | (uint32_t)v << 16; return;
-    default: return;
-    }
-}
-
-/* ---- the SA-1's side of the register file ---- */
-
-static uint8_t sa1_reg_read(uint32_t at) {
-    const unsigned off = at & 0xFFFF;
-    switch (0x2200u | (off & 0x1FF)) {
-    case 0x2301: /* CFR: the SA-1's flag read */
-        return (uint8_t)((s->sa1_irqfl << 7) | (s->timer_irqfl << 6) |
-                         (s->dma_irqfl << 5) | (s->sa1_nmifl << 4) | s->smeg);
-    case 0x2200: return (uint8_t)((s->sa1_irq << 7) | (s->sa1_rdyb << 6) |
-                                  (s->sa1_resb << 5) | (s->sa1_nmi << 4) | s->smeg);
-    case 0x2209: return (uint8_t)((s->cpu_irq << 7) | (s->cpu_ivsw << 6) |
-                                  (s->cpu_nvsw << 4) | s->cmeg);
-    default: return machine.cpu.mdr;
-    }
-}
-
-static void sa1_reg_write(uint32_t at, uint8_t v) {
-    const unsigned off = at & 0xFFFF;
-    switch (0x2200u | (off & 0x1FF)) {
     case 0x2209: { /* SCNT: the SA-1's control of the S-CPU */
         s->cpu_irq = (uint8_t)(v & 0x80);
         s->cpu_ivsw = (uint8_t)(v & 0x40);

@@ -364,7 +364,7 @@ private:
         }
         uint32_t fo;
         if (opt_.exhirom)
-            fo = bank >= 0xC0 ? (uint32_t)(bank - 0xC0) * 0x10000u + off
+            fo = bank >= 0x80 ? (uint32_t)(bank & 0x3F) * 0x10000u + off
                               : 0x400000u + (uint32_t)(bank & 0x3F) * 0x10000u + off;
         else if (opt_.hirom)
             fo = (uint32_t)(bank & 0x3F) * 0x10000u + off;

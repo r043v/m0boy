@@ -1618,25 +1618,34 @@ static void sa1_test(void) {
 
     /* the arithmetic unit: the operands latch on the MBH write like the
      * S-CPU's own unit latches on its B write */
-    snes_bus_write(0x2250, 0); /* multiply */
-    snes_bus_write(0x2251, 0xfd); snes_bus_write(0x2252, 0xff); /* -3 */
-    snes_bus_write(0x2253, 0x07); snes_bus_write(0x2254, 0x00);
-    CHECK(snes_bus_read(0x2306) == 0xeb && snes_bus_read(0x2307) == 0xff);
+    snes_sa1_bus_write(0x2250, 0); /* multiply */
+    snes_sa1_bus_write(0x2251, 0xfd); snes_sa1_bus_write(0x2252, 0xff); /* -3 */
+    snes_sa1_bus_write(0x2253, 0x07); snes_sa1_bus_write(0x2254, 0x00);
+    CHECK(snes_sa1_bus_read(0x2306) == 0xeb && snes_sa1_bus_read(0x2307) == 0xff);
 
-    snes_bus_write(0x2250, 1); /* divide */
-    snes_bus_write(0x2251, 100); snes_bus_write(0x2252, 0);
-    snes_bus_write(0x2253, 7); snes_bus_write(0x2254, 0);
-    CHECK(snes_bus_read(0x2306) == 0x0e && snes_bus_read(0x2307) == 0x00 &&
-          snes_bus_read(0x2308) == 0x02); /* quotient 14, remainder 2 */
-    snes_bus_write(0x2253, 0); snes_bus_write(0x2254, 0); /* divide by zero */
-    CHECK(snes_bus_read(0x2306) == 0 && snes_bus_read(0x2307) == 0);
+    snes_sa1_bus_write(0x2250, 1); /* divide */
+    snes_sa1_bus_write(0x2251, 100); snes_sa1_bus_write(0x2252, 0);
+    snes_sa1_bus_write(0x2253, 7); snes_sa1_bus_write(0x2254, 0);
+    CHECK(snes_sa1_bus_read(0x2306) == 0x0e && snes_sa1_bus_read(0x2307) == 0x00 &&
+          snes_sa1_bus_read(0x2308) == 0x02); /* quotient 14, remainder 2 */
+    snes_sa1_bus_write(0x2253, 0); snes_sa1_bus_write(0x2254, 0); /* divide by zero */
+    CHECK(snes_sa1_bus_read(0x2306) == 0 && snes_sa1_bus_read(0x2307) == 0);
 
-    snes_bus_write(0x2250, 2); /* the sigma accumulates and clears MB */
-    snes_bus_write(0x2251, 100); snes_bus_write(0x2252, 0);
-    snes_bus_write(0x2253, 2); snes_bus_write(0x2254, 0);
-    snes_bus_write(0x2251, 200); snes_bus_write(0x2252, 0);
-    snes_bus_write(0x2253, 3); snes_bus_write(0x2254, 0);
-    CHECK(snes_bus_read(0x2306) == 0x20 && snes_bus_read(0x2307) == 0x03); /* 800 */
+    snes_sa1_bus_write(0x2250, 2); /* the sigma accumulates and clears MB */
+    snes_sa1_bus_write(0x2251, 100); snes_sa1_bus_write(0x2252, 0);
+    snes_sa1_bus_write(0x2253, 2); snes_sa1_bus_write(0x2254, 0);
+    snes_sa1_bus_write(0x2251, 200); snes_sa1_bus_write(0x2252, 0);
+    snes_sa1_bus_write(0x2253, 3); snes_sa1_bus_write(0x2254, 0);
+    CHECK(snes_sa1_bus_read(0x2306) == 0x20 && snes_sa1_bus_read(0x2307) == 0x03); /* 800 */
+
+    /* the S-CPU cannot reach the unit, and the SA-1 reads the ROM bit by bit */
+    snes_bus_write(0x2250, 0); snes_bus_write(0x2251, 9); snes_bus_write(0x2254, 0);
+    CHECK(snes_sa1_bus_read(0x2306) == 0x20 && snes_sa1_bus_read(0x2307) == 0x03);
+    snes_sa1_bus_write(0x3000, 0x34); snes_sa1_bus_write(0x3001, 0x12); snes_sa1_bus_write(0x3002, 0xab);
+    snes_sa1_bus_write(0x2258, 0x84); /* auto mode, 4 bits a read */
+    snes_sa1_bus_write(0x2259, 0x00); snes_sa1_bus_write(0x225a, 0x30); snes_sa1_bus_write(0x225b, 0x00);
+    CHECK(snes_sa1_bus_read(0x230c) == 0x34 && snes_sa1_bus_read(0x230d) == 0x12);
+    CHECK(snes_sa1_bus_read(0x230c) == 0x23 && snes_sa1_bus_read(0x230d) == 0xb1);
 
     /* the SA-1 answers the message: an I-RAM program reads the S-CPU's
      * nibble at $2200, adds one and hands it back with the IRQ bit */
@@ -2052,6 +2061,17 @@ static void extra_mappers_test(void) {
  * decimal mode. */
 static uint8_t big_rom[0x300000];
 
+static uint8_t exhi_rom[0x600000];
+
+/* ExHiROM: $80-$BF and $C0-$FF see the first 4 MiB, $00-$7D what follows */
+static void exhirom_test(void) {
+    exhi_rom[0x008000] = 0x21;
+    exhi_rom[0x408000] = 0x42;
+    snes_init(exhi_rom, sizeof exhi_rom, 2, 0, 0, 0, 0, 0);
+    CHECK(snes_bus_read(0x808000) == 0x21 && snes_bus_read(0xc08000) == 0x21);
+    CHECK(snes_bus_read(0x008000) == 0x42 && snes_bus_read(0x408000) == 0x42);
+}
+
 static void fidelity_test(void) {
     /* LoROM drops only A23: bank $40 starts at 2 MiB, $C0 mirrors $40;
      * a 3 MiB image repeats its last megabyte at 3 MiB (bank $60) */
@@ -2230,6 +2250,7 @@ int main(void) {
     s9x_interrupt_dispatch_test();
     warm_reset_test();
     fidelity_test();
+    exhirom_test();
     return 0;
 }
 

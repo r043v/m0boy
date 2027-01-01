@@ -85,11 +85,11 @@ uint64_t snes_ctx_key(const snes_cpu_t *cpu) {
 
 /* the cartridge's windows: LoROM banks repeat every $800000 (A23 is not
  * connected), HiROM every $400000;
- * ExHiROM: banks $C0-$FF at the file's start, $00-$3F/$80-$BF at $400000 */
+ * ExHiROM: banks $80-$FF at the file's start, $00-$7D at $400000 */
 static uint32_t rom_offset(const snes_cpu_t *c, uint32_t at) {
     const unsigned bank = at >> 16, off = at & 0xFFFF;
     if (c->exhirom)
-        return bank >= 0xC0 ? (uint32_t)(bank - 0xC0) * 0x10000u + off
+        return bank >= 0x80 ? (uint32_t)(bank & 0x3F) * 0x10000u + off
                             : 0x400000u + (uint32_t)(bank & 0x3F) * 0x10000u + off;
     if (c->hirom) return (uint32_t)(bank & 0x3F) * 0x10000u + off;
     return snes_lorom_offset(at, c->rom_bytes);

@@ -61,7 +61,7 @@ typedef struct {
     const uint8_t *rom;
     uint32_t rom_bytes;
     int hirom;
-    int exhirom; /* the ExHiROM map: banks $C0-$FF at the file's start */
+    int exhirom; /* the ExHiROM map: banks $80-$FF at the file's start */
     /* the phase-1 I/O state */
     int nmi_enable;
     int vblank_flag;
@@ -811,7 +811,7 @@ static inline uint8_t snes_bus_read_fast(uint32_t at) {
         const unsigned bank = at >> 16, off = at & 0xFFFF;
         uint32_t fo;
         if (c->exhirom)
-            fo = bank >= 0xC0 ? (uint32_t)(bank - 0xC0) * 0x10000u + off
+            fo = bank >= 0x80 ? (uint32_t)(bank & 0x3F) * 0x10000u + off
                               : 0x400000u + (uint32_t)(bank & 0x3F) * 0x10000u + off;
         else if (c->hirom) fo = (uint32_t)(bank & 0x3F) * 0x10000u + off;
         else fo = (uint32_t)(bank & 0x3F) * 0x8000u + (off & 0x7FFFu);
