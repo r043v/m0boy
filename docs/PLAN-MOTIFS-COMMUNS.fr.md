@@ -769,3 +769,10 @@ Au pire 0,2 déclenchement par trame, soit de l'ordre de quinze mille instructio
 d'un millième du travail d'une trame émulée (estimation, pas une mesure de temps). **Aucun site ne justifie un nouveau
 motif sur ces trois portages.** La soupape reste telle quelle. Non mesurés : GB, Mega Drive, SNES et ARM, dont les
 soupapes sont différentes.
+
+### 01/01/2027 — soupapes des cibles restantes
+
+Les générateurs GB, Mega Drive et SNES n'appellent pas `port_spin` : leurs portages rendent la main par la fenêtre
+d'évènements, testée par le code produit. Il n'y a pas de soupape à mesurer sur ces trois cibles, contrairement à ce
+qu'annonçait le relevé du 31/12. En ont une : NES, PC Engine et Z80 (mesurées ci-dessus), ARM (GP32, META) et SH-2,
+non mesurées.
