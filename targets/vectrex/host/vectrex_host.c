@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "m0_explore_host.h"
+#define M0_TRAIN_NO_TAIL /* the explorer's snapshots are the machine state alone */
+#include "m0_train.h"
 static uint8_t pixels[VX_W * VX_H];
 static uint8_t bios_image[8192];
 static m0xh_t xh;      /* --explore: the coverage-guided player (needs --coverage) */
@@ -211,6 +213,11 @@ static void record_keys(unsigned frame, uint32_t k) {
     }
   fputc('\n', record_file);
 }
+/* m0_train_pad: a b select start are the four buttons, then the stick */
+static uint32_t explore_buttons(unsigned p) {
+  return (p & 1 ? PC_A : 0) | (p & 2 ? PC_B : 0) | (p & 4 ? PC_C : 0) | (p & 8 ? PC_D : 0) |
+         (p & 16 ? PC_RIGHT : 0) | (p & 32 ? PC_LEFT : 0) | (p & 64 ? PC_UP : 0) | (p & 128 ? PC_DOWN : 0);
+}
 #ifdef VX_NATIVE
 #include "vx_gen.h"
 #ifdef VX_GEN_STATS
@@ -350,6 +357,11 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
+  /* a scout (deepeel explores with this build): snapshots and pad come from
+   * m0_train.h, no window, until its seconds are up */
+  const int training = m0_training();
+  if (!bios)
+    bios = getenv("M0_SCOUT_BIOS");
   if (!bios) {
     fprintf(stderr, "--bios is required\n");
     return 2;
@@ -447,7 +459,7 @@ int main(int argc, char **argv) {
     state_read(&audio_fraction, (uint32_t)sizeof audio_fraction, in);
     fclose(in);
   }
-  int headless = frames > 0 || xh.total != 0;
+  int headless = frames > 0 || xh.total != 0 || training;
   if (SDL_Init(headless ? SDL_INIT_TIMER
                         : SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_AUDIO)) {
     fprintf(stderr, "SDL: %s\n", SDL_GetError());
@@ -491,6 +503,16 @@ int main(int argc, char **argv) {
       const uint16_t k = pc_frontend_buttons(&pc);
       record_keys((unsigned)frame, k);
       input(v, k);
+    } else if (training) {
+      FILE *t = m0_train_frame();
+      if (t) {
+        vx_machine_state_io(v, m0_train_read, t, 1);
+        m0_train_loaded(t);
+      } else if (m0_train_over) { /* no snapshot: from power on, other buttons */
+        m0_train_over = 0;
+        vx_reset(v);
+      }
+      input(v, explore_buttons(m0_train_pad));
     } else if (script) {
       input(v, script_keys((unsigned)frame));
     }
@@ -512,6 +534,18 @@ int main(int argc, char **argv) {
     if (wav_file) {
       fwrite(audio_samples, sizeof(int16_t), sample_count, wav_file);
       wav_samples += sample_count;
+    }
+    if (training) {
+      FILE *kept = m0_scout_due();
+      if (kept) {
+        vx_machine_state_io(v, m0_train_write, kept, 0);
+        m0_scout_saved(kept);
+      }
+      if (m0_train_draw()) {
+        static uint32_t seen[VX_W * VX_H];
+        show(seen);
+        m0_train_screen(VX_W, VX_H, seen);
+      }
     }
     if (!headless) {
       static uint32_t rgb[VX_W * VX_H];

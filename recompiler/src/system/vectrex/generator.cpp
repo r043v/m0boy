@@ -220,6 +220,7 @@ bool generate(const fs::path &cartridge, const GenerateOptions &o,
                                      "/* the host's --coverage and the dispatcher's counts */\n"
                                      "#define VX_COVERAGE 1\n#define VX_GEN_STATS 1\n");
       copy_template(tpl / "host" / "vectrex_host.c", src / "vectrex_host.c");
+      copy_template(o.targets_dir / "common/runtime/m0_train.h", src / "m0_train.h");
       /* the harness's --explore player */
       copy_template(o.targets_dir / "common/host" / "m0_explore.h", src / "m0_explore.h");
       copy_template(o.targets_dir / "common/host" / "m0_explore_host.h", src / "m0_explore_host.h");
