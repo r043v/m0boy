@@ -226,6 +226,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_idle.h", src / "m0_idle.h");
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_state_io.h", src / "m0_state_io.h");
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_partial_cov.h", src / "m0_partial_cov.h");
+        copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_train.h", src / "m0_train.h");
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_desync.h", src / "m0_desync.h");
 
         /* the recompiled 65C816 code: the reset vector, the profile, what

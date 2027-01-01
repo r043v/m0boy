@@ -12,8 +12,10 @@
 #include "pc_input.h"
 #include "snes.h"
 #include "snes_hash.h"
+#include "snes_gen.h"
 #include "snes_firmware.h"
 #include "m0_desync.h"
+#include "m0_train.h"
 #include <SDL.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -140,13 +142,39 @@ static int save_battery(const char *path) {
     return ok;
 }
 
+/* Profile training and scouting: the next of the explorer's snapshots (the
+ * machine state, then bytes of its own) and random buttons. */
+static uint16_t pc_train(uint16_t report) {
+    if (!m0_training()) return report;
+    FILE *f = m0_train_frame();
+    if (f) {
+        snes_state_io(m0_train_read, f, 1);
+        m0_train_loaded(f); /* closes it */
+    } else {
+        FILE *out = m0_scout_due();
+        if (out) {
+            snes_state_io(m0_train_write, out, 0);
+            m0_scout_saved(out);
+        }
+    }
+    /* a b select start right left up down -> the SNES report */
+    static const uint16_t bits[8] = { 0x0080, 0x8000, 0x2000, 0x1000, 0x0100, 0x0200, 0x0800, 0x0400 };
+    report = 0;
+    for (unsigned i = 0; i < 8; i++) if (m0_train_pad & (1u << i)) report |= bits[i];
+    /* Y, X and the shoulders follow, over other stretches of frames */
+    static const uint16_t more[4] = { 0x4000, 0x0040, 0x0020, 0x0010 };
+    const unsigned turn = (unsigned)(m0_train_frames >> 5) * 2654435761u >> 28;
+    if (turn < 4) report |= more[turn];
+    return report;
+}
+
 int main(int argc, char **argv) {
 #ifdef M0_ROM_EXTERNAL
     m0_romx_args(&argc, argv);
     if (!(snes_rom = m0_romx_load(SNES_ROM_EXPECT_SIZE, SNES_ROM_EXPECT_CRC32, SNES_ROM_NAME))) return 2;
 #endif
     unsigned limit = 0;
-    const char *ppm = NULL, *input_path = NULL, *record_path = NULL, *wav_path = NULL, *video_arg = NULL, *save_path = NULL;
+    const char *ppm = NULL, *input_path = NULL, *record_path = NULL, *wav_path = NULL, *video_arg = NULL, *save_path = NULL, *load_path = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc)
             limit = (unsigned)strtoul(argv[++i], NULL, 10);
@@ -156,8 +184,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--record-input") && i + 1 < argc) record_path = argv[++i];
         else if (!strcmp(argv[i], "--video") && i + 1 < argc) video_arg = argv[++i];
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) save_path = argv[++i];
+        /* a state of this machine (the explorer's snapshots open too) */
+        else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) load_path = argv[++i];
+        else if (!strcmp(argv[i], "--interp")) snes_native = 0;
         else {
-            fprintf(stderr, "usage: snes_pc [--frames N] [--ppm f] [--wav f] [--input f] [--record-input f] [--video sdl|vulkan] [--save f]\n");
+            fprintf(stderr, "usage: snes_pc [--frames N] [--ppm f] [--wav f] [--input f] [--record-input f] [--video sdl|vulkan] [--save f] [--load-state f] [--interp]\n");
             return 2;
         }
     }
@@ -186,6 +217,13 @@ int main(int argc, char **argv) {
 
     snes_init(snes_rom, SNES_ROM_SIZE, SNES_MAP, SNES_SRAM_BYTES, SNES_DSP1, SNES_SA1, SNES_FX, SNES_SDD1);
     snes_firmware_load(0, argv[0]);
+    if (load_path) {
+        FILE *f = fopen(load_path, "rb");
+        if (!f) { perror(load_path); return 2; }
+        snes_state_io(m0_train_read, f, 1);
+        fclose(f);
+        if (limit) limit += machine.frames; /* --frames counts from the state */
+    }
     trace_on = m0_desync_on();
 #ifdef SNES_TRACE
     if (trace_on) snes_sinks.dsp_write = trace_dsp_write;
@@ -193,7 +231,7 @@ int main(int argc, char **argv) {
     /* a played session keeps its battery beside the program; a bounded or
      * scripted run starts blank unless --save names a file */
     static char default_save[1024];
-    if (!save_path && !limit && !input_path) {
+    if (!save_path && !limit && !input_path && !m0_training()) {
         snprintf(default_save, sizeof default_save, "%s.srm", argv[0]);
         save_path = default_save;
     }
@@ -223,7 +261,7 @@ int main(int argc, char **argv) {
         uint16_t report = snes_report(pc_frontend_buttons(&pc));
         const unsigned keys = pc_input_keys(&script, machine.frames);
         for (unsigned i = 0; i < 12; i++) if (keys & (1u << i)) report |= (uint16_t)(0x8000u >> i);
-        snes_set_joypad(report);
+        snes_set_joypad(pc_train(report));
         pc_record_buttons(record, machine.frames, keys, snes_pad_names, 12);
         snes_frame();
         /* every two seconds of play, and once at the end */
@@ -254,7 +292,8 @@ int main(int argc, char **argv) {
             else { m0_vc_invalidate(&snes_capture); snes_capture_detach(); snes_gpu_on = 0; snes_gpu_last = 0; }
         } else
 #endif
-        {
+        /* a training shows one picture in 32: nobody watches it */
+        if (!m0_training() || !(machine.frames & 31)) {
         /* the frame the lines displayed, native 256x224 */
         for (unsigned y = 0; y < 224; y++)
             for (unsigned x = 0; x < 256; x++) {
@@ -263,7 +302,7 @@ int main(int argc, char **argv) {
             }
         if (!pc_frontend_present(&pc, pixels, 256, 224, 256)) { running = 0; break; }
         }
-        pc_frontend_pace(&pc);
+        if (!m0_training()) pc_frontend_pace(&pc);
     }
     int ok = 1;
     if (save_path) ok = save_battery(save_path);
