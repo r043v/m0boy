@@ -49,6 +49,7 @@ struct Ins {
     bool sync_forced = false;        ///< ... where flags are live: they are kept
     bool port_wait = false;          ///< branch closing an I/O/status polling loop (port)
     bool port_spin = false;          ///< backward branch of a loop that may wait for the machine (port)
+    bool port_line = false;          ///< its safety net steps one line (switched-off poll)
     unsigned delay_cycles = 0;       ///< one lap of a pure delay loop, closed by this branch (port)
     unsigned sync_run = 0;           ///< T-states since a sync on the forward jumps here
     uint8_t live_in = 0, live_out = 0;
@@ -94,9 +95,10 @@ uint8_t cond_flag(unsigned cc) {
 }
 /* One turn of a loop that may be waiting (Ins::port_spin).  1024 laps: more
  * than any 8-bit counted loop, about a frame of a waiting one. */
-std::string port_spin(uint16_t target) {
+std::string port_spin(uint16_t target, bool line) {
+    // A switched-off poll may compare a line counter: one line at a time, or an event jump never shows it that line.
     char text[120];
-    std::snprintf(text, sizeof text, "if (sg_gen_port_wait(0x%04x)) return;", unsigned(target));
+    std::snprintf(text, sizeof text, "if (sg_gen_%s_wait(0x%04x)) return;", line ? "line" : "port", unsigned(target));
     return m0::port_spin_action(text);
 }
 
@@ -969,7 +971,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (track_q_) o << "    Z.q = 0;\n";
         emit_li0(o);
         if (!idle && track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
-        if (in.port_spin) o << "    { static unsigned spin_; " << port_spin(in.target) << " }\n";
+        if (in.port_spin) o << "    { static unsigned spin_; " << port_spin(in.target, in.port_line) << " }\n";
         o << emit_ram_wait(in);
         transfer(o, in, in.target, in.target_dest);
         return;
@@ -988,7 +990,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (!opt_.port) o << "    CY(" << in.taken << ");\n";
         if (opt_.port && in.port_wait)
             o << "        if (sg_gen_line_wait(" << hex(in.target) << ")) return;\n";
-        if (in.port_spin) o << "        " << port_spin(in.target) << "\n";
+        if (in.port_spin) o << "        " << port_spin(in.target, in.port_line) << "\n";
         if (in.delay_cycles)
             o << "        if (sg_gen_port_delay(" << in.delay_cycles << "u, " << hex(in.target) << ")) return;\n";
         o << emit_ram_wait(in);
@@ -1276,6 +1278,7 @@ void Emitter::plan_port_laps() {
         pat::record("Z80", br.loc >> 16, br.addr, br.target, lap.kind, "common", "unsupported port lap");
         br.delay_cycles = lap.cycles;
         br.port_spin = lap.kind == pat::Kind::may_wait;
+        br.port_line = lap.off_poll;
         if (lap.kind == pat::Kind::wait_event) {
             br.port_wait = true;
             stats_->port_waits++;

@@ -4,6 +4,7 @@
  * platform: it alone knows its registers, its cycle counters and how to leave
  * a region. */
 #pragma once
+#include "patterns.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -133,6 +134,7 @@ struct PortStep {
 struct PortLap {
     Kind kind = Kind::none;
     unsigned cycles = 0;
+    bool off_poll = false;   // a poll loop left to the safety net by --no-pattern=wait_event
 };
 template<class Op, class Find, class Describe>
 PortLap port_lap(const Op& back, const Op* cur, bool conditional, unsigned poll_limit,
@@ -142,9 +144,11 @@ PortLap port_lap(const Op& back, const Op* cur, bool conditional, unsigned poll_
     unsigned cycles = 0;
     for (unsigned n = 1; cur && n <= spin_limit; ++n) {
         if (cur == &back) {
-            if (poll && n <= poll_limit) return {Kind::wait_event};
+            const bool polls = poll && n <= poll_limit;
+            if (polls && pattern_on("wait_event")) return {Kind::wait_event};
+            if (polls) return {Kind::may_wait, 0, true};   // switched off: the safety net stays
             if (!spin) return {};
-            if (delay) return {Kind::delay, cycles + back.taken};
+            if (delay && pattern_on("delay")) return {Kind::delay, cycles + back.taken};
             return {Kind::may_wait};
         }
         const PortStep step = describe(*cur);

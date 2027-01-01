@@ -776,3 +776,20 @@ Les générateurs GB, Mega Drive et SNES n'appellent pas `port_spin` : leurs por
 d'évènements, testée par le code produit. Il n'y a pas de soupape à mesurer sur ces trois cibles, contrairement à ce
 qu'annonçait le relevé du 31/12. En ont une : NES, PC Engine et Z80 (mesurées ci-dessus), ARM (GP32, META) et SH-2,
 non mesurées.
+
+### 01/01/2027 — ce que rapportent les attentes reconnues
+
+Mêmes jeux et couvertures que ci-dessus. Instructions x86 de l'hôte avec les motifs, puis avec les six types coupés par
+`--no-pattern` (il ne reste que la soupape). Image finale et WAV identiques entre les deux, sauf `nes2` (l'image sans
+motifs diffère de la référence, celle avec motifs lui est identique).
+
+| Cas | Avec (G) | Sans (G) | Facteur |
+|---|---|---|---|
+| nes1, nes2 | 23,4 ; 22,4 | 184 ; 26,9 | 7,9 ; 1,2 |
+| sms1, sms2 | 3,65 ; 3,86 | 35,5 ; 25,9 | 9,7 ; 6,7 |
+| pce3, pce4, pce5 (`-O0`) | 16,0 ; 17,1 ; 14,2 | 20,6 ; 17,1 ; 28,7 | 1,3 ; 1,0 ; 2,0 |
+| md (Sonic, 600 trames) | 0,79 | 0,82 | 1,03 |
+
+Trouvé en mesurant : le parcours `port_lap` (Z80) ignorait `--no-pattern`. Corrigé ; une attente d'évènement ainsi
+coupée passe par une soupape qui avance d'une ligne, sans quoi une boucle sur le compteur de ligne ne finissait jamais.
+Le mode par défaut ne change pas (mêmes empreintes).
