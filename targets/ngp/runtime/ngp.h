@@ -137,7 +137,7 @@ struct ngp_t {
     uint32_t flash_blocks;
     uint8_t flash_unlocked;         /* a BIOS FLASHWRITE in flight */
     uint8_t flash_command;          /* the SNK flash command state machine */
-    uint8_t flash_status;           /* reading 0x220000/0x230000 */
+    uint8_t flash_status;           /* reading 0x220000/0x230000 (1), chips in identification mode (2, 4) */
     /* the harness reads these */
     uint32_t last_pc, last_good_pc; /* the wild fetch and where it came from */
     uint32_t executed;

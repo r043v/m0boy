@@ -243,6 +243,14 @@ static void flash_blocks(void) {
     command(0x200000, 0xA0);
     ngp_write(0x220000, 0x35);                     /* programming clears bits only */
     CHECK(cart[0x20000] == 0x05);
+    command(0x200000, 0x90);                       /* identification: Toshiba, 8 Mbit */
+    CHECK(ngp_read(0x200000) == 0x98 && ngp_read(0x200001) == 0x2C && ngp_read(0x200002) == 0);
+    CHECK(ngp_peek(0x200000) == 0x0F);
+    ngp_write(0x200000, 0xF0);
+    CHECK(ngp_read(0x200000) == 0x0F && !machine.flash_status);
+    command(0x200000, 0x80);                       /* the whole chip */
+    command(0x200000, 0x10);
+    CHECK(cart[0] == 0xFF && cart[0x20000] == 0xFF && cart[sizeof cart - 1] == 0xFF);
 }
 
 /* a 440 Hz square on the left only, one second */

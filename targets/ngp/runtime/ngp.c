@@ -42,6 +42,8 @@ static uint32_t flash_offset(uint32_t addr) {
 /* A cartridge holds one flash chip of 4, 8 or 16 Mbit, or two for 32 Mbit: 64 KiB
  * blocks, the last 64 KiB split 32 + 8 + 8 + 16 (top boot). */
 #define FLASH_CHIP 0x200000u
+/* flash_status: any bit set sends every cartridge read the slow way */
+enum { FLASH_STATUS_READ = 1, FLASH_ID_MODE = 2 /* chip 1: 4 */ };
 
 static uint32_t flash_chip_bytes(unsigned chip) {
     const uint32_t base = chip * FLASH_CHIP;
@@ -547,6 +549,16 @@ uint8_t ngp_peek(uint32_t addr) {
     return 0;
 }
 
+/* The chip in identification mode answers, instead of its contents, the maker (Toshiba) and the code of its size. */
+static uint8_t flash_id_byte(uint32_t off) {
+    const uint32_t bytes = flash_chip_bytes(off / FLASH_CHIP);
+    switch (off & 3) {
+        case 0: return 0x98;
+        case 1: return bytes == 0x80000u ? 0xAB : bytes == 0x100000u ? 0x2C : 0x2F;
+        default: return 0;                      /* no block is protected */
+    }
+}
+
 uint8_t ngp_read(uint32_t addr) {
     uint32_t off;
     addr &= 0xFFFFFF;
@@ -561,10 +573,12 @@ uint8_t ngp_read(uint32_t addr) {
     if (addr >= 0x8000 && addr < 0xC000) return ngp_gfx_read(addr);
     off = flash_offset(addr);
     if (off != 0xFFFFFFFFu) {
-        if (machine.flash_status && (off & 0xFF0000) == 0x20000) {
-            machine.flash_status = 0;
+        if ((machine.flash_status & FLASH_STATUS_READ) && (off & 0xFF0000) == 0x20000) {
+            machine.flash_status &= (uint8_t)~FLASH_STATUS_READ;
             if (addr == 0x220000 || addr == 0x230000) return 0xFF;
         }
+        if (off < machine.rom_size && (machine.flash_status & FLASH_ID_MODE << off / FLASH_CHIP))
+            return flash_id_byte(off);
         return off < machine.rom_size ? machine.rom[off] : 0;
     }
     if ((addr & 0xFF0000) == 0xFF0000) return machine.bios[addr & 0xFFFF];
@@ -587,8 +601,9 @@ void ngp_write(uint32_t addr, uint8_t v) {
     if (off != 0xFFFFFFFFu) {
         if (!machine.flash_unlocked) {
             /* the cartridge's parallel flash: the unlock sequence AA@5555,
-             * 55@2AAA selects a command (reset F0, erase 80 then AA/55 and
-             * 30 at the sector, program A0 then one data byte).  Every other
+             * 55@2AAA selects a command (reset F0, identify 90, erase 80 then
+             * AA/55 and 30 at the sector or 10 for the chip, program A0 then
+             * one data byte).  Every other
              * write is a command cycle and must not land in the ROM image:
              * treating 0x80 or 0x30 as data corrupted the sector the game was
              * polling, so its erase loop never saw 0xFF. */
@@ -601,9 +616,11 @@ void ngp_write(uint32_t addr, uint8_t v) {
                     machine.flash_command = (at == 0x2AAA && v == 0x55) ? FLASH_UNLOCK2 : FLASH_IDLE;
                     return;
                 case FLASH_UNLOCK2:
+                    if (v == 0xF0) machine.flash_status &= (uint8_t)~(FLASH_ID_MODE << off / FLASH_CHIP);
                     if (v == 0x80) machine.flash_command = FLASH_ERASE_SETUP;
                     else if (v == 0xA0) machine.flash_command = FLASH_PROGRAM;
-                    else machine.flash_command = FLASH_IDLE; /* F0 reset, 90 id, ... */
+                    else machine.flash_command = FLASH_IDLE;
+                    if (v == 0x90) machine.flash_status |= FLASH_ID_MODE << off / FLASH_CHIP;
                     return;
                 case FLASH_ERASE_SETUP:
                     machine.flash_command = (at == 0x5555 && v == 0xAA) ? FLASH_ERASE_UNLOCK1 : FLASH_IDLE;
@@ -614,6 +631,8 @@ void ngp_write(uint32_t addr, uint8_t v) {
                 case FLASH_ERASE_UNLOCK2: {
                     machine.flash_command = FLASH_IDLE;
                     if (v == 0x30) flash_erase_at(off);
+                    else if (v == 0x10 && at == 0x5555)
+                        for (unsigned n = 0; ngp_flash_erase_block(off / FLASH_CHIP, n); n++) {}
                     return;
                 }
                 case FLASH_PROGRAM:
@@ -622,8 +641,10 @@ void ngp_write(uint32_t addr, uint8_t v) {
                     if (off < machine.rom_size) { machine.rom[off] &= v; flash_mark(off); }
                     return;
                 default:
+                    /* F0, alone or after the unlock, makes the chip memory again */
+                    if (v == 0xF0) { machine.flash_status &= (uint8_t)~(FLASH_ID_MODE << off / FLASH_CHIP); return; }
                     if (at == 0x5555 && v == 0xAA) { machine.flash_command = FLASH_UNLOCK1; return; }
-                    if (off == 0x20000 || off == 0x30000) { machine.flash_status = 1; return; }
+                    if (off == 0x20000 || off == 0x30000) { machine.flash_status |= FLASH_STATUS_READ; return; }
                     return; /* protected or stray command: ignored */
             }
         }
