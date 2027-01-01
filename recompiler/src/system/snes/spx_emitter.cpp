@@ -225,50 +225,55 @@ bool SpxEmitter::load(const std::string& path, std::string& error) {
 }
 
 void SpxEmitter::walk() {
-    for (unsigned si = 0; si < spans_.size(); si++) {
+    auto decode = [this](unsigned si, unsigned pc) {
         const SpxSpan& s = spans_[si];
-        unsigned pc = s.lo;
-        while (pc <= s.hi && pc < 0xFFC0) {
-            const auto seen = ins_.find(SpxKey{pc, 0});
-            if (seen != ins_.end()) {
-                /* the previous span's three-byte pad reaches into this one:
-                 * step over what it decoded, the rest is still ours */
-                if (!seen->second.falls) break;
-                pc += seen->second.len;
-                continue;
-            }
-            const uint8_t op = s.bytes[pc - s.lo];
-            const unsigned len = spx_len(op);
-            if (len > unsigned(s.hi) - pc + 1) break;
-            SpxIns in;
-            in.pc = pc;
-            in.op = op;
-            in.len = len;
-            in.falls = !ends_walk(op);
-            if (len >= 2 && (op == 0xE4 || op == 0xEB || op == 0x7E)) {
-                /* MOV A/CMP/MOV Y with a dp operand: a literal comm-port
-                 * byte means the driver's command reads (the receiver's
-                 * skeleton and any other port reader) */
-                const uint8_t operand = s.bytes[pc - s.lo + 1];
-                if (operand >= 0xF4 && operand <= 0xF7) in.snd_port = operand;
-            }
-            bool shut;
-            if (branch_kind(op, shut) || op == 0x2F) {
-                /* the relative offset sits behind the opcode — behind the
-                 * direct-page byte on the three-byte forms */
-                const unsigned rel = len == 3 ? 2u : 1u;
-                const int off = (int8_t)s.bytes[pc - s.lo + rel];
-                in.target = (int)((pc + len + off) & 0xFFFFu);
-            } else if (op == 0x3F || op == 0x5F) {
-                /* JMP !a and JMP !a+X: the absolute target rides the
-                 * instruction (X adds at run time on 1F, the emitter keeps
-                 * it dynamic there) */
-                in.target = (int)(s.bytes[pc - s.lo + 1] | s.bytes[pc - s.lo + 2] << 8);
-            }
-            ins_.emplace(SpxKey{pc, 0}, in);
-            pc_span_[uint16_t(pc)] = si;
+        const uint8_t op = s.bytes[pc - s.lo];
+        const unsigned len = spx_len(op);
+        if (len > unsigned(s.hi) - pc + 1) return false;
+        SpxIns in;
+        in.pc = pc;
+        in.op = op;
+        in.len = len;
+        in.falls = !ends_walk(op);
+        if (len >= 2 && (op == 0xE4 || op == 0xEB || op == 0x7E)) {
+            /* MOV A/CMP/MOV Y with a dp operand: a literal comm-port
+             * byte means the driver's command reads (the receiver's
+             * skeleton and any other port reader) */
+            const uint8_t operand = s.bytes[pc - s.lo + 1];
+            if (operand >= 0xF4 && operand <= 0xF7) in.snd_port = operand;
+        }
+        bool shut;
+        if (branch_kind(op, shut) || op == 0x2F) {
+            /* the relative offset sits behind the opcode — behind the
+             * direct-page byte on the three-byte forms */
+            const unsigned rel = len == 3 ? 2u : 1u;
+            const int off = (int8_t)s.bytes[pc - s.lo + rel];
+            in.target = (int)((pc + len + off) & 0xFFFFu);
+        } else if (op == 0x3F || op == 0x5F) {
+            /* JMP !a and JMP !a+X: the absolute target rides the
+             * instruction (X adds at run time on 1F, the emitter keeps
+             * it dynamic there) */
+            in.target = (int)(s.bytes[pc - s.lo + 1] | s.bytes[pc - s.lo + 2] << 8);
+        }
+        ins_.emplace(SpxKey{pc, 0}, in);
+        pc_span_[uint16_t(pc)] = si;
+        return true;
+    };
+    /* The export marks instruction starts only: a span is one run of marked
+     * addresses plus a three-byte pad, so lo..hi-3 were all executed.  Decoded
+     * first, each is guarded by its own span, never by a neighbour whose pad
+     * reaches over rewritten bytes. */
+    for (unsigned si = 0; si < spans_.size(); si++)
+        for (unsigned pc = spans_[si].lo; pc + 3 <= spans_[si].hi && pc < 0xFFC0; pc++)
+            if (!ins_.count(SpxKey{pc, 0})) decode(si, pc);
+    /* then the straight-line code behind them, not executed yet */
+    for (unsigned si = 0; si < spans_.size(); si++) {
+        unsigned pc = spans_[si].lo;
+        while (pc <= spans_[si].hi && pc < 0xFFC0) {
+            if (!ins_.count(SpxKey{pc, 0}) && !decode(si, pc)) break;
+            const SpxIns& in = ins_.at(SpxKey{pc, 0});
             if (!in.falls) break;
-            pc += len;
+            pc += in.len;
         }
     }
 }
@@ -782,6 +787,8 @@ std::string SpxEmitter::run(const std::string& path, const std::string& header_p
         span_lo = std::min(span_lo, s.lo);
         span_hi = std::max<uint16_t>(span_hi, s.hi);
     }
+    unsigned longest = 1;
+    for (const SpxSpan& sp : spans_) longest = std::max(longest, unsigned(sp.hi - sp.lo) + 1);
     o << "\n};\nstatic const uint16_t smp_gen_span_lo = " << hex4(span_lo)
       << ", smp_gen_span_hi = " << hex4(span_hi) << ";\n"
       << "uint8_t smp_gen_touched;   /* a store landed inside the driver's blocks */\n";
@@ -835,10 +842,17 @@ std::string SpxEmitter::run(const std::string& path, const std::string& header_p
       << "    smp_gen_calls++;\n"
       << "    return region_fn[entry_region[entry]](budget, entry_local[entry]);\n"
       << "}\n\n"
+      << "/* every A-RAM store comes here: the spans are sorted by lo, so only those\n"
+      << " * starting within the longest length below the address can hold it */\n"
       << "void snes_smp_gen_touch(uint16_t at) {\n"
       << "    if (at < smp_gen_span_lo || at > smp_gen_span_hi) return;\n"
-      << "    for (unsigned i = 0; i < sizeof smp_gen_span / sizeof *smp_gen_span; i++)\n"
-      << "        if (at >= smp_gen_span[i].lo && at <= smp_gen_span[i].hi) { smp_gen_span_state[i] = 255u; smp_gen_touched = 1; }\n"
+      << "    unsigned lo = 0, hi = sizeof smp_gen_span / sizeof *smp_gen_span;\n"
+      << "    while (lo < hi) {\n"
+      << "        const unsigned mid = (lo + hi) / 2;\n"
+      << "        if (smp_gen_span[mid].lo <= at) lo = mid + 1; else hi = mid;\n"
+      << "    }\n"
+      << "    while (lo-- && (unsigned)(at - smp_gen_span[lo].lo) < " << longest << "u)\n"
+      << "        if (at <= smp_gen_span[lo].hi) { smp_gen_span_state[lo] = 255u; smp_gen_touched = 1; }\n"
       << "}\n";
     return o.str();
 }
