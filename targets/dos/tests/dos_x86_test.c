@@ -173,7 +173,19 @@ static int test_clock_audio(void) {
     return audible_frames != 12 || services.stk.voices[0].id != 0;
 }
 
+static int test_alias(void) {
+    uint8_t ram[64] = { 0xf6, 0xc8, 0x01, 0xf7, 0xc8, 0x00, 0x00, 0x00, 0x80 }; /* test al,1 ; test eax,80000000h */
+    DosX86 cpu;
+    dos_x86_init_flat(&cpu, 0, 0x40);
+    const DosX86Bus bus = { .read = read_byte, .write = write_byte, .context = ram };
+    cpu.reg[X86_EAX] = 0x80000000u;
+    if (dos_x86_execute(&cpu, &bus, NULL) != DOS_X86_OK || cpu.eip != 3 || !(cpu.eflags & 0x40)) return 1;
+    return dos_x86_execute(&cpu, &bus, NULL) != DOS_X86_OK || cpu.eip != 9 || (cpu.eflags & 0x40) != 0 ||
+        !(cpu.eflags & 0x80);
+}
+
 int main(void) {
+    if (test_alias()) return 90;
     int audio_result = test_clock_audio();
     if (audio_result) {
         fprintf(stderr, "DOS audio/clock test failed (%d)\n", audio_result);

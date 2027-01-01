@@ -799,7 +799,7 @@ static DosX86Result group3(Decode *d, unsigned op, unsigned width,
     uint32_t mask = width_mask(size);
     Operand rm = decode_rm(d, modrm, address32, segment, size);
     uint32_t value = get(d, rm, size);
-    if (group == 0) {
+    if (group <= 1) { /* /1 is the alias of TEST that processors execute */
         uint32_t immediate = fetch(d, size);
         alu(cpu, AND, size, value, immediate);
     } else if (group == 2) put(d, rm, size, ~value);
