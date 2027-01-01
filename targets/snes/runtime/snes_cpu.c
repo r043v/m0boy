@@ -200,7 +200,7 @@ static inline unsigned snes_virt_line_len(unsigned line) {
 }
 static inline void snes_virt_joypad(void) {
     if (__builtin_expect(machine.alt_poll_timings, 0))
-        snes_virt_joypad();
+        snes_auto_joypad_sync(snes_virt_master, (unsigned)snes_cpu_virt_line(), snes_virt_eff_hc());
 }
 /* snes_hdma_bus_op without the call when both trigger points of this line
  * are already past and no HDMA transfer is pending. */
@@ -728,6 +728,48 @@ static void snes_sync_stop(const snes_cpu_t *cpu) {
     if (snes_sync_stop_trace) snes_sync_stop_trace(at, cpu->cycles, cpu->slow);
 }
 #ifdef SNES_NATIVE
+/* The main CPU asleep (WAI or STP): 6 master clocks a turn up to the slice's
+ * end.  snes_hdma_bus_op does nothing before the line's next trigger point
+ * unless a transfer is pending, so those turns are taken in one step. */
+static int32_t snes_virt_sleep(int32_t budget, uint32_t until) {
+    while (budget > 0) {
+        int32_t room = budget;
+        if (snes_slice_phys_limit) {
+            const int64_t left = (int64_t)snes_slice_phys_limit - (int64_t)machine.dma_stolen -
+                                 (int64_t)(uint32_t)(until - (uint32_t)budget);
+            if (left <= 0) {
+                snes_slice_done = 1;
+                break;
+            }
+            if (left < room) room = (int32_t)left;
+        }
+        if (!machine.hdma_pending && !machine.alt_poll_timings) {
+            const int32_t vline = snes_cpu_virt_line();
+            const int32_t hc = snes_virt_eff_hc();
+            int32_t next = INT32_MAX;
+            if (!machine.hdma_init_triggered && vline == 0)
+                next = 12 + (int32_t)machine.dma_d;
+            if (!machine.hdma_triggered && vline < (int32_t)machine.vblank_line && next > 1104)
+                next = 1104;
+            if (next > hc) {
+                if (next != INT32_MAX && (next - hc + 5) / 6 < room) room = (next - hc + 5) / 6;
+                snes_hdma_last_clocks = 0;
+                snes_virt_hc += 6 * room;
+                snes_virt_master += 6ULL * (uint32_t)room;
+                budget -= room;
+                continue;
+            }
+        }
+        snes_virt_hdma(snes_virt_eff_hc(), 6u);
+        if (snes_virt_active && snes_hdma_last_clocks) { snes_virt_hc += (int32_t)snes_hdma_last_clocks; snes_virt_master += snes_hdma_last_clocks; snes_hdma_last_clocks = 0; }
+        snes_virt_hc += 6;
+        snes_virt_master += 6;
+        snes_virt_joypad();
+        budget--;
+    }
+    return budget;
+}
+
 static void snes_interp(snes_cpu_t *cpu, uint32_t until);
 void snes_interp_run(snes_cpu_t *cpu, uint32_t until) { snes_interp(cpu, until); }
 #define SNES_INTERP_FN static void snes_interp
@@ -788,19 +830,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
                 snes_virt_master = 6ULL * ((uint64_t)cyc0_ + (uint64_t)machine.dma_total) +
                                    (uint64_t)cpu->slow + machine.dma_frac;
                 snes_virt_active = 1;
-                while (budget > 0) {
-                    if (snes_slice_phys_limit &&
-                        (uint32_t)(until - (uint32_t)budget) + machine.dma_stolen >= snes_slice_phys_limit) {
-                        snes_slice_done = 1;
-                        break;
-                    }
-                    snes_virt_hdma(snes_virt_eff_hc(), 6u);
-                    if (snes_virt_active && snes_hdma_last_clocks) { snes_virt_hc += (int32_t)snes_hdma_last_clocks; snes_virt_master += snes_hdma_last_clocks; snes_hdma_last_clocks = 0; }
-                    snes_virt_hc += 6;
-                    snes_virt_master += 6;
-                    snes_virt_joypad();
-                    budget--;
-                }
+                budget = snes_virt_sleep(budget, until);
                 if (!snes_slice_done) cpu->slow = 0;
                 break;
             }
@@ -818,19 +848,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
                     snes_virt_master = 6ULL * ((uint64_t)cyc0_ + (uint64_t)machine.dma_total) +
                                        (uint64_t)cpu->slow + machine.dma_frac;
                     snes_virt_active = 1;
-                    while (budget > 0) {
-                        if (snes_slice_phys_limit &&
-                            (uint32_t)(until - (uint32_t)budget) + machine.dma_stolen >= snes_slice_phys_limit) {
-                            snes_slice_done = 1;
-                            break;
-                        }
-                        snes_virt_hdma(snes_virt_eff_hc(), 6u);
-                        if (snes_virt_active && snes_hdma_last_clocks) { snes_virt_hc += (int32_t)snes_hdma_last_clocks; snes_virt_master += snes_hdma_last_clocks; snes_hdma_last_clocks = 0; }
-                        snes_virt_hc += 6;
-                        snes_virt_master += 6;
-                        snes_virt_joypad();
-                        budget--;
-                    }
+                    budget = snes_virt_sleep(budget, until);
                     if (!snes_slice_done) cpu->slow = 0;
                     break;
                 }
