@@ -13,9 +13,10 @@ struct GenerateOptions {
     unsigned heap_bytes = 0;      ///< 0: the runtime's default
     std::string compiler = "gcc"; ///< firmware compiler: gcc or clang
     bool precise = false;         ///< generic translation, no specialization (--meta-precise)
+    bool own_chain = false;       ///< p8n (--p8n), the only chain of a build without femto8
 };
 
-// Compiles the cartridge's Lua to C (p8c) and writes a META firmware project
+// Compiles the cartridge's Lua to C (p8c or p8n) and writes a META firmware project
 // or a host harness project.
 bool generate(const std::filesystem::path& cartridge, const GenerateOptions&, std::string& error);
 

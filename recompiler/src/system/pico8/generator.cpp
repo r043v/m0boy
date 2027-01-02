@@ -9,6 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 
+extern "C" int p8n_main(int argc, char** argv);
 #ifdef M0BOY_PICO8
 extern "C" int p8c_main(int argc, char** argv);
 #endif
@@ -40,7 +41,8 @@ std::string name83(std::string base, std::string ext) {
 /* femto8's licence, delivered with every generated project: its Lua-written API
  * is compiled into the program (MIT asks for the notice in all copies). */
 constexpr const char* femto8_notice =
-    "This project contains the Lua functions of the PICO-8 API from femto8, under its licence:\n\n"
+    "This project contains code derived from femto8 (the PICO-8 runtime and, with p8c, the Lua functions\n"
+    "of the API), under its licence:\n\n"
     R"MIT(Copyright 2023 Ben Baker
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
@@ -53,11 +55,13 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& error) {
     error.clear();
-#ifndef M0BOY_PICO8
-    (void)cartridge; (void)o;
-    error = "m0boy was built without PICO-8 support (set FEMTO8_DIR to a femto8 checkout)";
-    return false;
+#ifdef M0BOY_PICO8
+    const bool own = o.own_chain;
 #else
+    const bool own = true;
+#endif
+    /* p8n translates generically, as p8c does with --precise: same runtime settings */
+    const bool precise = own || o.precise;
     try {
         if (o.target != TargetId::meta && o.target != TargetId::desktop && o.target != TargetId::espboy &&
             o.target != TargetId::pokitto && o.target != TargetId::pc && o.target != TargetId::aka)
@@ -85,10 +89,20 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
 
         /* the cartridge: p8_gen.c (the functions) and p8_cart.c (the data) */
         std::string cart = cartridge.string(), dir = src.string();
-        char arg0[] = "p8c", arg_o[] = "-o";
-        char arg_precise[] = "--precise";
-        char* argv[] = { arg0, cart.data(), arg_o, dir.data(), o.precise ? arg_precise : nullptr, nullptr };
-        if (p8c_main(o.precise ? 5 : 4, argv) != 0) throw std::runtime_error("p8c could not compile " + cartridge.string());
+        char arg_o[] = "-o";
+        if (own) {
+            char arg0[] = "p8n";
+            char* argv[] = { arg0, cart.data(), arg_o, dir.data(), nullptr };
+            if (p8n_main(4, argv) != 0) throw std::runtime_error("p8n could not compile " + cartridge.string());
+        }
+#ifdef M0BOY_PICO8
+        else {
+            char arg0[] = "p8c";
+            char arg_precise[] = "--precise";
+            char* argv[] = { arg0, cart.data(), arg_o, dir.data(), precise ? arg_precise : nullptr, nullptr };
+            if (p8c_main(precise ? 5 : 4, argv) != 0) throw std::runtime_error("p8c could not compile " + cartridge.string());
+        }
+#endif
 
         for (const char* name : { "p8rt.c", "p8rt.h", "p8gfx.c", "p8gfx.h", "p8lib.c", "p8main.c", "p8main.h", "p8_audio.h",
                                   "p8_audio.c", "fix32.h", "trigtables.h", "p8_font.h", "p8_rom.h", "p8_natives.def", "p8_consts.def" })
@@ -96,7 +110,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_divide.h", src / "m0_divide.h");
         std::ostringstream config;
         config << "#pragma once\n";
-        config << (o.precise ? "/* precise mode: generic translation */\n#define P8_PRECISE 1\n" : "/* specialized translation */\n");
+        config << (precise ? "/* precise mode: generic translation */\n#define P8_PRECISE 1\n" : "/* specialized translation */\n");
         /* what the 32 KiB of RAM leave once the screen (8 KiB), the drivers and a few KiB of C stack
          * are counted; the heap's block headers limit it to 32 KiB (the Pokitto's main RAM is the
          * same 32 KiB, its audio queue lives in the 2 KiB bank) */
@@ -336,7 +350,6 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
         error = e.what();
         return false;
     }
-#endif
 }
 
 } // namespace m0boy::pico8

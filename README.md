@@ -132,8 +132,9 @@ A check says that the project generates, not that every game is playable. The ca
 
 ## Build and test
 
-CMake 3.20+, Ninja, a C/C++ compiler, Python 3, zlib; PlatformIO for the META and the ESPboy. PICO-8 needs a
-[femto8](https://github.com/benbaker76/femto8) checkout (`FEMTO8_DIR`, default `../femto8`).
+CMake 3.20+, Ninja, a C/C++ compiler, Python 3, zlib; PlatformIO for the META and the ESPboy. PICO-8 projects are
+written by `p8n` (`--p8n`); a [femto8](https://github.com/benbaker76/femto8) checkout (`FEMTO8_DIR`, default
+`../femto8`) adds the older `p8c` chain, which is then the default.
 
 ```bash
 cmake -S . -B build -G Ninja -DBUILD_TESTS=ON

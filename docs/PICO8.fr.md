@@ -34,7 +34,9 @@ change de mode d'affichage.
   RGBA8 non entrelacé 160 × 205, 1 Mio maximum, code brut, `:c:` ou `pxa`).
   La compilation Lua utilise toujours le compilateur de [femto8](https://github.com/benbaker76/femto8) (Lua 5.2
   PICO-8, nombres 16.16). femto8 reste un dépôt à part : `FEMTO8_DIR` (par
-  défaut `../femto8`) ; sans lui, CMake construit m0boy sans PICO-8.
+  défaut `../femto8`). `m0recomp --p8n` écrit le projet avec `p8n`, le front-end
+  propre au projet ; sans femto8, c'est la seule chaîne et elle est prise d'office.
+  Le runtime reste pour partie écrit d'après femto8, dont l'avis est joint aux projets.
 - **Générateur** (`recompiler/src/system/pico8/p8c.c`) : une fonction C par
   fonction Lua, les registres dans la pile de valeurs du runtime, les globales
   en variables C, les constantes dans la flash. Les fonctions Lua de l'API de

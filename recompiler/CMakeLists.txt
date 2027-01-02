@@ -179,7 +179,7 @@ target_link_libraries(m0boy PRIVATE m0recomp_build)
 add_library(m0boy_p8n STATIC src/system/pico8/p8_lex.c src/system/pico8/p8_parse.c
     src/system/pico8/p8_scope.c src/system/pico8/p8_ir.c src/system/pico8/p8_ir_print.c
     src/system/pico8/p8_emit.c src/system/pico8/p8_text.c src/system/pico8/p8_png.c
-    src/system/pico8/p8_code.c src/system/pico8/p8_api.c)
+    src/system/pico8/p8_code.c src/system/pico8/p8_api.c src/system/pico8/p8n_run.c)
 target_link_libraries(m0boy_p8n PRIVATE ZLIB::ZLIB)
 target_include_directories(m0boy_p8n PRIVATE ${PROJECT_SOURCE_DIR}/targets/pico8/runtime)
 target_compile_definitions(m0boy_p8n PRIVATE _GNU_SOURCE)
@@ -216,7 +216,8 @@ if(EXISTS "${FEMTO8_DIR}/src/lua/lparser.c")
     target_link_libraries(p8c PRIVATE m0boy_p8c)
 endif()
 
-# m0recomp_core compiles PICO-8 projects when the front end is there
+# m0recomp_core compiles PICO-8 projects with p8n, and with p8c when femto8 is there
+target_link_libraries(m0recomp_core PUBLIC m0boy_p8n)
 if(TARGET m0boy_p8c)
     target_link_libraries(m0recomp_core PUBLIC m0boy_p8c)
     target_compile_definitions(m0recomp_core PRIVATE M0BOY_PICO8=1)
