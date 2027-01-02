@@ -294,9 +294,6 @@ __attribute__((always_inline)) static inline const char *p8_gets_i(Val *d, const
 void p8_setf_p(const Val *t, const Str *k, const Val *v, unsigned slot);
 const char *p8_trysetf_p(const Val *t, const Str *k, const Val *v, unsigned slot);
 void p8_set_p(const Val *t, const Val *k, const Val *v);
-/* In a loop `loop` (the FORPREP registers): walks past the elements of t whose
- * field k differs from want, never past the last iteration. */
-void p8_scan_p(const Val *t, Val *loop, const Str *k, unsigned slot, const Val *want, int skip_nil);
 const char *p8_tryset_p(const Val *t, const Val *k, const Val *v);
 void p8_arith_p(int op, Val *d, const Val *a, const Val *b);
 void p8_unm_p(Val *d, const Val *v);
@@ -305,26 +302,6 @@ void p8_len_p(Val *d, const Val *v);
 void p8_concat_p(Val *d, const Val *first, int count);
 void p8_newtab_p(Val *d, unsigned narr, unsigned nhash);
 int p8_eq_p(const Val *a, const Val *b);
-/* a == b when finding out runs no code: 1, 0, or -1 (tables with a metatable) */
-__attribute__((always_inline)) static inline int p8_pure_eq(const Val *a, const Val *b) {
-    if (a->t != b->t) return 0;
-    switch (a->t) {
-    case P8_NIL: return 1;
-    case P8_NUM: return a->u.n == b->u.n;
-    case P8_BOOL: return a->u.b == b->u.b;
-    case P8_STR: return p8_eq_p(a, b) == 1;
-    case P8_TAB: return a->u.t == b->u.t ? 1 : p8_tab_meta(a->u.t) || p8_tab_meta(b->u.t) ? -1 : 0;
-    default: return p8_eq_p(a, b) == 1;
-    }
-}
-/* the iterations of the FORPREP registers `loop` that can be walked without
- * running their body: from *i up to, never including, *last */
-static inline int p8_loop_span(const Val *loop, int *i, int *last) {
-    if (loop[2].u.n != fix32_from_int(1) || (loop[0].u.n & 0xffff)) return 0;
-    *i = loop[0].u.n >> 16;
-    *last = loop[1].u.n >> 16;
-    return *i >= 1;
-}
 int p8_lt_p(const Val *a, const Val *b);
 int p8_le_p(const Val *a, const Val *b);
 #define P8_ARITH_INLINE(name, op, fn) \
@@ -345,9 +322,6 @@ static inline int p8_eqi_p(const Val *a, const Val *b) {
 }
 static inline int p8_lti_p(const Val *a, const Val *b) { return (a->t == P8_NUM && b->t == P8_NUM) ? a->u.n < b->u.n : p8_lt_p(a, b); }
 static inline int p8_lei_p(const Val *a, const Val *b) { return (a->t == P8_NUM && b->t == P8_NUM) ? a->u.n <= b->u.n : p8_le_p(a, b); }
-/* numeric for: the three control values must be numbers */
-void p8_forprep(Val *ra);
-
 /* ---- helpers for natives ---- */
 #define P8_ARG(i) ((i) < nargs ? base[i] : V_NIL)
 fix32_t p8_arg_num_slow(const Val *base, int nargs, int i, fix32_t def);

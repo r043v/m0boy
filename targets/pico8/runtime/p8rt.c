@@ -1474,16 +1474,6 @@ fix32_t p8_arg_num_slow(const Val *base, int nargs, int i, fix32_t def) {
 }
 
 
-void p8_forprep(Val *ra) {
-    int ok;
-    for (int i = 0; i < 3; i++) {
-        const fix32_t n = p8_tonumber_slow(ra[i], &ok);
-        if (!ok) p8_error(i == 0 ? "'for' initial value must be a number" : i == 1 ? "'for' limit must be a number" : "'for' step must be a number", "");
-        ra[i] = V_NUM(n);
-    }
-    ra[0] = V_NUM(fix32_sub(ra[0].u.n, ra[2].u.n));
-}
-
 /* ------------------------------------------- the generated code's interface */
 const Val p8_k_nil = { { 0 }, P8_NIL };
 const Val p8_k_true = { { .b = 1 }, P8_BOOL };
@@ -1496,48 +1486,6 @@ const char *p8_get_p(Val *d, const Val *t, const Val *k) {
         if (i < tab->asize && tab->arr[i].t != P8_NIL) { *d = tab->arr[i]; return 0; }
     }
     return table_get(d, *t, *k);
-}
-void p8_scan_p(const Val *t, Val *loop, const Str *k, unsigned slot, const Val *want, int skip_nil) {
-    if (t->t != P8_TAB || loop[2].u.n != fix32_from_int(1) || (loop[0].u.n & 0xffff)) return;
-    const Tab *const tab = t->u.t;
-    int i = loop[0].u.n >> 16;
-    const int last = loop[1].u.n >> 16;
-    const int end = last <= (int)tab->asize ? last : (int)tab->asize + 1;
-    if (i < 1) return;
-    /* objects of one kind come in runs: the last shape that holds the field,
-     * and the last value turned down, need no second look */
-    unsigned held = ~0u, values_n = 0;
-    VU turned = { 0 };
-    int any = 0;
-    const unsigned wanted = want->t;
-    const VU w = want->u;
-    for (const Val *e = &tab->arr[i - 1]; i < end; i++, e++) {
-        if (e->t == P8_NIL) {
-            if (skip_nil) continue;
-            break;
-        }
-        if (e->t != P8_TAB || !SHAPED(e->u.t)) break;
-        const Rec *const r = rec_of(e->u.t);
-        if (r->shape != held) {
-            const P8Shape *const s = &p8_shapes[r->shape];
-            if (slot >= s->n || s->keys[slot] != k) break;
-            held = r->shape;
-            values_n = s->n;
-        }
-        const unsigned type = r->type[slot];
-        if (type == P8_NIL) break;
-        if (type != wanted) continue;
-        const VU v = rec_values(r, values_n)[slot];
-        if (type == P8_NUM) { if (v.n == w.n) break; }
-        else if (type == P8_BOOL) { if (v.b == w.b) break; }
-        else if (any && v.t == turned.t) continue;
-        else {
-            if (type == P8_STR ? str_eq(v.s, w.s) : v.t == w.t || (type == P8_TAB && p8_tab_meta(v.t))) break;
-            turned = v;
-            any = 1;
-        }
-    }
-    loop[0].u.n = loop[3].u.n = fix32_from_int(i);
 }
 const char *p8_gets_p(Val *d, const Val *t, const Str *k, unsigned slot) {
     /* k is a constant of the cartridge: a record holds it at `slot` or not at all */
