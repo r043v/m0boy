@@ -199,6 +199,17 @@ static inline __m128i row_select(__m128i keep, __m128i old, __m128i drawn)
 {
     return _mm_or_si128(_mm_and_si128(keep, old), _mm_andnot_si128(keep, drawn));
 }
+
+static inline void draw_full_row(const Ws *ws, unsigned vm, const Palette *mono, unsigned palette,
+                                 const uint32_t half[2], bool clear, unsigned flag, Pixel *pixels)
+{
+    const __m128i index = _mm_set_epi32(0, 0, (int)half[1], (int)half[0]);
+    __m128i drawn = _mm_or_si128(row_colours(row_palette(ws, vm, mono, palette), index),
+                                 _mm_set1_epi16((short)flag));
+    if (clear)
+        drawn = row_select(row_blank(index), _mm_loadu_si128((const __m128i *)(pixels)), drawn);
+    _mm_storeu_si128((__m128i *)(pixels), drawn);
+}
 #else
 typedef struct { char none; } Palette;
 #endif
@@ -232,6 +243,25 @@ static inline void draw_screen(const Ws *ws, unsigned vm, unsigned screen, unsig
     const unsigned scroll = io[0x10 + screen * 2];
     const unsigned flag = screen ? SCREEN2_PIXEL : 0;
     for (unsigned x = first; x < end; ) {
+#if WS_ROW_SIMD
+        /* After a partial leading tile, consume the aligned interior in one pass. */
+        if (!vm && hole_first > hole_last && !((x + scroll) & 7) && x + 8 <= end) {
+            const uint8_t *entries = ws->ram + map + (y / 8) * 64;
+            unsigned offset = (x + scroll) / 8 * 2;
+            do {
+                const uint8_t *entry = entries + (offset & 63);
+                unsigned attr = entry[0] | (entry[1] << 8);
+                unsigned palette = (attr >> 9) & 15;
+                uint32_t half[2];
+                tile_row(ws, 0, attr, y & 7, false, &half[0], &half[1]);
+                if (!(palette & 4) || (half[0] | half[1]))
+                    draw_full_row(ws, 0, mono, palette, half, palette & 4, flag, pixels + x);
+                offset += 2;
+                x += 8;
+            } while (x + 8 <= end);
+            continue;
+        }
+#endif
         unsigned sx = (x + scroll) & 255;
         unsigned entry = map + ((y / 8) * 32 + sx / 8) * 2;
         unsigned attr = ws->ram[entry] | (ws->ram[entry + 1] << 8);
@@ -249,12 +279,7 @@ static inline void draw_screen(const Ws *ws, unsigned vm, unsigned screen, unsig
         }
 #if WS_ROW_SIMD
         if (count == 8 && (hole_first > hole_last || x + 7 < hole_first || x > hole_last)) {
-            const __m128i index = _mm_set_epi32(0, 0, (int)half[1], (int)half[0]);
-            __m128i drawn = _mm_or_si128(row_colours(row_palette(ws, vm, mono, palette), index),
-                                         _mm_set1_epi16((short)flag));
-            if (clear)
-                drawn = row_select(row_blank(index), _mm_loadu_si128((const __m128i *)(pixels + x)), drawn);
-            _mm_storeu_si128((__m128i *)(pixels + x), drawn);
+            draw_full_row(ws, vm, mono, palette, half, clear, flag, pixels + x);
             x += 8;
             continue;
         }
