@@ -243,8 +243,8 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
         copy_template(tpl / "runtime" / "dos_assets.h", src / "dos_assets.h");
         copy_template(tpl / "runtime" / "dos_hash.h", src / "dos_hash.h");
         copy_template(tpl / "runtime" / "dos_gen.h", src / "dos_gen.h");
-        copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_partial_cov.h",
-                      src / "m0_partial_cov.h");
+        for (const char *name : {"m0_partial_cov.h", "m0_train.h"})
+            copy_template(o.meta_templates.parent_path() / "common" / "runtime" / name, src / name);
         for (const char *name : {"dos_x86.c", "dos_le.c", "dos_services.c", "dos_stk.c", "dos_assets.c"})
             copy_template(tpl / "runtime" / name, src / name);
         write(src / "dos_cart.c",
@@ -330,7 +330,8 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
         }
         if (com) config += "#define DOS_PROGRAM_COM 1\n";
         write(src / "dos_config.h", config);
-        copy_template(tpl / "host" / "dos_gen_host.c", o.output / "host" / "dos_gen_host.c");
+        for (const char *name : {"dos_gen_host.c", "dos_scout.c", "dos_scout.h"})
+            copy_template(tpl / "host" / name, o.output / "host" / name);
         /* the window every m0boy program opens */
         for (const char* name : {"dos_window.c", "dos_window.h"})
             copy_template(tpl / "host" / name, o.output / "host" / name);
@@ -344,7 +345,7 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
               "set(CMAKE_C_STANDARD 11)\n"
               "if(NOT CMAKE_BUILD_TYPE)\n    set(CMAKE_BUILD_TYPE Release)\nendif()\n"
               "set(SRC ${CMAKE_CURRENT_SOURCE_DIR}/../src)\n"
-              "add_executable(" + o.name + "_host dos_gen_host.c " + sources + ")\n"
+              "add_executable(" + o.name + "_host dos_gen_host.c dos_scout.c " + sources + ")\n"
               "target_include_directories(" + o.name + "_host PRIVATE ${SRC})\n"
               "target_compile_definitions(" + o.name + "_host PRIVATE" + defs + ")\n"
               "target_compile_options(" + o.name + "_host PRIVATE -O2 -w)\n"

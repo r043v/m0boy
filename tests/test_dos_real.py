@@ -177,6 +177,77 @@ def packed(cli, work):
     assert len(left.read_text().splitlines()) <= 3, left.read_text()   # the translated payload runs
 
 
+def rep_program():
+    """Long REP MOVSW under a fast IRQ0: the interrupt cuts the string move, which resumes where it stopped."""
+    code, org = bytearray(), 0x100
+
+    def emit(hexa):
+        code.extend(bytes.fromhex(hexa))
+
+    emit("b034 e643 b040 e640 b000 e640")         # PIT channel 0: reload 40h
+    emit("ba0000 b81c25 cd21")                    # INT 21h: INT 1Ch = tick
+    tick_ref = len(code) - 7
+    emit("8cc8 050010 8ed8 8ec0 fb fc bd0600")    # ds = es = cs + 1000h, six laps
+    emit("2e833e040600 74f8")                     # the new period starts with the first tick
+    lap = len(code)
+    emit("31f6 bf0040 b90018 f3a5")               # rep movsw, 1800h words
+    emit("4d")
+    emit("75 %02x" % ((lap - len(code) - 2) & 255))
+    emit("b8004c cd21")
+    tick = len(code)
+    emit("2eff060406 2e890e0606 2e010e0806 cf")   # count; CX where the move was cut, and their sum
+    struct.pack_into("<H", code, tick_ref, org + tick)
+    return bytes(code)
+
+
+def wrap_program(straddle: bool):
+    """An MZ whose code runs off the end of its 64 KiB segment, between two instructions or inside one."""
+    image = bytearray(0x10000)
+    back = 1 if straddle else 0   # where execution continues at the start of the segment
+    tail = bytes.fromhex("b80100 40434343 ba3412" if straddle else "b80100 4043434343")
+    start = 0x10000 - len(tail) + back
+    for i, byte in enumerate(tail):
+        image[(start + i) & 0xffff] = byte
+    at = back
+    rest = bytearray.fromhex("01d1 4f 7403 e90000 b8004c cd21")   # add cx,dx ; dec di ; jz ; jmp near
+    struct.pack_into("<H", rest, 6, (start - (at + 8)) & 0xffff)
+    image[at:at + len(rest)] = rest
+    entry = bytearray.fromhex("bf0500 31c9 e90000")
+    struct.pack_into("<H", entry, 6, (start - (0x40 + 8)) & 0xffff)
+    image[0x40:0x40 + len(entry)] = entry
+    total = 0x20 + len(image)
+    header = struct.pack("<2s13H", b"MZ", total % 512, (total + 511) // 512, 0, 2, 0x20, 0xffff, 0x1000, 0x100,
+                         0, 0x40, 0, 0x1c, 0)
+    return header.ljust(0x20, b"\0") + bytes(image)
+
+
+def edges(cli, work):
+    for name, data, least in (("REP.COM", rep_program(), 10), ("WRAP.EXE", wrap_program(False), 8),
+                              ("STRAD.EXE", wrap_program(True), 7)):
+        root = work / name.replace(".", "_")
+        root.mkdir()
+        exe = root / name
+        exe.write_bytes(data)
+        os.chdir(root)
+        _, plain = build(cli, root / "plain", exe)
+        cov = root / "edge.cov"
+        full = summary(run(plain, "--steps", 2000000, env=dict(ENV, M0_COVERAGE=str(cov))))
+        assert full[3] != "0" and int(full[0]) < 2000000, (name, full)
+        out, native = build(cli, root / "native", exe, "--coverage", cov)
+        m = re.search(r"instructions:\s+(\d+) translated", out)
+        assert m and int(m.group(1)) >= least, (name, out)
+        for steps in (1, 3, 5, 9, 12, 31, 137, 1001, 6007, 20011, 2000000):
+            ram_n, ram_i = root / f"n{steps}.ram", root / f"i{steps}.ram"
+            out_n = run(native, "--steps", steps, "--ram-dump", ram_n)
+            out_i = run(native, "--steps", steps, "--interp", "--ram-dump", ram_i)
+            assert summary(out_n) == summary(out_i), f"{name} steps {steps}: native != interp\n{out_n}\n{out_i}"
+            assert ram_n.read_bytes() == ram_i.read_bytes(), f"{name} steps {steps}: RAM differs"
+        if name == "REP.COM":
+            ticks, cut = struct.unpack_from("<2H", (root / "i2000000.ram").read_bytes(), 0x10604)
+            assert ticks > 3 and 0 < cut < 0x1800, (ticks, cut)   # an interrupt landed inside the move
+        print(f"{name}: ok ({m.group(1)} translated, {full[0]} steps)")
+
+
 def build(cli, project, exe, *extra):
     out = run(cli, exe, "--system", "dos", "--target", "desktop", "--output-prefix", "real",
               "-o", project, *extra)
@@ -193,6 +264,7 @@ def main():
     try:
         packed(cli, work)
         timer(cli, work)
+        edges(cli, work)
         for name, data in (("REAL.COM", program(0x100, False)[0]), ("REAL.EXE", build_mz())):
             root = work / name.replace(".", "_")
             root.mkdir()

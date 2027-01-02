@@ -235,3 +235,10 @@ identiques à `--interp`.
 - Le coût par instruction invitée (19,29 hôte pour le natif, 337,13 pour l'oracle avec le
   LTO du script ; 22,29 / 355,63 sans LTO) reste mesuré sur fixture synthétique ; aucune
   mesure sur programme DOS réel n'est avancée ici.
+
+## Éclaireur de deepeel (2 janvier 2027)
+
+L'hôte généré sait jouer en éclaireur (`host/dos_scout.c`, protocole `m0_train.h`) : sans fenêtre, depuis la mise
+sous tension, touches aléatoires, têtes interprétées envoyées en couverture v1. Il ne charge aucun état : la machine
+DOS de deepeel n'en enregistre pas. `M0_SCOUT_ROM` donne le chemin du programme, pour les fichiers voisins.
+`IRET` reste à l'interpréteur.

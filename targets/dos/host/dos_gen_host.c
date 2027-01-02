@@ -18,6 +18,7 @@
 #include "dos_gen.h"
 #endif
 #include "m0_partial_cov.h"
+#include "dos_scout.h"
 #ifdef DOS_HOST_SDL
 #include "dos_window.h"
 #endif
@@ -106,6 +107,44 @@ static void write_ppm(const char *path, const DosServices *services, const uint8
     fclose(f);
 }
 
+/* The interpreted instruction at the program counter, as a coverage line. */
+static void report_head(const DosX86 *cpu, const uint32_t *source) {
+    const uint32_t pc = cpu->seg[X86_CS].base + cpu->eip;
+    if (pc < RAM_SIZE && source[pc] != UINT32_MAX) {
+        const uint32_t off = source[pc];
+        if (m0_cov_fresh(((uint64_t)off << 1) | 1u))
+            /* the generic kernel's linear form: bank = index >> 14,
+             * offset = the full physical index */
+            m0_cov_add(off, "%x %x 21 1 1", (unsigned)(off >> 14), (unsigned)off);
+    }
+}
+
+typedef struct {
+    DosX86 *cpu;
+    DosServices *services;
+    const DosX86Bus *bus;
+    const uint32_t *source;
+    int cov_report;
+} ScoutRun;
+
+static DosX86Result scout_advance(void *context, uint64_t limit, uint64_t *ran) {
+    const ScoutRun *run = context;
+    DosX86 *cpu = run->cpu;
+    dos_services_timer(run->bus, cpu);
+#ifdef DOS_GEN_NATIVE
+    if (dos_native && !cpu->halted) {
+        const uint64_t slice = dos_services_timer_slice(run->services, cpu, limit);
+        if (dos_gen_step(cpu, run->bus, slice, ran)) return DOS_X86_OK;
+    }
+#else
+    (void)limit;
+#endif
+    if (!cpu->halted && run->cov_report) report_head(cpu, run->source);
+    const DosX86Result result = dos_x86_execute(cpu, run->bus, NULL);
+    *ran = 1;
+    return result;
+}
+
 int main(int argc, char **argv) {
     uint64_t steps = 10000000ull;
     uint64_t clock_limit = UINT64_MAX;
@@ -170,18 +209,25 @@ int main(int argc, char **argv) {
         for (uint32_t i = 0; i < mz.load_size; ++i) source[DOS_MZ_BASE + i] = mz.file_base + i;
         dos_services_start_real(&services, &cpu, ram, &mz, dos_program_name);
     }
+    /* a scout is told where the program it was built from lies, for the files beside it */
+    const char *scout_rom = dos_scouting() ? getenv("M0_SCOUT_ROM") : NULL;
     DosGenHost host = { .ram = ram, .source = source,
                         .audio_hash = UINT64_C(14695981039346656037) };
     const DosX86Bus bus = {
         .read = read_ram, .write = write_ram, .interrupt = dos_services_interrupt,
         .direct = ram, .direct_size = RAM_SIZE, .audio = host_audio,
         .port = dos_services_port, .clock = dos_services_clock,
-        .program_path = dos_program_name, .context = &host, .device = &services
+        .program_path = scout_rom && *scout_rom ? scout_rom : dos_program_name, .context = &host, .device = &services
     };
     static const char cov_header[] =
         "# deepeel dos coverage v1: bank offset flags(1=exec,4=speculative,8=data,"
         "16=suspect,32=start) hits run\n";
     const int cov_report = m0_cov_on(cov_header);
+    if (dos_scouting()) {
+        ScoutRun run = { &cpu, &services, &bus, source, cov_report };
+        const DosScout scout = { &cpu, &services, &bus, ram, source, RAM_SIZE, scout_advance, &run };
+        dos_scout_run(&scout);
+    }
     const char *ramcode_path = getenv("M0_RAMCODE");
     if (ramcode_path && !*ramcode_path) ramcode_path = NULL;
     FILE *ramcode = ramcode_path ? fopen(ramcode_path, "w") : NULL;
@@ -236,16 +282,7 @@ int main(int argc, char **argv) {
             }
         }
 #endif
-        if (!cpu.halted && cov_report) {
-            const uint32_t pc = cpu.seg[X86_CS].base + cpu.eip;
-            if (pc < RAM_SIZE && source[pc] != UINT32_MAX) {
-                const uint32_t off = source[pc];
-                if (m0_cov_fresh(((uint64_t)off << 1) | 1u))
-                    /* the generic kernel's linear form: bank = index >> 14,
-                     * offset = the full physical index */
-                    m0_cov_add(off, "%x %x 21 1 1", (unsigned)(off >> 14), (unsigned)off);
-            }
-        }
+        if (!cpu.halted && cov_report) report_head(&cpu, source);
         if (!cpu.halted && ramcode) {
             const uint32_t pc = cpu.seg[X86_CS].base + cpu.eip;
             if (pc <= RAM_SIZE - 15u && !(ramcode_seen[pc >> 3] & 1u << (pc & 7)) &&
