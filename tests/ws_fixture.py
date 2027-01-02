@@ -52,12 +52,14 @@ class Asm:
                 self.b[pos:pos+2] = struct.pack('<H', v)
 
 
-def fixture(color=False, av=False):
+def fixture(color=False, av=False, halt=False):
     """av: sound and color paths are compared too.  A PSG channel whose pitch
     the VBlank handler changes and, in color, a general DMA per VBlank; a
     software voice written by an HBlank-timer handler; a wave table and a
     stream buffer the program rewrites while the hardware plays them (sound
-    DMA and Hyper Voice in color); a wait on the line counter port."""
+    DMA and Hyper Voice in color); a wait on the line counter port.
+    halt: the main loop sleeps in HLT, woken by the VBlank and the VBlank-timer
+    interrupts, and in color starts a general DMA after each wake."""
     a = Asm()
     STORE = 0x3000
     # ---------------- boot / init ----------------
@@ -119,6 +121,12 @@ def fixture(color=False, av=False):
             for port, value in ((0x4A, 0x00), (0x4B, 0x39), (0x4C, 0x00), (0x4E, 0x40), (0x4F, 0x00),
                                 (0x50, 0x00), (0x6A, 0x80), (0x6B, 0x00), (0x52, 0x8B)):
                 a.e(0xB0, value, 0xE6, port)
+    if halt:
+        # VBlank timer: every 2 frames, repeating, with its IRQ (bit 5)
+        a.imm_label16(0xC7, 0x06, 0xFD * 4, 'vtimer_ip')
+        a.e(0xC7, 0x06, a.w(0xFD * 4 + 2), a.w(0xF000))
+        for port, value in ((0xA6, 0x02), (0xA7, 0x00), (0xA2, 0x0C), (0xB2, 0x60)):
+            a.e(0xB0, value, 0xE6, port)
     # clear counters
     for addr in (0x3600, 0x3602, 0x3604, 0x3606):
         a.e(0xC7, 0x06, a.w(addr), a.w(0))
@@ -475,7 +483,18 @@ def fixture(color=False, av=False):
     a.e(0xA0, a.w(0x3600))          # mov al,[4000]
     a.e(0x3C, 0x03)                 # cmp al,3
     a.rel8(0x72, 'wait_loop')       # jb wait_loop
-    if av:
+    if halt:
+        a.label('sleep')
+        a.e(0xFB, 0xF4)                 # sti; hlt
+        a.e(0xFF, 0x06, a.w(0x3700))    # inc word [3700]: one per wake
+        a.e(0xA1, a.w(0x3700))          # mov ax,[3700]
+        a.e(0xA3, a.w(0x0802))          # mov [0802],ax: the picture follows
+        if color:
+            for port, value in ((0x40, 0x00), (0x41, 0x20), (0x42, 0x0F), (0x44, 0x00), (0x45, 0x39),
+                                (0x46, 0x20), (0x47, 0x00), (0x48, 0x80)):
+                a.e(0xB0, value, 0xE6, port)
+        a.rel8(0xEB, 'sleep')
+    elif av:
         # once per frame: rewrite the playing buffers, then wait for a line
         a.label('outer')
         a.e(0x8A, 0x1E, a.w(0x3600))    # mov bl,[3600]
@@ -555,6 +574,13 @@ def fixture(color=False, av=False):
     a.e(0x89, 0xE5)                 # mov bp,sp
     a.e(0x83, 0x46, 0x00, 0x02)     # add word [bp],2
     a.e(0xCF)
+    if halt:
+        a.pad_to(0x2380)
+        a.label('vtimer_ip')
+        a.e(0x50)                   # push ax
+        a.e(0xFF, 0x06, a.w(0x3702))    # inc word [3702]
+        a.e(0xB0, 0x20, 0xE6, 0xB6)     # acknowledge the VBlank timer IRQ (bit 5)
+        a.e(0x58, 0xCF)             # pop ax; iret
     a.pad_to(0x2400)
     a.label('into_ip')
     a.e(0xFF, 0x06, a.w(0x3608), 0xCF)

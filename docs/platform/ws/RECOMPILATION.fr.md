@@ -135,6 +135,13 @@ gardent aussi cette porte ouverte pour la cible DOS.
   façon, le mode `--ws-port` doit donner la même image (et la même RAM sur la
   fixture qui finit en attente), et la fenêtre SDL2 est lancée si SDL2 est présent. Son son est jugé par
   `deepeel desync audible` dans la preuve `ws_recomp_proof` de deepeel.
+- La variante d'attente (`fixture(halt=True)`, mono et couleur) dort en `HLT`,
+  réveillée par le VBlank et par le timer VBlank, et lance un DMA général à
+  chaque réveil en couleur. Sur 20 trames, le portage rend la même image que le
+  natif fidèle et le même nombre d'IRQ du timer ; le compte de réveils diffère
+  au plus de un (constant de 5 à 160 trames : l'amorçage du portage ne coûte
+  aucun cycle). Un état sauvé à la trame 10, en pleine attente, puis rechargé,
+  rend les mêmes empreintes que l'exécution d'une traite.
 - La variante sonore de la fixture (`fixture(av=True)`) joue une voix
   logicielle au timer HBlank, réécrit des tables d'onde en cours de lecture
   et, en couleur, utilise le DMA sonore et l'Hyper Voice.

@@ -11,6 +11,7 @@ native path must really skip the waiting loop (far fewer host steps)."""
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,10 @@ def build_host(project, build):
     exes = [p for p in build.iterdir() if p.is_file() and os.access(p, os.X_OK)]
     assert len(exes) == 1, exes
     return exes[0]
+
+
+def exe_of(build):
+    return next(p.name for p in build.iterdir() if p.is_file() and os.access(p, os.X_OK))
 
 
 def one(cli, root, rom, starts, tag, color=False):
@@ -127,6 +132,11 @@ def main():
         cart = root / (tag + ('.wsc' if is_color else '.ws'))
         cart.write_bytes(rom_av)
         one(cli, root, cart, av_starts, tag, color=is_color)
+    # a main loop asleep in HLT, woken by two interrupt sources
+    for tag, is_color in (('halt', False), ('haltcolor', True)):
+        cart = root / (tag + ('.wsc' if is_color else '.ws'))
+        cart.write_bytes(fixture(color=is_color, halt=True)[0])
+        one(cli, root, cart, None, tag, color=is_color)
     # the optional port mode: constant ports are direct register accesses and the
     # region goes on after a quiet one; no clock is counted, so the machine
     # state differs (line phase) while the picture matches, and the work RAM of
@@ -158,6 +168,27 @@ def main():
         for ram in live:
             ram[0x1E00:0x1F00] = bytes(0x100)
         assert live[0] == live[1], 'port RAM differs'
+    # the port sleeping in HLT: same picture and counters as the faithful
+    # build, and a state saved during the sleep resumes the same run
+    for tag, is_color in (('halt', False), ('haltcolor', True)):
+        cart = root / (tag + ('.wsc' if is_color else '.ws'))
+        project = root / f'{tag}_port'
+        run(cli, '--system', 'ws', cart, '--target', 'desktop', '--coverage', root / f'{tag}.cov',
+            '--ws-port', '--output-prefix', 'port', '-o', project)
+        phost = build_host(project, root / f'{tag}_port_build')
+        straight = run(phost, '--frames', 20, '--ppm', root / f'{tag}_port.ppm', '--ram-dump', root / f'{tag}_port.ram')
+        run(root / f'{tag}_native_build' / exe_of(root / f'{tag}_native_build'), '--frames', 20,
+            '--ppm', root / f'{tag}_f.ppm', '--ram-dump', root / f'{tag}_f.ram')
+        assert (root / f'{tag}_port.ppm').read_bytes() == (root / f'{tag}_f.ppm').read_bytes(), (tag, 'port picture differs')
+        counters = [(root / f'{tag}_{side}.ram').read_bytes()[0x3700:0x3704] for side in ('port', 'f')]
+        # words: wakes from HLT, timer IRQs. The port spends no cycles on the
+        # initialisation, which may shift the first wake; none is lost after it
+        (wakes, timers), (ref_wakes, ref_timers) = (struct.unpack('<2H', c) for c in counters)
+        assert wakes > 15 and timers > 5 and timers == ref_timers and abs(wakes - ref_wakes) <= 1, (tag, counters)
+        state = root / f'{tag}_port.state'
+        run(phost, '--frames', 10, '--save-state', state)
+        resumed = run(phost, '--frames', 10, '--load-state', state)
+        assert summary(resumed)[1:3] == summary(straight)[1:3], (tag, resumed, straight)
     # optional SDL2 PC window, head first
     have_sdl2 = shutil.which('pkg-config') is None or \
         subprocess.run(['pkg-config', '--exists', 'sdl2']).returncode == 0
