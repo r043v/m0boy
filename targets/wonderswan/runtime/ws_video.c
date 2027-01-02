@@ -74,8 +74,8 @@ static inline uint32_t reverse_bytes(uint32_t v)
 }
 #endif
 
-static inline void tile_row(const Ws *ws, unsigned vm, unsigned attr, unsigned row, bool sprite,
-                            uint32_t *left, uint32_t *right)
+static inline bool tile_row(const Ws *ws, unsigned vm, unsigned attr, unsigned row, bool sprite,
+                            bool skip_empty_2bpp, uint32_t *left, uint32_t *right)
 {
     row ^= (attr & 0x8000) ? 7 : 0;
     unsigned bank = vm && !sprite && (attr & 0x2000) ? 1 : 0;
@@ -101,6 +101,8 @@ static inline void tile_row(const Ws *ws, unsigned vm, unsigned attr, unsigned r
         }
     } else {
         const uint8_t *tile = ws->ram + 0x2000 + bank * 0x2000 + (attr & 0x1ff) * 16 + row * 2;
+        if (skip_empty_2bpp && !(tile[0] | tile[1]))
+            return false;
 #if UINTPTR_MAX > UINT32_MAX
         const uint64_t dots = spread8(tile[0]) | spread8(tile[1]) << 1;
         a = (uint32_t)dots;
@@ -126,6 +128,7 @@ static inline void tile_row(const Ws *ws, unsigned vm, unsigned attr, unsigned r
         *right = b;
     }
 #endif
+    return true;
 }
 
 static uint8_t palette_darkness(const Ws *ws, unsigned palette, unsigned color)
@@ -253,8 +256,7 @@ static inline void draw_screen(const Ws *ws, unsigned vm, unsigned screen, unsig
                 unsigned attr = entry[0] | (entry[1] << 8);
                 unsigned palette = (attr >> 9) & 15;
                 uint32_t half[2];
-                tile_row(ws, 0, attr, y & 7, false, &half[0], &half[1]);
-                if (!(palette & 4) || (half[0] | half[1]))
+                if (tile_row(ws, 0, attr, y & 7, false, palette & 4, &half[0], &half[1]))
                     draw_full_row(ws, 0, mono, palette, half, palette & 4, flag, pixels + x);
                 offset += 2;
                 x += 8;
@@ -272,7 +274,7 @@ static inline void draw_screen(const Ws *ws, unsigned vm, unsigned screen, unsig
             count = end - x;
         const bool clear = (vm & 2) || (palette & 4);   /* colour 0 shows what is behind */
         uint32_t half[2];
-        tile_row(ws, vm, attr, y & 7, false, &half[0], &half[1]);
+        tile_row(ws, vm, attr, y & 7, false, false, &half[0], &half[1]);
         if (clear && !(half[0] | half[1])) {
             x += count;
             continue;
@@ -319,7 +321,7 @@ static void draw_sprites(const Ws *ws, unsigned vm, unsigned line, const Palette
         unsigned palette = 8 + ((attr >> 9) & 7);
         const bool clear = (vm & 2) || (palette & 4);
         uint32_t half[2];
-        tile_row(ws, vm, attr, row, true, &half[0], &half[1]);
+        tile_row(ws, vm, attr, row, true, false, &half[0], &half[1]);
         if (clear && !(half[0] | half[1]))
             continue;
 #if WS_ROW_SIMD
