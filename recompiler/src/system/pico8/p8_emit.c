@@ -1464,8 +1464,9 @@ static void find_kept(Emitter *e, uint32_t pick)
     for (uint32_t n = ins->next; n; n = INS(n).next) {
         /* a return lays its values out in the area one by one */
         if (uses_call_area(&INS(n)) || INS(n).op == P8I_RETURN || e->placed[n]) {
-            /* a value computed in the area may still read it itself */
-            if (e->placed[n] && reads(e, &INS(n), pick)) break;
+            /* a value computed straight into the area may still read it, unless
+             * it lays its own operands out there first */
+            if (e->placed[n] && !uses_call_area(&INS(n)) && reads(e, &INS(n), pick)) break;
             return;
         }
         if (reads(e, &INS(n), pick)) break;

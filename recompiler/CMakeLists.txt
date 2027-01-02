@@ -179,7 +179,7 @@ target_link_libraries(m0boy PRIVATE m0recomp_build)
 add_library(m0boy_p8n STATIC src/system/pico8/p8_lex.c src/system/pico8/p8_parse.c
     src/system/pico8/p8_scope.c src/system/pico8/p8_ir.c src/system/pico8/p8_ir_print.c
     src/system/pico8/p8_emit.c src/system/pico8/p8_text.c src/system/pico8/p8_png.c
-    src/system/pico8/p8_code.c)
+    src/system/pico8/p8_code.c src/system/pico8/p8_api.c)
 target_link_libraries(m0boy_p8n PRIVATE ZLIB::ZLIB)
 target_include_directories(m0boy_p8n PRIVATE ${PROJECT_SOURCE_DIR}/targets/pico8/runtime)
 target_compile_definitions(m0boy_p8n PRIVATE _GNU_SOURCE)
