@@ -67,10 +67,12 @@ static inline uint64_t spread8(unsigned byte)
 }
 #endif
 
+#if UINTPTR_MAX <= UINT32_MAX || !(defined(__GNUC__) || defined(__clang__))
 static inline uint32_t reverse_bytes(uint32_t v)
 {
     return v >> 24 | (v >> 8 & 0xff00) | (v << 8 & 0xff0000) | v << 24;
 }
+#endif
 
 static inline void tile_row(const Ws *ws, unsigned vm, unsigned attr, unsigned row, bool sprite,
                             uint32_t *left, uint32_t *right)
@@ -108,6 +110,14 @@ static inline void tile_row(const Ws *ws, unsigned vm, unsigned attr, unsigned r
         b = spread4(tile[0]) | spread4(tile[1]) << 1;
 #endif
     }
+#if UINTPTR_MAX > UINT32_MAX && (defined(__GNUC__) || defined(__clang__))
+    /* Mirror all eight pixels before splitting the row. */
+    uint64_t dots = a | ((uint64_t)b << 32);
+    if (attr & 0x4000)
+        dots = __builtin_bswap64(dots);
+    *left = (uint32_t)dots;
+    *right = (uint32_t)(dots >> 32);
+#else
     if (attr & 0x4000) {                                                        /* mirrored */
         *left = reverse_bytes(b);
         *right = reverse_bytes(a);
@@ -115,6 +125,7 @@ static inline void tile_row(const Ws *ws, unsigned vm, unsigned attr, unsigned r
         *left = a;
         *right = b;
     }
+#endif
 }
 
 static uint8_t palette_darkness(const Ws *ws, unsigned palette, unsigned color)
