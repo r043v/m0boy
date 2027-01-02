@@ -101,8 +101,46 @@ entrée). Essais écartés : des régions de 2 048 instructions sans tenir compt
 d'instructions ; 1 024 avec les appels donne -2,0 % pour une compilation plus longue. Exactitude : natif fidèle égal à
 l'interpréteur (RAM, empreinte d'état, image) sur les 78 461 trames du film.
 
-Ce film ne se rejoue pas en `--ws-port` : sans cycles comptés, les trames en retard du jeu disparaissent et les entrées
-d'un film, données par trame, se décalent.
+Les entrées par trame se décalent en `--ws-port` lorsque des trames en retard disparaissent.
+Le banc de bureau peut désormais les servir aux écritures du port manette.
+
+### Rejeu sur les accès manette (2 janvier 2027)
+
+L’hôte instrumenté produit le relevé en mode fidèle, puis le portage l’utilise avec
+le même fichier d’entrées (un masque hexadécimal par trame). Exemple pour le profil
+Cygne de BizHawk 1.11.6, après résolution de la publication par TASVideos :
+
+```sh
+faithful/build/proof_host --legacy-cygne --input keys --frames 78461 --pad-record calendrier --pad-reads ref.bin --pad-ram ref.hash
+fast/build/proof_host --legacy-cygne --input keys --frames 80000 --pad-replay calendrier --pad-reads port.bin --pad-ram port.hash
+```
+
+Le calendrier indique pour chaque accès après amorçage le sens, la trame (dès 1)
+et le sélecteur. Les touches proviennent du film. Le profil BizHawk les mémorise
+à l’écriture de `$B5`, même si la lecture a lieu à la trame suivante. Un sélecteur
+ou un sens inattendu, un relevé tronqué ou un plafond de trames atteint avant la
+fin du relevé font échouer le rejeu. La capture s’arrête au dernier accès consigné.
+Le bloc natif peut poursuivre son exécution jusqu’au retour à l’hôte.
+
+Au premier passage de `irq_shadow` à vrai, avant le traitement de l’interruption,
+l’hôte insère une ligne `I trame CSIP masque actives`. La trame est le compteur
+interne en décimal (dès 0). Les autres champs sont hexadécimaux. CSIP assemble
+CS puis IP sur 16 bits chacun. Les requêtes actives valent `irq_pending & irq_enable`.
+Les anciens relevés sans ligne I restent lisibles.
+
+Au rejeu, si le portage est en retard à ce repère et qu’une requête est attendue,
+il avance les périphériques par événements jusqu’à une requête active, la fin de la trame
+indiquée ou 512 appels à `ws_gen_port_wait`. Il ne force aucune interruption.
+L’adresse, le masque et les requêtes actives doivent alors concorder, sinon
+l’hôte signale `pad IRQ` et échoue. La trame borne l’attente sans imposer
+l’égalité des compteurs. Sans relevé, ce mécanisme reste inactif.
+
+À chaque lecture, `--pad-reads` écrit l’octet lu et `--pad-ram` l’empreinte FNV-1a
+64 bits de la RAM en petit-boutiste. Les comparer par `deepeel desync ingest`
+avec `--raw wram:1` ou `--raw wram:8` et `--aligned --first 0`, puis `desync timeline`.
+Pour la lecture d’indice i, `--pad-dump N fichier` avec N = i + 1 donne la RAM
+complète (`--raw wram:65536` sur l’hôte couleur). Le plan WS/DOS de deepeel
+consigne les résultats et les écarts restants.
 
 ## Mode `--ws-port`
 

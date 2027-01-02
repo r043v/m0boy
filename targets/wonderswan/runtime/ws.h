@@ -232,6 +232,11 @@ uint8_t ws_read(const Ws *ws, uint32_t address);
 uint8_t ws_peek(const Ws *ws, uint32_t address);
 void ws_write(Ws *ws, uint32_t address, uint8_t value);
 void ws_set_low_battery(Ws *ws, bool low);
+#ifdef WS_INSTRUMENT
+extern void (*ws_key_write_trace)(Ws *);
+extern void (*ws_key_read_trace)(const Ws *, unsigned);
+#endif
+
 // Key lines of the rows selected on port B5.
 static inline unsigned ws_key_lines(const Ws *ws)
 {
@@ -242,15 +247,31 @@ static inline unsigned ws_key_lines(const Ws *ws)
     return lines;
 }
 
+static inline void ws_select_keys(Ws *ws, unsigned value)
+{
+    ws->key_select = (uint8_t)(value & 0x70);
+#ifdef WS_INSTRUMENT
+    if (ws_key_write_trace) ws_key_write_trace(ws);
+#endif
+    ws->key_latch = (uint8_t)ws_key_lines(ws);
+}
+
 // Port B5 read.  Cygne latches the lines when the port is written, so keys
 // that change between the write and the read are not seen.
 static inline unsigned ws_key_port(const Ws *ws)
 {
+    unsigned lines;
 #if WS_ENABLE_BIZHAWK_TIMING
     if (ws->bizhawk_timing)
-        return ws->key_select | ws->key_latch;
+        lines = ws->key_latch;
+    else
 #endif
-    return ws->key_select | ws_key_lines(ws);
+        lines = ws_key_lines(ws);
+    unsigned value = ws->key_select | lines;
+#ifdef WS_INSTRUMENT
+    if (ws_key_read_trace) ws_key_read_trace(ws, value);
+#endif
+    return value;
 }
 
 void ws_set_keys(Ws *ws, uint16_t keys);
@@ -280,6 +301,9 @@ void ws_audio_clock(Ws *ws, unsigned clocks);
 uint8_t ws_audio_read(const Ws *ws, unsigned reg);
 void ws_audio_write(Ws *ws, unsigned reg, uint8_t value);
 typedef void (*WsLineSink)(void *context, const Ws *ws, unsigned line);
+#ifdef WS_INSTRUMENT
+extern void (*ws_irq_shadow_trace)(Ws *, WsLineSink, void *);
+#endif
 #if WS_ENABLE_COLOR
 uint8_t ws_color_audio_read(const Ws *ws, unsigned port);
 void ws_color_audio_write(Ws *ws, unsigned port, uint8_t value);

@@ -52,7 +52,7 @@ class Asm:
                 self.b[pos:pos+2] = struct.pack('<H', v)
 
 
-def fixture(color=False, av=False, halt=False):
+def fixture(color=False, av=False, halt=False, pad=False):
     """av: sound and color paths are compared too.  A PSG channel whose pitch
     the VBlank handler changes and, in color, a general DMA per VBlank; a
     software voice written by an HBlank-timer handler; a wave table and a
@@ -497,6 +497,9 @@ def fixture(color=False, av=False, halt=False):
     elif av:
         # once per frame: rewrite the playing buffers, then wait for a line
         a.label('outer')
+        if pad:
+            a.e(0xB0, 0x40, 0xE6, 0xB5, 0xE4, 0xB5)  # select and read buttons
+            a.e(0xB0, 0x20, 0xE6, 0xB5, 0xE4, 0xB5)  # select and read X
         a.e(0x8A, 0x1E, a.w(0x3600))    # mov bl,[3600]
         a.label('frame_wait')
         a.e(0xA0, a.w(0x3600))          # mov al,[3600]

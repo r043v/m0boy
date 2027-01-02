@@ -343,6 +343,8 @@ uint8_t ws_in(Ws *ws, uint16_t port)
 void (*ws_event_trace)(unsigned kind, unsigned a, unsigned b);
 WsStats ws_stats;
 void (*ws_sync_trace)(const void *ws);
+void (*ws_key_write_trace)(Ws *);
+void (*ws_key_read_trace)(const Ws *, unsigned);
 #endif
 
 void ws_out(Ws *ws, uint16_t port, uint8_t value)
@@ -480,8 +482,7 @@ static void out_ports(Ws *ws, uint16_t port, uint8_t value)
         ws_rtc_refresh_irq(ws);
         break;
     case 0xb5:
-        ws->key_select = value & 0x70;
-        ws->key_latch = ws_key_lines(ws);
+        ws_select_keys(ws, value);
         break;
     case 0xb7: ws->nmi_enabled = (value & 0x10) != 0; break;
     case 0xc0: ws_map_linear(ws, value); break;

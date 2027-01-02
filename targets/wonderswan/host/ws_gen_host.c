@@ -5,6 +5,10 @@
  * same binary can play the interpreter oracle: --interp switches ws_native
  * off. */
 #include "ws.h"
+#if defined(WS_INSTRUMENT) && defined(WS_GEN_NATIVE)
+#include "ws_config.h"
+#include "ws_gen.h"
+#endif
 #include "ws_bizhawk_boot.h"
 #include "m0_state_io.h"
 #include <stddef.h>
@@ -182,6 +186,135 @@ static void state_read(void *data, uint32_t bytes, void *ctx)
     }
 }
 
+#ifdef WS_INSTRUMENT
+/* A schedule contains no buttons. Only the movie supplies those. Include
+ * reads so a replay can end between a row selection and its first read. */
+static struct {
+    FILE *schedule, *movie, *reads, *ram;
+    unsigned frame, selector, writes, count, input_frame, dump_at;
+    const char *dump_path;
+    unsigned irq_frame, pc, mask, active;
+    char op;
+    int replay, finished, failed;
+} pad;
+
+static void pad_next(void)
+{
+    char line[80], extra;
+    unsigned frame, selector;
+    char op;
+    if (!fgets(line, sizeof line, pad.schedule)) goto invalid;
+    if (line[0] == 'I') {
+        if (!ws_irq_shadow_trace ||
+            sscanf(line, "I %u %x %x %x %c", &pad.irq_frame, &pad.pc, &pad.mask, &pad.active, &extra) != 4 ||
+            pad.mask > 255 || (pad.active & ~pad.mask)) goto invalid;
+        pad.op = 'I';
+        return;
+    }
+    if (sscanf(line, "%c %u %x %c", &op, &frame, &selector, &extra) == 3) {
+        if (op == 'E' && frame == pad.writes && selector == pad.count &&
+            fgetc(pad.schedule) == EOF && !ferror(pad.schedule)) {
+            pad.finished = 1;
+            return;
+        }
+        if ((op == 'W' || op == 'R') && frame && frame >= pad.frame && !(selector & ~0x70u)) {
+            pad.op = op;
+            pad.frame = frame;
+            pad.selector = selector;
+            return;
+        }
+    }
+invalid:
+    fprintf(stderr, "invalid or incomplete pad schedule after %u writes and %u reads\n", pad.writes, pad.count);
+    pad.failed = 1;
+}
+
+/* Observe the first transition to enabled interrupts before dispatch.
+ * Older schedules have only W/R events and need no start-up rendezvous. */
+static void pad_irq(Ws *ws, WsLineSink sink, void *context)
+{
+    ws_irq_shadow_trace = NULL;
+    if (pad.failed || pad.finished) return;
+    unsigned pc = ((unsigned)ws->cs << 16) | ws->ip;
+    unsigned mask = ws->irq_enable;
+    if (!pad.replay) {
+        fprintf(pad.schedule, "I %u %08x %x %x\n", ws->frames, pc, mask, ws->irq_pending & mask);
+        return;
+    }
+    if (pad.op != 'I') return;
+#ifdef WS_GEN_NATIVE
+    if (pc == pad.pc && mask == pad.mask && ws_native && ws_gen_port && pad.active) {
+        for (unsigned i = 0; i < 512 && ws->frames <= pad.irq_frame && !(ws->irq_pending & mask); ++i)
+            ws_gen_port_wait(ws, sink, context);
+    }
+#else
+    (void)sink;
+    (void)context;
+#endif
+    if (pc != pad.pc || mask != pad.mask || (ws->irq_pending & mask) != pad.active) {
+        fprintf(stderr, "pad IRQ: expected PC/mask/active %08x/%02x/%02x at frame %u, "
+                        "got %08x/%02x/%02x at frame %u\n",
+                pad.pc, pad.mask, pad.active, pad.irq_frame, pc, mask, ws->irq_pending & mask, ws->frames);
+        pad.failed = 1;
+        return;
+    }
+    pad_next();
+}
+
+static int pad_event(const Ws *ws, char op)
+{
+    if (pad.failed || pad.finished) return 0;
+    if (!pad.replay)
+        fprintf(pad.schedule, "%c %u %x\n", op, ws->frames + 1, ws->key_select);
+    else if (pad.op != op || pad.selector != ws->key_select) {
+        fprintf(stderr, "pad event %u: expected %c %02x, got %c %02x\n",
+                pad.writes + pad.count + 1, pad.op, pad.selector, op, ws->key_select);
+        pad.failed = 1;
+        return 0;
+    }
+    return 1;
+}
+
+static void pad_write(Ws *ws)
+{
+    if (!pad_event(ws, 'W')) return;
+    ++pad.writes;
+    if (!pad.replay) return;
+    while (pad.input_frame < pad.frame) {
+        unsigned keys;
+        if (fscanf(pad.movie, "%x", &keys) != 1 || (keys & ~0xffeu)) {
+            fprintf(stderr, "invalid input at frame %u\n", pad.input_frame + 1);
+            pad.failed = 1;
+            return;
+        }
+        ws_set_keys(ws, (uint16_t)keys);
+        ++pad.input_frame;
+    }
+    pad_next();
+}
+
+static void pad_read(const Ws *ws, unsigned value)
+{
+    if (!pad_event(ws, 'R')) return;
+    ++pad.count;
+    if (pad.reads) fputc(value, pad.reads);
+    if (pad.dump_at == pad.count) {
+        FILE *f = fopen(pad.dump_path, "wb");
+        if (!f) { perror(pad.dump_path); pad.failed = 1; return; }
+        size_t bytes = fwrite(ws->ram, 1, sizeof ws->ram, f);
+        if (fclose(f) || bytes != sizeof ws->ram) { pad.failed = 1; return; }
+    }
+    if (pad.ram) {
+        uint64_t hash = UINT64_C(14695981039346656037);
+        for (size_t i = 0; i < sizeof ws->ram; ++i)
+            hash = (hash ^ ws->ram[i]) * UINT64_C(1099511628211);
+        for (unsigned i = 0; i < 8; ++i) fputc((int)(hash >> (8 * i) & 255), pad.ram);
+    }
+    if (pad.replay) pad_next();
+}
+
+#endif
+
 int main(int argc, char **argv)
 {
 #ifdef M0_ROM_EXTERNAL
@@ -195,6 +328,8 @@ int main(int argc, char **argv)
     const char *trace_path = NULL, *sync_path = NULL;
     int stats = 0, trace_lines = 0; /* a record per scanline instead of per frame */
     unsigned records = 0;
+    const char *record = NULL, *replay = NULL, *reads = NULL, *ram_hash = NULL;
+    int legacy = 0;
 #endif
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) limit = (unsigned)strtoul(argv[++i], NULL, 10);
@@ -207,6 +342,16 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace_path = argv[++i];
         else if (!strcmp(argv[i], "--trace-lines")) trace_lines = 1;
         else if (!strcmp(argv[i], "--sync-log") && i + 1 < argc) sync_path = argv[++i];
+        else if (!strcmp(argv[i], "--pad-record") && i + 1 < argc) record = argv[++i];
+        else if (!strcmp(argv[i], "--pad-replay") && i + 1 < argc) replay = argv[++i];
+        else if (!strcmp(argv[i], "--pad-reads") && i + 1 < argc) reads = argv[++i];
+        else if (!strcmp(argv[i], "--pad-ram") && i + 1 < argc) ram_hash = argv[++i];
+        else if (!strcmp(argv[i], "--pad-dump") && i + 2 < argc) {
+            pad.dump_at = (unsigned)strtoul(argv[++i], NULL, 10);
+            if (!pad.dump_at) { fprintf(stderr, "pad read numbers start at 1\n"); return 2; }
+            pad.dump_path = argv[++i];
+        }
+        else if (!strcmp(argv[i], "--legacy-cygne")) legacy = 1;
         else if (!strcmp(argv[i], "--stats")) stats = 1;
 #endif
         else if (!strcmp(argv[i], "--interp")) {
@@ -214,7 +359,7 @@ int main(int argc, char **argv)
             ws_native = 0;
 #endif
         } else {
-            fprintf(stderr, "usage: %s [--frames N] [--ppm f] [--ram-dump f] [--save-state f] [--load-state f] [--input f] [--interp] [--trace f.drp] [--trace-lines] [--sync-log f] [--stats]\n", argv[0]);
+            fprintf(stderr, "usage: %s [--frames N] [--ppm f] [--ram-dump f] [--save-state f] [--load-state f] [--input f] [--interp] [--trace f.drp] [--trace-lines] [--sync-log f] [--stats] [--legacy-cygne] [--pad-record f | --pad-replay f] [--pad-reads f] [--pad-ram f] [--pad-dump N f]\n", argv[0]);
             return 2;
         }
     }
@@ -225,6 +370,14 @@ int main(int argc, char **argv)
     }
     ws.bizhawk_timing = true;
     ws.line = WS_HEIGHT + 1;
+#ifdef WS_INSTRUMENT
+    if (legacy) {
+        ws.bizhawk_legacy = true;
+#if WS_ENABLE_COLOR
+        memcpy(ws.ram + 0x75ac, "A_C1n_c1", 8);
+#endif
+    }
+#endif
     ws_boot_bizhawk(&ws);
     FILE *input = input_path ? fopen(input_path, "r") : NULL;
     if (input_path && !input) { perror(input_path); return 2; }
@@ -241,6 +394,26 @@ int main(int argc, char **argv)
     }
     unsigned input_frame = 0;
 #ifdef WS_INSTRUMENT
+    if ((record && replay) || ((record || replay) && (!input || load_path)) ||
+        ((reads || ram_hash || pad.dump_at) && !record && !replay)) {
+        fprintf(stderr, "pad recording/replay requires --input, one schedule and a fresh boot\n");
+        return 2;
+    }
+    if (record || replay) {
+        pad.replay = replay != NULL;
+        pad.schedule = fopen(record ? record : replay, record ? "w" : "r");
+        if (!pad.schedule) { perror(record ? record : replay); return 2; }
+        if (reads && !(pad.reads = fopen(reads, "wb"))) { perror(reads); return 2; }
+        if (ram_hash && !(pad.ram = fopen(ram_hash, "wb"))) { perror(ram_hash); return 2; }
+        ws_irq_shadow_trace = pad_irq;
+        ws_key_write_trace = pad_write;
+        ws_key_read_trace = pad_read;
+        if (replay) {
+            pad.movie = input;
+            input = NULL;
+            pad_next();
+        }
+    }
     FILE *trace = NULL;
     if (sync_path) {
         if (!(sync_log = fopen(sync_path, "w"))) { perror(sync_path); return 2; }
@@ -259,10 +432,22 @@ int main(int argc, char **argv)
     WsStep result = WS_STEP_OK;
     uint64_t steps = 0;
     while (result == WS_STEP_OK && done < limit) {
+#ifdef WS_INSTRUMENT
+        if (pad.finished || pad.failed) break;
+#endif
         if (input) {
             unsigned keys;
             while (input_frame <= ws.frames) {
-                if (fscanf(input, "%x", &keys) != 1) { fclose(input); input = NULL; break; }
+                int valid = fscanf(input, "%x", &keys) == 1;
+#ifdef WS_INSTRUMENT
+                if (record && valid && (keys & ~0xffeu)) valid = 0;
+#endif
+                if (!valid) {
+#ifdef WS_INSTRUMENT
+                    if (record) { fprintf(stderr, "invalid input at frame %u\n", input_frame + 1); return 2; }
+#endif
+                    fclose(input); input = NULL; break;
+                }
                 ws_set_keys(&ws, (uint16_t)keys);
                 ++input_frame;
             }
@@ -275,15 +460,31 @@ int main(int argc, char **argv)
             result = ws_step_with_video(&ws, capture_line, NULL);
             ++steps;
 #ifdef WS_INSTRUMENT
+            if (pad.finished || pad.failed) break;
             if (trace && trace_lines && ws.line != line) trace_frame(trace, &ws, ++records);
 #endif
         }
+#ifdef WS_INSTRUMENT
+        if (pad.finished || pad.failed) break;
+#endif
         ++done;
 #ifdef WS_INSTRUMENT
         if (trace && !trace_lines) trace_frame(trace, &ws, done);
 #endif
     }
 #ifdef WS_INSTRUMENT
+    if (pad.schedule) {
+        if (record && done == limit && ws.frames == limit)
+            fprintf(pad.schedule, "E %u %x\n", pad.writes, pad.count);
+        else if (!pad.finished) pad.failed = 1;
+        if (pad.dump_at > pad.count) pad.failed = 1;
+        FILE *files[] = {pad.schedule, pad.movie, pad.reads, pad.ram};
+        for (unsigned i = 0; i < 4; ++i)
+            if (files[i] && (ferror(files[i]) || fclose(files[i]))) pad.failed = 1;
+        fprintf(stderr, "pad: %u writes, %u reads%s\n", pad.writes, pad.count,
+                pad.failed ? " (incomplete or I/O error)" : "");
+        if (pad.failed) return 2;
+    }
     if (trace) {
         if (ferror(trace) || fclose(trace) || trace_lost) {
             fprintf(stderr, "trace: write error or %u events/samples lost\n", trace_lost);
@@ -322,5 +523,8 @@ int main(int argc, char **argv)
         fclose(f);
     }
     free(sram);
+#ifdef WS_INSTRUMENT
+    if (pad.finished) return 0;
+#endif
     return result == WS_STEP_HALTED || (limit && done >= limit) ? 0 : 1;
 }

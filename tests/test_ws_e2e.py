@@ -128,7 +128,7 @@ def main():
     # with a VBlank handler that changes the sound: the interrupt lands inside
     # the wait loop, whose skip must not trust the condition read before it
     for tag, is_color in (('avmono', False), ('avcolor', True)):
-        rom_av, av_starts, _ = fixture(color=is_color, av=True)
+        rom_av, av_starts, _ = fixture(color=is_color, av=True, pad=tag == 'avmono')
         cart = root / (tag + ('.wsc' if is_color else '.ws'))
         cart.write_bytes(rom_av)
         one(cli, root, cart, av_starts, tag, color=is_color)
@@ -161,6 +161,39 @@ def main():
         if digest:
             assert summary(out_port)[1] == digest[0], (out_port, digest)
         assert (root / f'{tag}_port.ppm').read_bytes() == (root / f'{tag}_n.ppm').read_bytes(), 'port picture differs'
+        if tag == 'avmono':
+            keys, schedule = root / 'keys', root / 'schedule'
+            keys.write_text('04\n20\n' * 5)
+            args = [phost, '--input', keys, '--legacy-cygne']
+            run(*args, '--interp', '--frames', 10, '--pad-record', schedule, '--pad-reads', root / 'reads')
+            expected = (root / 'reads').read_bytes()
+            assert len(set(expected)) >= 3, expected
+            run(*args, '--frames', 20, '--pad-replay', schedule, '--pad-reads', root / 'replay')
+            assert (root / 'replay').read_bytes() == expected
+            lines = schedule.read_text().splitlines()
+            marker, frame, pc, mask, active = lines[0].split()
+            assert (marker, frame, mask, active) == ('I', '0', 'c0', '80'), lines[0]
+            # Pre-marker schedules must still work.
+            schedule.write_text('\n'.join(lines[1:]) + '\n')
+            run(*args, '--frames', 20, '--pad-replay', schedule)
+            for bad in (f'I 0 {pc} {mask} 40', f'I 0 {pc} 0 0', f'I 0 0 {mask} 0'):
+                schedule.write_text(bad + '\nE 0 0\n')
+                result = subprocess.run([*args, '--pad-replay', schedule], capture_output=True)
+                assert result.returncode == 2 and b'pad IRQ:' in result.stderr, result
+            for broken in (lines[:-1], [lines[0], lines[1][:-2] + '10', *lines[2:]]):
+                schedule.write_text('\n'.join(broken) + '\n')
+                assert subprocess.run([*args, '--pad-replay', schedule], capture_output=True).returncode == 2
+        if tag == 'mono':
+            keys, schedule = root / 'mono.keys', root / 'mono.schedule'
+            keys.write_text('04\n' * 10)
+            args = [phost, '--input', keys, '--legacy-cygne']
+            run(*args, '--interp', '--frames', 10, '--pad-record', schedule)
+            marker, frame, pc, mask, active = schedule.read_text().splitlines()[0].split()
+            assert (marker, frame, mask, active) == ('I', '0', '40', '0')
+            # Isolate the first interrupt boundary with and without VBlank.
+            for target, pending in ((0, 0), (1, 0x40)):
+                schedule.write_text(f'I {target} {pc} {mask} {pending:x}\nE 0 0\n')
+                run(*args, '--frames', 20, '--pad-replay', schedule)
         if tag != 'mono':
             continue  # their main loop runs free: the laps done by frame 10 depend on the clocks
         # below SP (1F00) lie the frames of interrupts taken at other instructions

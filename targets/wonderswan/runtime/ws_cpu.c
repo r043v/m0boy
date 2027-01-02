@@ -1056,8 +1056,15 @@ static WS_INLINE int exec_op(Ws *ws, const unsigned op, const uint16_t *segment,
     return (int)clocks;
 }
 
+#ifdef WS_INSTRUMENT
+void (*ws_irq_shadow_trace)(Ws *, WsLineSink, void *);
+#endif
+
 static WsStep ws_interp_step(Ws *ws, WsLineSink sink, void *context)
 {
+#ifdef WS_INSTRUMENT
+    if (ws->irq_shadow && ws_irq_shadow_trace) ws_irq_shadow_trace(ws, sink, context);
+#endif
     // Cygne has no interrupt shadow (STI, MOV/POP SS, IRET): it tests before every instruction.
     const bool shadow = ws->irq_shadow && !ws->bizhawk_timing;
     const bool stack_shadow = ws->stack_shadow && !ws->bizhawk_timing;

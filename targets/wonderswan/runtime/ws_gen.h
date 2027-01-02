@@ -615,8 +615,7 @@ static WS_GEN_PORT_INLINE void ws_gen_port_out8(Ws *ws, unsigned port, uint8_t v
         ws_rtc_refresh_irq(ws);
         break;
     case 0xb5:
-        ws->key_select = (uint8_t)(value & 0x70);
-        ws->key_latch = (uint8_t)ws_key_lines(ws);
+        ws_select_keys(ws, value);
         break;
     case 0xb7: ws->nmi_enabled = (value & 0x10) != 0; break;
     case 0xc0: ws_map_linear(ws, value); break;
