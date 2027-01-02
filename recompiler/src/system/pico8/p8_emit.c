@@ -45,6 +45,7 @@ typedef struct {
     const char *name;
     uint32_t size;
     int get, set, native, constant;
+    uint32_t rom; /* the one store of a global kept in ROM, 0: in RAM */
 } Global;
 
 typedef struct {
@@ -1139,6 +1140,7 @@ static void emit_global(Emitter *e, uint32_t n)
     const Global *g = global_named(e, e->tree->pool + NODE(node).value, NODE(node).size);
     const unsigned id = (unsigned)(g - e->global);
     if (ins->op == P8I_STORE) {
+        if (g->rom) return; /* the declaration holds the value */
         E("    G%u = ", id);
         val(e, ins->c);
         E(";\n");
@@ -1244,6 +1246,106 @@ static const char *direct_native(const Emitter *e, const P8Ins *ins)
     for (size_t i = 0; i < sizeof suspends / sizeof *suspends; ++i)
         if (!strcmp(native_fns[g->native], suspends[i])) return NULL;
     return native_fns[g->native];
+}
+
+/* ---------------------------------------------------------- globals in ROM */
+
+/* Whether control goes from the entry of the main chunk to `to` (NONE: to a
+ * return) without crossing the block `without`; marks the blocks on the way. */
+static int main_reaches(const Emitter *e, uint32_t from, uint32_t without, uint32_t to, uint8_t *seen,
+                        uint32_t *stack)
+{
+    uint32_t n = 0;
+    stack[n++] = from;
+    memset(seen, 0, e->ir->blocks);
+    seen[from] = 1;
+    while (n) {
+        const uint32_t b = stack[--n];
+        if (b == to) return 1;
+        if (to == NONE && INS(e->ir->block[b].last).op == P8I_RETURN) return 1;
+        uint32_t next[2];
+        successors(&INS(e->ir->block[b].last), next);
+        for (int k = 0; k < 2; ++k)
+            if (next[k] != NONE && next[k] != without && !seen[next[k]]) {
+                seen[next[k]] = 1;
+                stack[n++] = next[k];
+            }
+    }
+    return 0;
+}
+
+/* Whether an instruction the main chunk runs before a definition could read the
+ * global: a call of anything but a built-in that calls nothing back, or a read
+ * of the name itself. Without a call there is no metatable, so no metamethod. */
+static int may_observe(const Emitter *e, uint32_t n, const Global *g)
+{
+    const P8Ins *ins = &INS(n);
+    if (ins->op == P8I_CALL) {
+        const char *direct = direct_native(e, ins);
+        return !direct || !strcmp(direct, "n_setmetatable") || !strcmp(direct, "n_run");
+    }
+    if (ins->op != P8I_INDEX || !global_access(e, ins)) return 0;
+    const uint32_t node = INS(ins->b).a;
+    return global_named(e, e->tree->pool + NODE(node).value, NODE(node).size) == g;
+}
+
+/* A global written by a single store of the whole cartridge, of a function
+ * without upvalues or of a literal, which the main chunk runs exactly once and
+ * before anything can read it, never holds another value: it needs no RAM. */
+static void find_rom_globals(Emitter *e)
+{
+    if (e->env_table || !e->globals) return;
+    uint32_t *const store = calloc(e->globals, sizeof *store), *const stores = calloc(e->globals, sizeof *stores);
+    uint32_t *const stack = malloc(e->ir->blocks * sizeof *stack);
+    uint8_t *const seen = malloc(e->ir->blocks), *const before = malloc(e->ir->blocks);
+    if (!store || !stores || !stack || !seen || !before) { e->failed = 1; goto done; }
+    for (uint32_t f = 0; f < e->ir->functions; ++f) {
+        e->function = f;
+        FOR_BLOCKS(b) {
+            for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next) {
+                const P8Ins *ins = &INS(n);
+                if (ins->op != P8I_STORE || !global_access(e, ins)) continue;
+                const uint32_t node = INS(ins->b).a;
+                const uint32_t i = (uint32_t)(global_named(e, e->tree->pool + NODE(node).value, NODE(node).size) - e->global);
+                ++stores[i];
+                if (!f) store[i] = n;
+            }
+        }
+    }
+    e->function = 0;
+    const uint32_t entry = e->ir->function[0].first_block;
+    for (uint32_t i = 0; i < e->globals; ++i) {
+        Global *const g = &e->global[i];
+        const uint32_t n = store[i];
+        if (stores[i] != 1 || !n || g->native >= 0 || g->constant >= 0) continue;
+        const P8Ins *const value = &INS(INS(n).c);
+        if (!((value->op == P8I_CLOSURE && !upvalue_count(e, value->a)) || value->op == P8I_NUMBER ||
+              value->op == P8I_STRING || value->op == P8I_TRUE || value->op == P8I_FALSE)) continue;
+        const uint32_t at = INS(n).block;
+        /* on every way out, and not in a loop */
+        if (at != entry && main_reaches(e, entry, at, NONE, seen, stack)) continue;
+        uint32_t next[2];
+        successors(&INS(e->ir->block[at].last), next);
+        int again = 0;
+        for (int k = 0; k < 2; ++k)
+            if (next[k] != NONE) again |= next[k] == at || main_reaches(e, next[k], NONE, at, seen, stack);
+        if (again) continue;
+        memset(before, 0, e->ir->blocks);
+        if (at != entry) main_reaches(e, entry, at, NONE, before, stack);
+        int observed = 0;
+        FOR_BLOCKS(b) {
+            if (!before[b] && b != at) continue;
+            for (uint32_t m = e->ir->block[b].first; m && m != n; m = INS(m).next) observed |= may_observe(e, m, g);
+        }
+        if (!observed) g->rom = n;
+    }
+done:
+    e->function = 0;
+    free(store);
+    free(stores);
+    free(stack);
+    free(seen);
+    free(before);
 }
 
 /* Opens the "if" of the inline form; the plain call goes in its "else". */
@@ -2039,6 +2141,15 @@ static const char runtime_helpers[] =
     "    return !wrapped && for_test(next, limit, step);\n"
     "}\n";
 
+static void emit_rom_global(Emitter *e, uint32_t i, const P8Ins *value)
+{
+    E("static const Val G%u = {{ ", i);
+    if (value->op == P8I_CLOSURE) E(".c = &C%u }, P8_FUN};\n", value->a);
+    else if (value->op == P8I_NUMBER) E(".n = (fix32_t)%dL }, P8_NUM};\n", (int32_t)value->a);
+    else if (value->op == P8I_STRING) E(".s = &S%u }, P8_STR};\n", node_string(e, value->a));
+    else E(".b = %d }, P8_BOOL};\n", value->op == P8I_TRUE);
+}
+
 static void emit_declarations(Emitter *e, const char *path)
 {
     E("/* Generated by p8n from %s. */\n", path);
@@ -2069,6 +2180,7 @@ static void emit_declarations(Emitter *e, const char *path)
         if (g->native >= 0) E("static Val G%u = {{ .f = %s }, P8_CFN};\n", i, native_fns[g->native]);
         else if (g->constant >= 0)
             E("static Val G%u = {{ .n = (fix32_t)0x%xu }, P8_NUM};\n", i, const_globals[g->constant].raw);
+        else if (g->rom) emit_rom_global(e, i, &INS(INS(g->rom).c));
         else E("static Val G%u;\n", i);
     }
     if (e->env_table) E("static Val env_value, main_value;\n");
@@ -2085,7 +2197,7 @@ static void emit_identities(Emitter *e)
         if (!has_global_slot(&e->global[i])) continue;
         E("    { ");
         c_string(e->out, e->global[i].name, e->global[i].size);
-        E(", &G%u },\n", i);
+        E(", (Val *)&G%u },\n", i);
     }
     E("    { 0, 0 }\n};\nconst P8Identity p8_identities[] = {\n");
     for (uint32_t f = 0; f < e->ir->functions; ++f) {
@@ -2109,7 +2221,7 @@ static void emit_roots(Emitter *e, const char *signature, const char *visit)
     E("\n%s\n{\n", signature);
     if (e->env_table) E("    %s(&env_value);\n    %s(&main_value);\n", visit, visit);
     for (uint32_t i = 0; i < e->globals; ++i)
-        if (has_global_slot(&e->global[i])) E("    %s(&G%u);\n", visit, i);
+        if (has_global_slot(&e->global[i]) && !e->global[i].rom) E("    %s(&G%u);\n", visit, i);
     E("}\n");
 }
 
@@ -2118,7 +2230,7 @@ static void emit_state(Emitter *e)
     E("\nvoid p8_gen_reset_globals(void)\n{\n");
     for (uint32_t i = 0; i < e->globals; ++i) {
         const Global *g = &e->global[i];
-        if (!has_global_slot(g)) continue;
+        if (!has_global_slot(g) || g->rom) continue;
         if (g->native >= 0) E("    G%u = (Val)V_CFN(%s);\n", i, native_fns[g->native]);
         else if (g->constant >= 0)
             E("    G%u = (Val)V_NUM((fix32_t)0x%xu);\n", i, const_globals[g->constant].raw);
@@ -2179,7 +2291,7 @@ static void emit_entry(Emitter *e)
     for (int k = 0; k < 4; ++k) {
         const Global *g = global_named(e, callback_names[k], (uint32_t)strlen(callback_names[k]));
         if (g && has_global_slot(g))
-            E("Val *const p8_cb%s = &G%u;\n", callback_names[k], (unsigned)(g - e->global));
+            E("Val *const p8_cb%s = (Val *)&G%u;\n", callback_names[k], (unsigned)(g - e->global));
         else E("Val *const p8_cb%s = &nil_cb;\n", callback_names[k]);
     }
     E("\n/* runs the main chunk: it defines the globals and the callbacks */\n"
@@ -2312,6 +2424,7 @@ int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitIn
     if (e->failed) goto done;
     const unsigned warnings = scan_names(e);
     find_methods(e);
+    find_rom_globals(e);
     find_shapes(e);
     find_numbers(e);
     find_scalars(e);

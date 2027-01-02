@@ -43,11 +43,24 @@ function make(x,y,c)
  add(objs,o)
  return o
 end
+-- globals the program writes once go to ROM: these must not
+function shared() return 1 end
+before=late
+late=5
+again=1
+if msg then twice=1 else again=2 end
+early=function() return after end
+seen=early()
+after=7
+function check_globals()
+ return shared()==1 and before==nil and late==5 and again==2 and seen==nil and after==7
+end
 function _init()
  for i=1,12 do make(i*8,i*3,i%15+1) end
  msg="hello"
  -- methods: any wrong answer changes the picture
  if not check_methods() then msg="bad" end
+ if not check_globals() then msg="bad" end
  if tostr(-1.5,1)~="0xfffe.8000" or tostr(3.25,3)~="0x00034000" or
     tostr(-32768,2)~="-2147483648" or tostr(nil)..tostr({})~="[nil][table]" then msg="bad" end
 end
