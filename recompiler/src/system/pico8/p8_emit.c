@@ -67,6 +67,16 @@ typedef struct {
     uint32_t key[SHAPE_KEYS]; /* strings */
 } Shape;
 
+/* ROM methods: "obj.name = function ... end" on a table made here, by functions
+ * that capture obj alone, under a name stored nowhere else. One object differs
+ * from the next by obj only: the functions stay in ROM and the table records
+ * which set it has, so there is no closure, no upvalue and no field. */
+enum { METHODS = 512, METHOD_SETS = 63 };
+typedef struct {
+    uint32_t function, node; /* the body, and the STRING node of its name */
+} Method;
+typedef struct { uint32_t table, first, count; } MethodSet;
+
 typedef struct {
     const P8Tree *tree;
     const P8Scopes *scopes;
@@ -86,6 +96,13 @@ typedef struct {
      * that a read compares one key. By string; SHAPE_SLOTS and beyond: none. */
     uint8_t *key_slot;
     uint32_t key_slots;
+
+    Method method[METHODS];
+    MethodSet method_set[METHOD_SETS];
+    uint32_t methods, method_sets;
+    uint8_t *method_body;  /* by function */
+    uint8_t *by_method;    /* CLOSURE and STORE that a method set replaces */
+    uint8_t *set_at;       /* the first such CLOSURE: its set plus one */
 
     /* by instruction */
     uint32_t *shape_of;    /* NEWTABLE: its shape plus one */
@@ -655,14 +672,19 @@ static uint32_t made_table(const Emitter *e, uint32_t v)
     return INS(v).op == P8I_NEWTABLE ? v : 0;
 }
 
+static void add_shape(Emitter *e, uint32_t table)
+{
+    if (e->shape_of[table]) return;
+    e->shape = grow(e, e->shape, &e->shape_room, e->shapes, sizeof *e->shape);
+    if (e->failed) return;
+    e->shape[e->shapes] = (Shape){ .table = table };
+    e->shape_of[table] = ++e->shapes;
+}
+
 static void add_key(Emitter *e, uint32_t table, uint32_t key)
 {
-    if (!e->shape_of[table]) {
-        e->shape = grow(e, e->shape, &e->shape_room, e->shapes, sizeof *e->shape);
-        if (e->failed) return;
-        e->shape[e->shapes] = (Shape){ .table = table };
-        e->shape_of[table] = ++e->shapes;
-    }
+    add_shape(e, table);
+    if (e->failed) return;
     Shape *const shape = &e->shape[e->shape_of[table] - 1];
     for (uint32_t k = 0; k < shape->keys; ++k)
         if (shape->key[k] == key) return;
@@ -707,13 +729,129 @@ static void place_keys(Emitter *e)
     free(uses);
 }
 
+/* ---- ROM methods ---- */
+
+static int same_text(const Emitter *e, uint32_t a, uint32_t b)
+{
+    return NODE(a).size == NODE(b).size &&
+           !memcmp(e->tree->pool + NODE(a).value, e->tree->pool + NODE(b).value, NODE(a).size);
+}
+
+/* The instructions of the whole program that store into the field named by "node". */
+static unsigned field_writes(Emitter *e, uint32_t node)
+{
+    unsigned writes = 0;
+    const uint32_t function = e->function;
+    for (uint32_t f = 0; f < e->ir->functions; ++f) {
+        e->function = f;
+        FOR_BLOCKS(b) {
+            for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next) {
+                const P8Ins *ins = &INS(n);
+                if (ins->op == P8I_STORE && INS(ins->b).op == P8I_STRING && !global_access(e, ins))
+                    writes += same_text(e, INS(ins->b).a, node);
+            }
+        }
+    }
+    e->function = function;
+    return writes;
+}
+
+/* Whether the STORE "n" defines a method on the table of the cell "cell". */
+static int method_store(Emitter *e, uint32_t n, uint32_t cell)
+{
+    const P8Ins *ins = &INS(n);
+    if (ins->op != P8I_STORE || INS(ins->b).op != P8I_STRING || INS(ins->c).op != P8I_CLOSURE ||
+        INS(ins->a).op != P8I_LOAD || INS(ins->a).a != cell)
+        return 0;
+    const P8Ins *closure = &INS(ins->c);
+    const uint32_t child = closure->a;
+    const P8Function *f = &e->scopes->function[child];
+    uint32_t self = NONE;
+    for (uint32_t i = 0; i < closure->nargs; ++i) {
+        if (env_upvalue(e, child, i)) continue;
+        if (self != NONE || ARG(closure, i) != cell) return 0;
+        self = i;
+    }
+    if (self == NONE || e->used[ins->c] != 1) return 0;
+    if (e->scopes->symbol[e->scopes->upvalue[f->first_upvalue + self].symbol].flags & P8V_ASSIGNED) return 0;
+    /* a nested function would capture the upvalue the method does not have */
+    for (uint32_t g = 0; g < e->ir->functions; ++g) {
+        const P8Function *inner = &e->scopes->function[g];
+        if (!g || inner->parent != child) continue;
+        for (uint32_t u = 0; u < inner->upvalues; ++u) {
+            const P8Upvalue *up = &e->scopes->upvalue[inner->first_upvalue + u];
+            if (!up->from_local && up->from == self) return 0;
+        }
+    }
+    return field_writes(e, INS(ins->b).a) == 1;
+}
+
+/* The methods given to the table of one CELL, within its block: no call may see
+ * the table between its creation and the last of them. */
+static void find_method_set(Emitter *e, uint32_t cell)
+{
+    uint32_t store[32], count = 0;
+    for (uint32_t n = INS(cell).next; n && count < 32 && e->methods + count < METHODS; n = INS(n).next) {
+        const int op = INS(n).op;
+        if (op == P8I_CALL || (count && op == P8I_INDEX)) break;
+        if (method_store(e, n, cell)) store[count++] = n;
+    }
+    /* one method would cost as much as it saves */
+    if (count < 2 || e->method_sets == METHOD_SETS) return;
+    e->method_set[e->method_sets++] = (MethodSet){ INS(cell).a, e->methods, count };
+    for (uint32_t m = 0; m < count; ++m) {
+        const uint32_t closure = INS(store[m]).c;
+        e->method[e->methods++] = (Method){ INS(closure).a, INS(INS(store[m]).b).a };
+        e->method_body[INS(closure).a] = 1;
+        e->by_method[closure] = e->by_method[store[m]] = 1;
+        if (!m) e->set_at[closure] = (uint8_t)e->method_sets;
+    }
+}
+
+static void find_methods(Emitter *e)
+{
+    if (e->env_table) return;
+    /* operand uses of the closures: a method is only ever stored */
+    for (uint32_t n = 1; n < e->ir->instructions; ++n) {
+        const P8Ins *ins = &INS(n);
+        const unsigned named = operands(ins->op);
+        if ((named & 1) && e->used[ins->a] < 2) e->used[ins->a]++;
+        if ((named & 2) && e->used[ins->b] < 2) e->used[ins->b]++;
+        if ((named & 4) && e->used[ins->c] < 2) e->used[ins->c]++;
+        for (uint32_t i = 0; i < ins->nargs; ++i)
+            if (e->used[ARG(ins, i)] < 2) e->used[ARG(ins, i)]++;
+    }
+    for (uint32_t f = 0; f < e->ir->functions; ++f) {
+        e->function = f;
+        FOR_BLOCKS(b) {
+            for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next)
+                if (INS(n).op == P8I_CELL && INS(INS(n).a).op == P8I_NEWTABLE) find_method_set(e, n);
+        }
+    }
+    e->function = 0;
+    memset(e->used, 0, e->ir->instructions);
+}
+
+static void emit_methods(Emitter *e)
+{
+    E("const P8Method p8_methods[] = {");
+    for (uint32_t m = 0; m < e->methods; ++m)
+        E(" { f%u, &S%u },", e->method[m].function, node_string(e, e->method[m].node));
+    E("%s };\nconst P8MethodSet p8_method_sets[] = {", e->methods ? "" : " { 0, 0 }");
+    for (uint32_t s = 0; s < e->method_sets; ++s)
+        E(" { %u, %u },", e->method_set[s].first, e->method_set[s].count);
+    E("%s };\n\n", e->method_sets ? "" : " { 0, 0 }");
+}
+
 /* Tables given at least two constant keys become records. */
 static void find_shapes(Emitter *e)
 {
     if (e->env_table) return;
+    /* a table with methods needs a record: first, within the limit */
+    for (uint32_t s = 0; s < e->method_sets; ++s) add_shape(e, e->method_set[s].table);
     for (uint32_t n = 1; n < e->ir->instructions; ++n) {
         const P8Ins *ins = &INS(n);
-        if (ins->op != P8I_STORE || INS(ins->b).op != P8I_STRING) continue;
+        if (ins->op != P8I_STORE || INS(ins->b).op != P8I_STRING || e->by_method[n]) continue;
         const uint32_t table = made_table(e, ins->a);
         if (table) add_key(e, table, node_string(e, INS(ins->b).a));
     }
@@ -721,7 +859,9 @@ static void find_shapes(Emitter *e)
     for (uint32_t s = 0; s < e->shapes; ++s) {
         const uint32_t table = e->shape[s].table;
         /* one key costs about the same in a node */
-        if (e->shape[s].keys < 2 || kept == SHAPES) {
+        int has_methods = 0;
+        for (uint32_t m = 0; m < e->method_sets; ++m) has_methods |= e->method_set[m].table == table;
+        if ((e->shape[s].keys < 2 && !has_methods) || kept == SHAPES) {
             e->shape_of[table] = 0;
             continue;
         }
@@ -1499,6 +1639,12 @@ static void emit_closure(Emitter *e, uint32_t n)
 {
     const P8Ins *ins = &INS(n);
     const uint32_t child = ins->a, d = e->slot[n];
+    if (e->set_at[n]) {
+        for (uint32_t i = 0; i < ins->nargs; ++i)
+            if (e->env_table || !env_upvalue(e, child, i))
+                E("    p8_tab_methods(R[%u].u.t, %u);\n", e->slot[ARG(ins, i)], e->set_at[n] - 1);
+    }
+    if (e->by_method[n]) return;
     if (!upvalue_count(e, child)) {
         E("    R[%u] = (Val)V_FUN(&C%u);\n", d, child);
         return;
@@ -1595,6 +1741,7 @@ static void emit_ins(Emitter *e, uint32_t n)
     uint32_t raw;
     const P8Ins *ins = &INS(n);
     const uint32_t d = e->slot[n];
+    if (ins->op == P8I_STORE && e->by_method[n]) return;
     if (global_access(e, ins)) {
         emit_global(e, n);
         return;
@@ -1786,7 +1933,7 @@ static void emit_function(Emitter *e, uint32_t index)
         for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next) {
             const P8Ins *ins = &INS(n);
             if (ins->op == P8I_CALL ||
-                ((ins->op == P8I_INDEX || ins->op == P8I_STORE) && !global_access(e, ins)))
+                ((ins->op == P8I_INDEX || ins->op == P8I_STORE) && !global_access(e, ins) && !e->by_method[n]))
                 e->point_of[n] = ++points;
             if (ins->op == P8I_FORTEST) {
                 e->role[ins->a] = 0;
@@ -1797,6 +1944,9 @@ static void emit_function(Emitter *e, uint32_t index)
     }
 
     E("\nstatic int f%u(Val *base, int nargs, Clo *cl)\n{\n", index);
+    if (e->method_body[index]) /* cl is the table itself: give the body its upvalue */
+        E("    Val self_ = V_TAB((Tab *)cl);\n    UpV up_ = { &self_ };\n"
+          "    struct { P8Fn fn; UpV *up[1]; } env_ = { 0, { &up_ } };\n    cl = (Clo *)&env_;\n");
     E("    Val *R = %s;\n", f->vararg ? "base + nargs" : "base");
     E("    Val *const old_top = p8_top;\n    int top = 0;\n    (void)cl; (void)top;\n");
     if (f->vararg)
@@ -1912,8 +2062,7 @@ static void emit_declarations(Emitter *e, const char *path)
     }
     E("\n");
     emit_shapes(e);
-    E("const P8Method p8_methods[] = { { 0, 0 } };\n"
-      "const P8MethodSet p8_method_sets[] = { { 0, 0 } };\n\n");
+    emit_methods(e);
     for (uint32_t i = 0; i < e->globals; ++i) {
         const Global *g = &e->global[i];
         if (!has_global_slot(g)) continue;
@@ -2150,14 +2299,19 @@ int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitIn
     e->threaded = calloc(ir->instructions, 1);
     e->num = calloc(ir->instructions, 1);
     e->scalar = calloc(ir->instructions, 1);
+    e->by_method = calloc(ir->instructions, 1);
+    e->set_at = calloc(ir->instructions, 1);
+    e->method_body = calloc(ir->functions, 1);
     e->placed = calloc(ir->instructions, sizeof *e->placed);
     e->place = calloc(ir->instructions, sizeof *e->place);
-    if (!e->num || !e->scalar || !e->threaded || !e->placed || !e->place || !e->in_place || !e->used || !e->in_branch || !e->shape_of || !e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
+    if (!e->num || !e->scalar || !e->threaded || !e->placed || !e->place || !e->in_place || !e->used || !e->in_branch || !e->shape_of || !e->slot || !e->offset || !e->point_of || !e->expanded || !e->role ||
+        !e->by_method || !e->set_at || !e->method_body) goto done;
 
     e->env_table = needs_env_table(e);
     if (!e->env_table) find_globals(e);
     if (e->failed) goto done;
     const unsigned warnings = scan_names(e);
+    find_methods(e);
     find_shapes(e);
     find_numbers(e);
     find_scalars(e);
@@ -2193,6 +2347,9 @@ done:
     free(e->in_place);
     free(e->threaded);
     free(e->num);
+    free(e->by_method);
+    free(e->set_at);
+    free(e->method_body);
     free(e->scalar);
     free(e->placed);
     free(e->place);

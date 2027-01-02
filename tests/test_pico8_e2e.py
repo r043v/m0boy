@@ -46,6 +46,32 @@ end
 function _init()
  for i=1,12 do make(i*8,i*3,i%15+1) end
  msg="hello"
+ -- methods: any wrong answer changes the picture
+ if not check_methods() then msg="bad" end
+end
+function counter(n)
+ local o={}
+ o.n=n
+ o.inc=function(d) o.n+=d return o.n end
+ o.get=function() return o.n end
+ o.twice=function() return o.inc(o.get()) end
+ return o
+end
+function moved()
+ local o={v=1}
+ o.first=function() return o.v end
+ o.second=function() return o.v+1 end
+ o={v=9}
+ return o.v
+end
+function check_methods()
+ local a,b=counter(1),counter(10)
+ local get=a.get
+ local names=0
+ for k,v in pairs(a) do names+=1 end
+ for i=1,300 do counter(i) end
+ return a.twice()==2 and b.inc(5)==15 and get()==2 and a.get==get
+  and a.get!=b.get and names==4 and moved()==9
 end
 function _update()
  frames_seen+=1
@@ -130,6 +156,8 @@ def main():
         run(args.recompiler, cart, '--target', 'desktop', '-o', output)
         run('cmake', '-G', 'Ninja', '-S', output / 'host', '-B', output / 'host/build')
         run('ninja', '-C', output / 'host/build')
+        # the methods of counter() stay in ROM
+        assert re.search(r'p8_method_sets\[\] = \{ \{ 0, 3 \}, \};', (output / 'src/p8_gen.c').read_text())
         result = run(output / 'host/build/synthetic_host', '--frames', FRAMES, '--input', INPUT)
         found = re.search(r'screen_hash=([0-9a-f]+)', result).group(1)
         assert found == EXPECTED_HASH, 'screen hash %s, expected %s' % (found, EXPECTED_HASH)
