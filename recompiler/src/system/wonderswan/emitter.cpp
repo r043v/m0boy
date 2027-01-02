@@ -17,6 +17,7 @@
 #include <deque>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <sstream>
 #include <iterator>
 #include <vector>
@@ -183,6 +184,7 @@ private:
     void analyze(Ins& in) const;
     void select(const EmitOptions& opt, EmitStats& stats);
     void plan();
+    void build_regions();
     void detect_wait_loops();
     void emit_region(std::ostream& o, int r);
     void emit_return_switch(std::ostream& o, int r, const std::vector<size_t>& sites);
@@ -604,26 +606,7 @@ void Emitter::plan() {
         if (!in.falls) continue;
         if (in.exits_region) mark(in.next);
     }
-    /* build regions: contiguous translated instructions, capped so the
-     * generated C stays reasonable.  A region breaks where an instruction
-     * exits the region or falls into an untranslatable hole. */
-    const size_t cap = 512;
-    std::vector<uint32_t> keys;
-    keys.reserve(ins_.size());
-    for (const auto& [off, in] : ins_) keys.push_back(off);
-    std::sort(keys.begin(), keys.end());
-    for (uint32_t off : keys) {
-        Ins& in = ins_.at(off);
-        bool joins = !region_keys_.empty() && region_keys_.back().size() < cap &&
-                     (off >> 16) == (region_keys_.back().front() >> 16);
-        if (!joins) {
-            region_keys_.emplace_back();
-            in.label = true;
-        }
-        in.region = int(region_keys_.size() - 1);
-        in.index = int(region_keys_.back().size());
-        region_keys_.back().push_back(off);
-    }
+    build_regions();
     entries_.clear();
     int global = 0;
     for (size_t r = 0; r < region_keys_.size(); ++r) {
@@ -635,6 +618,102 @@ void Emitter::plan() {
         }
     }
     detect_wait_loops();
+}
+
+/* Regions are C functions.  The unit is a run of instructions that fall into
+ * each other (a routine, or a piece of one).  Runs that call or jump to each
+ * other are gathered first, the transfers inside a loop weighing more, so that
+ * a hot CALL and its RET stay in one function with the registers in locals.
+ * Address-sorted slices would cut them apart and send every call through the
+ * dispatcher.  The cap keeps the generated C compilable. */
+void Emitter::build_regions() {
+    const size_t cap = 512;
+    std::vector<uint32_t> keys;
+    keys.reserve(ins_.size());
+    for (const auto& [off, in] : ins_) keys.push_back(off);
+    std::sort(keys.begin(), keys.end());
+
+    std::vector<std::vector<uint32_t>> runs;
+    std::unordered_map<uint32_t, size_t> run_of;
+    for (size_t k = 0; k < keys.size(); ++k) {
+        const uint32_t off = keys[k];
+        bool joins = !runs.empty() && runs.back().size() < cap &&
+                     (off >> 16) == (runs.back().front() >> 16);
+        if (joins) {
+            const Ins& p = ins_.at(keys[k - 1]);
+            joins = p.falls && p.next == off;
+        }
+        if (!joins) runs.emplace_back();
+        runs.back().push_back(off);
+        run_of[off] = runs.size() - 1;
+    }
+
+    /* loop depth from the backward branches */
+    std::vector<int> depth(keys.size() + 1, 0);
+    for (size_t k = 0; k < keys.size(); ++k) {
+        const Ins& in = ins_.at(keys[k]);
+        const uint8_t op = in.x.op;
+        if (!in.has_target || op == 0xe8 || op == 0x9a || in.target_off > keys[k] ||
+            keys[k] - in.target_off > 0x1000)
+            continue;
+        const size_t from = size_t(std::lower_bound(keys.begin(), keys.end(), in.target_off) - keys.begin());
+        depth[from]++;
+        depth[k + 1]--;
+    }
+    std::map<std::pair<size_t, size_t>, uint64_t> edges;
+    int level = 0;
+    for (size_t k = 0; k < keys.size(); ++k) {
+        level += depth[k];
+        const Ins& in = ins_.at(keys[k]);
+        if (!in.has_target) continue;
+        const auto to = run_of.find(in.target_off);
+        const size_t from = run_of.at(keys[k]);
+        if (to == run_of.end() || to->second == from ||
+            (in.target_off >> 16) != (keys[k] >> 16))
+            continue;
+        edges[std::minmax(from, to->second)] += uint64_t(1) << (3 * std::min(level, 4));
+    }
+
+    std::vector<std::pair<uint64_t, std::pair<size_t, size_t>>> order;
+    for (const auto& [pair, weight] : edges) order.push_back({weight, pair});
+    std::stable_sort(order.begin(), order.end(),
+                     [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<size_t> parent(runs.size()), size(runs.size());
+    for (size_t i = 0; i < runs.size(); ++i) { parent[i] = i; size[i] = runs[i].size(); }
+    auto root = [&](size_t i) {
+        while (parent[i] != i) i = parent[i] = parent[parent[i]];
+        return i;
+    };
+    for (const auto& [weight, pair] : order) {
+        const size_t a = root(pair.first), b = root(pair.second);
+        if (a == b || size[a] + size[b] > cap) continue;
+        parent[std::max(a, b)] = std::min(a, b);
+        size[std::min(a, b)] += size[std::max(a, b)];
+    }
+
+    /* clusters in address order, small neighbours sharing a function */
+    std::map<size_t, std::vector<uint32_t>> clusters;
+    for (size_t i = 0; i < runs.size(); ++i) {
+        auto& c = clusters[root(i)];
+        c.insert(c.end(), runs[i].begin(), runs[i].end());
+    }
+    for (auto& [id, cluster] : clusters) {
+        const bool joins = !region_keys_.empty() && region_keys_.back().size() + cluster.size() <= cap &&
+                           (cluster.front() >> 16) == (region_keys_.back().front() >> 16);
+        if (!joins) region_keys_.emplace_back();
+        auto& region = region_keys_.back();
+        region.insert(region.end(), cluster.begin(), cluster.end());
+    }
+    for (size_t r = 0; r < region_keys_.size(); ++r) {
+        auto& region = region_keys_[r];
+        std::sort(region.begin(), region.end());
+        for (size_t i = 0; i < region.size(); ++i) {
+            Ins& in = ins_.at(region[i]);
+            in.region = int(r);
+            in.index = int(i);
+        }
+        ins_.at(region.front()).label = true;
+    }
 }
 
 void Emitter::detect_wait_loops() {

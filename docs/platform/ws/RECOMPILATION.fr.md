@@ -77,6 +77,33 @@ garde l'interpréteur complet comme repli et comme oracle (`--interp`).
   (`M0_COVERAGE=1`) signale les instructions interprétées dans le format
   `bank offset flags hits run` + `# rom OFFSET`.
 
+## Formation des régions (2 janvier 2027)
+
+Une région est une fonction C. L'unité est une suite d'instructions qui tombent l'une dans l'autre (une routine ou un
+morceau). Les suites qui s'appellent ou se sautent sont réunies d'abord, un transfert dans une boucle pesant plus, puis
+les petits groupes voisins partagent une fonction, sans dépasser 512 instructions. Un `CALL` proche et son `RET`
+restent ainsi dans la même fonction, registres en locales, au lieu de passer deux fois par l'aiguilleur comme avec les
+anciennes tranches d'adresses. Les appels et retours lointains passent toujours par l'aiguilleur : la banque n'est pas
+prouvée à la traduction.
+
+Mesure sur un jeu réel hors dépôt (Rockman & Forte, couverture du film TASVideos 3199M, 20 000 trames, sans LTO,
+`--ws-port`) :
+
+| | tranches d'adresses | régions par appels |
+|---|---:|---:|
+| Entrées de région | 7 329 245 | 5 404 059 (-26 %) |
+| Instructions hôte | 35,42 milliards | 34,88 milliards (-1,5 %) |
+| Temps (observations) | 2,90 à 3,09 s | 2,84 s |
+
+Le gain est faible parce que ce jeu passe 60 % de son temps dans la vidéo, 7 % dans le son, 16 % dans le code traduit
+et 10 % dans l'aiguillage. Les replis interprétés sont déjà négligeables (environ 6 instructions par trame, toutes sans
+entrée). Essais écartés : des régions de 2 048 instructions sans tenir compte des appels ne changent pas le nombre
+d'instructions ; 1 024 avec les appels donne -2,0 % pour une compilation plus longue. Exactitude : natif fidèle égal à
+l'interpréteur (RAM, empreinte d'état, image) sur les 78 461 trames du film.
+
+Ce film ne se rejoue pas en `--ws-port` : sans cycles comptés, les trames en retard du jeu disparaissent et les entrées
+d'un film, données par trame, se décalent.
+
 ## Mode `--ws-port`
 
 Le défaut reste le **modèle fidèle** décrit ci-dessus, qui est aussi la
