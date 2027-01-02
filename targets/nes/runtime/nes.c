@@ -56,6 +56,12 @@ uint8_t nes_bus_read(uint16_t at) {
          * one mirrors) */
         return nes->prg[NES_PRG_AT(&nes->cpu, at)];
     }
+#ifdef NES_TRACE
+    if (at >= 0x5000 && at < 0x6000 && nes_trace.cart_read) {
+        const int v = nes_trace.cart_read(nes_trace.user, at);
+        if (v >= 0) return (uint8_t)v;
+    }
+#endif
     return 0; /* the APU's registers and the expander read open bus */
 }
 
