@@ -61,6 +61,17 @@ void p8_gfx_oval(int x0, int y0, int x1, int y1, int col, int fill);
 void p8_gfx_rrect(int x, int y, int w, int h, int r, int col, int fill);
 void p8_gfx_tline(int x0, int y0, int x1, int y1, uint32_t mx, uint32_t my, uint32_t mdx, uint32_t mdy, int layer);
 int p8_gfx_sget(int x, int y);
+int p8_gfx_mget(int x, int y);
+int p8_gfx_fget(int n);
+void p8_gfx_pset(int x, int y, int col);
+int p8_gfx_pget(int x, int y);
+void p8_gfx_line(int x0, int y0, int x1, int y1, int col);
+void p8_gfx_rect(int x0, int y0, int x1, int y1, int col, int fill);
+void p8_gfx_circ(int cx, int cy, int r, int col, int fill);
+/* w and h in pixels */
+void p8_gfx_spr(int n, int x, int y, int w, int h, int flip_x, int flip_y);
+void p8_gfx_sspr(int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int flip_x, int flip_y);
+void p8_gfx_map(int celx, int cely, int sx, int sy, int cw, int ch, int layers);
 int p8_gfx_print(const char *s, unsigned len, int x, int y, int col, int margin, int *out_x, int *out_y);
 /* RGB of the 16 base colours, 0xRRGGBB */
 extern const uint32_t p8_palette_rgb[16];

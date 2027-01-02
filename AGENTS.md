@@ -67,7 +67,7 @@ ctest --test-dir build --output-on-failure
   YM2612 changes keep `megadrive_ym2612_matches_ymfm` exact (ymfm in
   `output/deps/ymfm`, test oracle only).
 - SNES: a PPU, DMA or APU change keeps the recorded hashes of `docs/SNES.fr.md`.
-- PICO-8: the screen equals femto8's, also with `-DP8_GC_STRESS`.
+- PICO-8: `test_pico8_e2e` keeps its recorded screen hash, also with `-DP8_GC_STRESS`.
 - Label `m0_estimate.py` and gm0 numbers as estimates, never as device
   measurements.
 - Bump `targets/meta/VERSION` or `targets/consoles/<console>/VERSION` when a

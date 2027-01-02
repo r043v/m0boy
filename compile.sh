@@ -1169,7 +1169,7 @@ build_sg_game() { # SG-1000 and Game Gear own their generator, profiles and buil
     ${bpi:+"bpi=$bpi"} ${sg_extra:+"flags=$sg_extra"}
 }
 
-# PICO-8 : p8c compile le Lua de la cartouche en C (pas de partie à jouer :
+# PICO-8 : p8n compile le Lua de la cartouche en C (pas de partie à jouer :
 # tout est compilé) ; META, Pokitto et ESPboy.  Fichier d'états <NOM>.ST8 sur
 # la carte (META, Pokitto), dans la flash sur l'ESPboy.
 build_p8_game() { # $1 cartouche (.p8, .p8.png), $2 préfixe, $3 dossier du jeu, $4 sha1

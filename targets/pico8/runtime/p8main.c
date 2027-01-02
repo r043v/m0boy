@@ -58,7 +58,7 @@ int n_costatus(Val *base, int nargs, Clo *cl) {
 int n_yield(Val *base, int nargs, Clo *cl) {
     (void)base; (void)nargs; (void)cl;
     if (!running) p8_error("yield outside coroutine", "");
-    /* femto8's Lua wrapper discards arguments and resume values. */
+    /* yield() returns nothing: arguments and resume values are discarded */
     if (!running->returning_from_yield) return -1;
     running->returning_from_yield = 0;
     return 0;

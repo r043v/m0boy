@@ -450,7 +450,6 @@ static int m0recomp_run(int argc, char* argv[]) {
     std::string meta_compiler = "gcc";
     bool meta_thumb = false;
     bool meta_precise = false;
-    bool pico8_own = false;
     bool nes_interp = false;
     bool ws_port = false;
     bool gba_port = false, gp32_port = false;
@@ -542,7 +541,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         } else if (arg == "--meta-thumb") {
             meta_thumb = true;
         } else if (arg == "--p8n") {
-            pico8_own = true;
+            // the only PICO-8 chain; the option is still accepted
         } else if (arg == "--meta-precise") {
             meta_precise = true;
         } else if (arg == "--cgb") {
@@ -1239,7 +1238,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     }
     if (source.id == m0boy::SystemId::pico8) {
         if (disasm_only || meta_thumb || g_meta_pack || !coverage_paths.empty() || specific_bank > 0) {
-            std::cerr << "Error: unsupported PICO-8 option; use --target, --p8n, --meta-precise and --meta-compiler\n";
+            std::cerr << "Error: unsupported PICO-8 option; use --target and --meta-compiler\n";
             return 1;
         }
         if (!source.supports(*m0boy::parse_target(target))) {
@@ -1255,8 +1254,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.output = output_dir.empty() ? fs::path(options.name + "_pico8_" + target) : fs::path(output_dir);
         options.meta_templates = resolve_meta_dir(argv[0], meta_dir);
         options.compiler = meta_compiler;
-        options.precise = meta_precise;
-        options.own_chain = pico8_own;
         options.sd_name = g_sd_name;
         std::string error;
         if (!m0boy::pico8::generate(rom_path, options, error)) {

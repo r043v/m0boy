@@ -1,7 +1,10 @@
-/* Drawing, after femto8's p8_lua_helper.h (same pixels), on a screen that is
- * 8 KiB of RAM and a cartridge image that stays in flash. */
+/* PICO-8 drawing: shapes, sprites, map, textured lines, text, and the frame
+ * input state.  Written from the public PICO-8 manual and wiki; no emulator
+ * source was used.  The screen is 4 bits per pixel, left pixel in the low
+ * nibble, as the sprite sheet of the cartridge is. */
 #include "p8gfx.h"
 #include "p8rt.h"
+#include "p8_font.h"
 #include <string.h>
 
 P8Gfx p8g;
@@ -10,532 +13,547 @@ volatile uint8_t p8_screen_busy;
 uint16_t p8_buttons, p8_btnp;
 uint32_t p8_frames;
 unsigned p8_fps = 30;
-
-/* 256 bits: the sprite sheet's 8x8 cells with no colour 0 pixel.  With the
- * default draw palette those cells are fully opaque, so a row can be copied
- * as one word instead of four byte merges.  The sheet is constant; scan it
- * when the graphics state resets instead of testing every row again. */
-
-/* the same fill for a run that may start at any byte: align, then words */
-static void fill_pair_run(uint8_t *p, unsigned n, uint8_t pair) {
-    const uint32_t v = (uint32_t)pair * 0x01010101u;
-    while (n && ((uintptr_t)p & 3u)) { *p++ = pair; n--; }
-    unsigned words = n >> 2;
-    uint32_t *w = (uint32_t *)p;
-    while (words >= 4) { w[0] = v; w[1] = v; w[2] = v; w[3] = v; w += 4; words -= 4; }
-    while (words--) *w++ = v;
-    p = (uint8_t *)w;
-    n &= 3;
-    while (n--) *p++ = pair;
-}
-
-/* aligned, whole screen or whole rows */
-static inline void fill_pairs(uint8_t *p, unsigned bytes, uint8_t pair) {
-    fill_pair_run(p, bytes, pair);
-}
+static uint32_t held[6]; /* frames each button has been down */
 
 const uint32_t p8_palette_rgb[16] = {
-    0x000000, 0x1D2B53, 0x7E2553, 0x008751, 0xAB5236, 0x5F574F, 0xC2C3C7, 0xFFF1E8,
-    0xFF004D, 0xFFA300, 0xFFEC27, 0x00E436, 0x29ADFF, 0x83769C, 0xFF77A8, 0xFFCCAA,
+    0x000000, 0x1d2b53, 0x7e2553, 0x008751, 0xab5236, 0x5f574f, 0xc2c3c7, 0xfff1e8,
+    0xff004d, 0xffa300, 0xffec27, 0x00e436, 0x29adff, 0x83769c, 0xff77a8, 0xffccaa,
 };
 
-void p8_gfx_reset(void) {
-    memset(&p8g, 0, sizeof p8g);
-    p8g.pen = 6;
-    p8g.tline_precision = 13;
-    for (int i = 0; i < 16; i++) {
-        p8g.pal_draw[i] = (uint8_t)(i == 0 ? 0x10 : i);
-        p8g.pal_screen[i] = (uint8_t)i;
-    }
-    p8g.clip_x1 = P8_W;
-    p8g.clip_y1 = P8_H;
-    p8_gfx_pal_changed();
+/* ---- cartridge memory ---- */
+
+static inline unsigned cart_u8(unsigned a) { return p8_rom_u8(&p8_cart[a]); }
+
+int p8_gfx_sget(int x, int y)
+{
+    if ((unsigned)x >= 128u || (unsigned)y >= 128u) return 0;
+    return cart_u8((unsigned)y * 64u + ((unsigned)x >> 1)) >> ((x & 1) * 4) & 15;
 }
 
-void p8_gfx_pal_changed(void) {
-    unsigned simple = p8g.pal_draw[0] == 0x10;
-    for (unsigned i = 1; i < 16; i++) simple &= p8g.pal_draw[i] == i;
+/* rows 32 to 63 of the map share the lower half of the sprite sheet */
+static inline int map_address(int x, int y)
+{
+    if ((unsigned)x >= 128u || (unsigned)y >= 64u) return -1;
+    return y < 32 ? 0x2000 + y * 128 + x : 0x1000 + (y - 32) * 128 + x;
+}
+
+int p8_gfx_mget(int x, int y)
+{
+    const int a = map_address(x, y);
+    return a < 0 ? 0 : (int)cart_u8((unsigned)a);
+}
+
+int p8_gfx_fget(int n)
+{
+    return (unsigned)n < 256u ? (int)cart_u8(0x3000u + (unsigned)n) : 0;
+}
+
+void p8_gfx_sset(int x, int y, int colour)
+{
+#ifdef P8_CART_WRITABLE
+    if ((unsigned)x >= 128u || (unsigned)y >= 128u) return;
+    uint8_t *const p = &p8_cart[y * 64 + (x >> 1)];
+    const int shift = (x & 1) * 4;
+    *p = (uint8_t)((*p & ~(15 << shift)) | (colour & 15) << shift);
+#else
+    (void)x; (void)y; (void)colour;
+#endif
+}
+
+void p8_gfx_mset(int celx, int cely, int tile)
+{
+#ifdef P8_CART_WRITABLE
+    const int a = map_address(celx, cely);
+    if (a >= 0) p8_cart[a] = (uint8_t)tile;
+#else
+    (void)celx; (void)cely; (void)tile;
+#endif
+}
+
+void p8_gfx_fset(int n, int bit, int value)
+{
+#ifdef P8_CART_WRITABLE
+    if ((unsigned)n >= 256u || bit > 7) return;
+    uint8_t *const p = &p8_cart[0x3000 + n];
+    if (bit < 0) *p = (uint8_t)value;
+    else *p = (uint8_t)(value ? *p | 1 << bit : *p & ~(1 << bit));
+#else
+    (void)n; (void)bit; (void)value;
+#endif
+}
+
+/* ---- state ---- */
+
+void p8_gfx_pal_changed(void)
+{
+    int simple = p8g.pal_draw[0] == 0x10;
+    for (int i = 1; i < 16; i++) simple &= p8g.pal_draw[i] == i;
     p8g.pal_simple = (uint8_t)simple;
 }
 
-/* ---- pixels ---- */
-static inline void put(int x, int y, unsigned col) { /* screen coordinates, colour 0-15 */
+void p8_gfx_reset(void)
+{
+    memset(&p8g, 0, sizeof p8g);
+    p8g.clip_x1 = P8_W;
+    p8g.clip_y1 = P8_H;
+    p8g.pen = 6;
+    p8g.tline_precision = 13;
+    for (int i = 0; i < 16; i++) p8g.pal_draw[i] = p8g.pal_screen[i] = (uint8_t)i;
+    p8g.pal_draw[0] = 0x10;
+    p8_gfx_pal_changed();
+}
+
+#if defined(__GNUC__)
+typedef uint32_t __attribute__((may_alias)) Word;
+#else
+typedef uint32_t Word;
+#endif
+
+/* Sets `n` screen bytes, by words once aligned: the C library of a small
+ * target fills byte by byte, and fills are most of what games draw. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("no-tree-loop-distribute-patterns"))) /* no call back to memset */
+#endif
+static void fill(uint8_t *p, unsigned byte, size_t n)
+{
+    while (n && ((uintptr_t)p & 3u)) *p++ = (uint8_t)byte, n--;
+    const Word word = byte * 0x01010101u;
+    Word *w = (Word *)(void *)p;
+    for (; n >= 16; n -= 16, w += 4) w[0] = word, w[1] = word, w[2] = word, w[3] = word;
+    for (; n >= 4; n -= 4) *w++ = word;
+    p = (uint8_t *)w;
+    while (n--) *p++ = (uint8_t)byte;
+}
+
+void p8_gfx_cls(int color)
+{
     P8_SCREEN_WRITE();
-    uint8_t *b = &p8_screen[y * 64 + (x >> 1)];
-    *b = (x & 1) ? (uint8_t)((col << 4) | (*b & 0x0f)) : (uint8_t)((*b & 0xf0) | col);
+    fill(p8_screen, (unsigned)(color & 15) * 0x11u, sizeof p8_screen);
+    p8g.cur_x = p8g.cur_y = p8g.margin = 0;
+    p8g.clip_x0 = p8g.clip_y0 = 0;
+    p8g.clip_x1 = P8_W;
+    p8g.clip_y1 = P8_H;
 }
 
-/* camera and clip, no fill pattern: sprites and text ignore it */
-static inline void pset_plain(int x, int y, unsigned col) {
-    x -= p8g.cam_x;
-    y -= p8g.cam_y;
-    if (x >= p8g.clip_x0 && x < p8g.clip_x1 && y >= p8g.clip_y0 && y < p8g.clip_y1) put(x, y, col & 15);
+/* ---- pixels and spans (screen coordinates) ---- */
+
+static inline void store(int x, int y, unsigned c)
+{
+    uint8_t *const p = &p8_screen[y * 64 + (x >> 1)];
+    *p = (uint8_t)(x & 1 ? (*p & 0x0f) | c << 4 : (*p & 0xf0) | c);
 }
 
-static inline void pset_world(int x, int y, unsigned col) { /* camera and clip */
-    x -= p8g.cam_x;
-    y -= p8g.cam_y;
+/* a pixel of a shape: clip, fill pattern, draw palette */
+static void dot(int x, int y, int col)
+{
     if (x < p8g.clip_x0 || x >= p8g.clip_x1 || y < p8g.clip_y0 || y >= p8g.clip_y1) return;
-    if (p8g.fillp) { /* pattern bits take the second colour, the high nibble */
-        if (p8g.fillp >> (((3 - y) & 3) * 4 + ((3 - x) & 3)) & 1) {
-            if (p8g.fillp_clear) return;
-            col >>= 4;
-        }
+    unsigned c = (unsigned)col & 15u;
+    if (p8g.fillp >> (15 - (x & 3) - 4 * (y & 3)) & 1) {
+        if (p8g.fillp_clear) return;
+        c = (unsigned)col >> 4 & 15u;
     }
-    put(x, y, col & 15);
+    store(x, y, p8g.pal_draw[c] & 15u);
 }
 
-/* the colour in the low nibble, the pattern's second colour in the high one */
-static inline unsigned draw_color(int col) {
-    const unsigned c = p8g.pal_draw[col & 15] & 15u;
-    return p8g.fillp ? c | (unsigned)(p8g.pal_draw[col >> 4 & 15] & 15u) << 4 : c;
-}
-
-void p8_gfx_cls(int color) {
-    const unsigned c = p8g.pal_draw[color & 15] & 15u;
-    P8_SCREEN_WRITE();
-    fill_pairs(p8_screen, sizeof p8_screen, (uint8_t)(c | (c << 4)));
-    p8g.clip_x0 = 0; p8g.clip_y0 = 0; p8g.clip_x1 = P8_W; p8g.clip_y1 = P8_H;
-    p8g.cur_x = 0; p8g.cur_y = 0;
-}
-
-int p8_gfx_pget(int x, int y) {
-    if (x >= p8g.clip_x0 && y >= p8g.clip_y0 && x < p8g.clip_x1 && y < p8g.clip_y1) {
-        const uint8_t b = p8_screen[y * 64 + (x >> 1)];
-        return (x & 1) ? b >> 4 : b & 15;
-    }
-    return 0;
-}
-
-void p8_gfx_pset(int x, int y, int col) { pset_world(x, y, draw_color(col)); }
-
-/* one row, x0 <= x1 inside the screen */
-static inline void fill_row(uint8_t *row, int x0, int x1, unsigned c, uint8_t pair) {
-    int x = x0;
-    if (x & 1) { row[x >> 1] = (uint8_t)((row[x >> 1] & 0x0f) | (c << 4)); x++; } /* odd first pixel */
-    if (x <= x1) {
-        const int pairs = (x1 - x + 1) >> 1;
-        fill_pair_run(&row[x >> 1], (unsigned)pairs, pair);
-        x += pairs * 2;
-    }
-    if (x <= x1) row[x >> 1] = (uint8_t)((row[x >> 1] & 0xf0) | c); /* the last one, even */
-}
-
-void p8_gfx_rectfill(int x0, int y0, int x1, int y1, int col) {
-    const unsigned c = draw_color(col);
-    x0 -= p8g.cam_x; x1 -= p8g.cam_x;
-    y0 -= p8g.cam_y; y1 -= p8g.cam_y;
-    if (x0 < p8g.clip_x0) x0 = p8g.clip_x0;
-    if (y0 < p8g.clip_y0) y0 = p8g.clip_y0;
-    if (x1 >= p8g.clip_x1) x1 = p8g.clip_x1 - 1;
-    if (y1 >= p8g.clip_y1) y1 = p8g.clip_y1 - 1;
-    if (x0 > x1 || y0 > y1) return;
-    if (p8g.fillp) {
-        for (int y = y0; y <= y1; y++)
-            for (int x = x0; x <= x1; x++) pset_world(x + p8g.cam_x, y + p8g.cam_y, c);
-        return;
-    }
-    const uint8_t pair = (uint8_t)(c | (c << 4));
-    if (x0 == 0 && x1 == P8_W - 1) { /* whole rows: one fill */
-        P8_SCREEN_WRITE();
-        fill_pairs(&p8_screen[y0 * 64], (unsigned)(y1 - y0 + 1) * 64, pair);
-        return;
-    }
-    P8_SCREEN_WRITE();
-    for (int y = y0; y <= y1; y++) fill_row(&p8_screen[y * 64], x0, x1, c, pair);
-}
-
-static void hline(int x0, int x1, int y, unsigned c) {
-    if (p8g.fillp) {
-        for (int x = x0; x <= x1; x++) pset_world(x, y, c);
-        return;
-    }
-    x0 -= p8g.cam_x; x1 -= p8g.cam_x; y -= p8g.cam_y;
+/* x0..x1 inclusive */
+static void span(int x0, int x1, int y, int col)
+{
     if (y < p8g.clip_y0 || y >= p8g.clip_y1) return;
     if (x0 < p8g.clip_x0) x0 = p8g.clip_x0;
     if (x1 >= p8g.clip_x1) x1 = p8g.clip_x1 - 1;
-    c &= 15;
+    if (x0 > x1) return;
+    if ((p8g.fillp >> (12 - 4 * (y & 3)) & 15) != 0) {
+        for (int x = x0; x <= x1; x++) dot(x, y, col);
+        return;
+    }
+    const unsigned c = p8g.pal_draw[col & 15] & 15u;
+    if (x0 & 1) store(x0++, y, c);
+    if (x0 > x1) return;
+    if (!(x1 & 1)) store(x1--, y, c);
+    if (x0 <= x1) fill(&p8_screen[y * 64 + (x0 >> 1)], c * 0x11u, (size_t)(x1 - x0 + 1) >> 1);
+}
+
+static void column(int x, int y0, int y1, int col)
+{
+    if (x < p8g.clip_x0 || x >= p8g.clip_x1) return;
+    if (y0 < p8g.clip_y0) y0 = p8g.clip_y0;
+    if (y1 >= p8g.clip_y1) y1 = p8g.clip_y1 - 1;
+    for (int y = y0; y <= y1; y++) dot(x, y, col);
+}
+
+/* ---- shapes (map coordinates: the camera applies) ---- */
+
+void p8_gfx_pset(int x, int y, int col)
+{
     P8_SCREEN_WRITE();
-    if (x0 <= x1) fill_row(&p8_screen[y * 64], x0, x1, c, (uint8_t)(c | c << 4));
-}
-static void vline(int x, int y0, int y1, unsigned c) {
-    for (int y = y0; y <= y1; y++) pset_world(x, y, c);
+    dot(x - p8g.cam_x, y - p8g.cam_y, col);
 }
 
-void p8_gfx_rect(int x0, int y0, int x1, int y1, int col) {
-    const unsigned c = draw_color(col);
-    hline(x0, x1, y0, c);
-    hline(x0, x1, y1, c);
-    vline(x0, y0, y1, c);
-    vline(x1, y0, y1, c);
+int p8_gfx_pget(int x, int y)
+{
+    x -= p8g.cam_x;
+    y -= p8g.cam_y;
+    if ((unsigned)x >= P8_W || (unsigned)y >= P8_H) return 0;
+    return p8_screen[y * 64 + (x >> 1)] >> ((x & 1) * 4) & 15;
 }
 
-void p8_gfx_line(int x0, int y0, int x1, int y1, int col) {
-    const unsigned c = draw_color(col);
-    int dx = x1 > x0 ? x1 - x0 : x0 - x1;
-    int sx = x0 < x1 ? 1 : -1;
-    int dy = -(y1 > y0 ? y1 - y0 : y0 - y1);
-    int sy = y0 < y1 ? 1 : -1;
-    int err = dx + dy;
-    for (;;) {
-        pset_world(x0, y0, c);
-        if (x0 == x1 && y0 == y1) break;
-        const int e2 = 2 * err;
-        if (e2 >= dy) { err += dy; x0 += sx; }
-        if (e2 <= dx) { err += dx; y0 += sy; }
+static int iabs(int v) { return v < 0 ? -v : v; }
+
+/* Bresenham from the first point: one pixel per step of the longer axis, the
+ * other coordinate rounded, halves away from the start. */
+void p8_gfx_line(int x0, int y0, int x1, int y1, int col)
+{
+    P8_SCREEN_WRITE();
+    x0 -= p8g.cam_x; x1 -= p8g.cam_x;
+    y0 -= p8g.cam_y; y1 -= p8g.cam_y;
+    const int dx = x1 - x0, dy = y1 - y0;
+    if (dy == 0) { span(x0 < x1 ? x0 : x1, x0 < x1 ? x1 : x0, y0, col); return; }
+    if (dx == 0) { column(x0, y0 < y1 ? y0 : y1, y0 < y1 ? y1 : y0, col); return; }
+    const int flat = iabs(dx) >= iabs(dy);
+    const int length = flat ? iabs(dx) : iabs(dy), rise = flat ? iabs(dy) : iabs(dx);
+    const int major = (flat ? dx : dy) < 0 ? -1 : 1, minor = (flat ? dy : dx) < 0 ? -1 : 1;
+    int a = flat ? x0 : y0, b = flat ? y0 : x0, error = length;
+    for (int i = 0; i <= length; i++, a += major) {
+        dot(flat ? a : b, flat ? b : a, col);
+        error += 2 * rise;
+        if (error >= 2 * length) { error -= 2 * length; b += minor; }
     }
 }
 
-/* circles and ovals: femto8's segment algorithm */
-/* v * k / r, truncated toward zero, for a v that moves one step at a time. */
-typedef struct { int q, rem, step_q, step_rem, sign; } OvalScale;
-
-static OvalScale oval_scale(int k, int r, int at_r) {
-    OvalScale s = { 0, 0, 0, k < 0 ? -k : k, k < 0 ? -1 : 1 };
-    if (at_r) s.q = s.step_rem; /* v == r */
-    while (s.step_rem >= r) { s.step_rem -= r; s.step_q++; }
-    return s;
-}
-static inline void oval_up(OvalScale *s, int r) {
-    s->q += s->step_q;
-    s->rem += s->step_rem;
-    if (s->rem >= r) { s->rem -= r; s->q++; }
-}
-static inline void oval_down(OvalScale *s, int r) {
-    s->q -= s->step_q;
-    s->rem -= s->step_rem;
-    if (s->rem < 0) { s->rem += r; s->q--; }
-}
-
-/* x and y scaled by each radius: ax = x * xr / r, by = y * yr / r, and so on */
-static void oval_segment(int xc, int yc, int ax, int by, int ay, int bx, unsigned c, int mask) {
-    if (mask & 1) pset_world(xc + ax, yc + by, c);
-    if (mask & 2) pset_world(xc - ax, yc + by, c);
-    if (mask & 4) pset_world(xc + ax, yc - by, c);
-    if (mask & 8) pset_world(xc - ax, yc - by, c);
-    if (mask & 16) pset_world(xc + ay, yc + bx, c);
-    if (mask & 32) pset_world(xc - ay, yc + bx, c);
-    if (mask & 64) pset_world(xc + ay, yc - bx, c);
-    if (mask & 128) pset_world(xc - ay, yc - bx, c);
-}
-
-static void oval_fill_segment(int xc, int yc, int ax, int by, int ay, int bx, unsigned c, int mask) {
-    if (mask & 1) hline(xc, xc + ax, yc + by, c);
-    if (mask & 2) hline(xc - ax, xc, yc + by, c);
-    if (mask & 4) hline(xc, xc + ax, yc - by, c);
-    if (mask & 8) hline(xc - ax, xc, yc - by, c);
-    if (mask & 16) hline(xc, xc + ay, yc + bx, c);
-    if (mask & 32) hline(xc - ay, xc, yc + bx, c);
-    if (mask & 64) hline(xc, xc + ay, yc - bx, c);
-    if (mask & 128) hline(xc - ay, xc, yc - bx, c);
-}
-
-/* mask: the eight octants of oval_segment */
-static void oval(int xc, int yc, int xr, int yr, int col, int fill, int mask) {
-    const int r = xr > yr ? xr : yr;
-    if (r <= 0) return;
-    const unsigned c = draw_color(col);
-    int x = 0, y = r, d = 3 - 2 * r;
-    OvalScale xx = oval_scale(xr, r, 0), xy = oval_scale(yr, r, 0); /* x by each radius */
-    OvalScale yx = oval_scale(xr, r, 1), yy = oval_scale(yr, r, 1); /* y by each radius */
-    void (*seg)(int, int, int, int, int, int, unsigned, int) = fill ? oval_fill_segment : oval_segment;
-    seg(xc, yc, xx.sign * xx.q, yy.sign * yy.q, yx.sign * yx.q, xy.sign * xy.q, c, mask);
-    while (y >= x) {
-        x++;
-        oval_up(&xx, r);
-        oval_up(&xy, r);
-        if (d > 0) { y--; oval_down(&yx, r); oval_down(&yy, r); d = d + 4 * (x - y) + 10; }
-        else d = d + 4 * x + 6;
-        seg(xc, yc, xx.sign * xx.q, yy.sign * yy.q, yx.sign * yx.q, xy.sign * xy.q, c, mask);
-    }
-}
-
-void p8_gfx_circ(int x, int y, int r, int col) { oval(x, y, r, r, col, 0, 0xff); }
-
-/* oval(x0, y0, x1, y1): the centre and radii of the box, as femto8 does */
-void p8_gfx_oval(int x0, int y0, int x1, int y1, int col, int fill) { oval((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, col, fill, 0xff); }
-void p8_gfx_circfill(int x, int y, int r, int col) { oval(x, y, r, r, col, 1, 0xff); }
-
-/* rrect(x, y, w, h, r): a w by h box, each corner one quadrant of a circle of radius r */
-void p8_gfx_rrect(int x, int y, int w, int h, int r, int col, int fill) {
-    if (w <= 0 || h <= 0) return;
-    const int half = (w < h ? w : h) / 2;
-    r = r < 0 ? 0 : r > half ? half : r;
-    const int right = x + w - 1, bottom = y + h - 1;
+void p8_gfx_rect(int x0, int y0, int x1, int y1, int col, int fill)
+{
+    P8_SCREEN_WRITE();
+    x0 -= p8g.cam_x; x1 -= p8g.cam_x;
+    y0 -= p8g.cam_y; y1 -= p8g.cam_y;
+    if (x0 > x1) { const int t = x0; x0 = x1; x1 = t; }
+    if (y0 > y1) { const int t = y0; y0 = y1; y1 = t; }
     if (fill) {
-        p8_gfx_rectfill(x, y + r, right, bottom - r, col);
-        if (!r) return;
-        p8_gfx_rectfill(x + r, y, right - r, y + r, col);
-        p8_gfx_rectfill(x + r, bottom - r, right - r, bottom, col);
-    } else {
-        const unsigned c = draw_color(col);
-        hline(x + r, right - r, y, c);
-        hline(x + r, right - r, bottom, c);
-        vline(x, y + r, bottom - r, c);
-        vline(right, y + r, bottom - r, c);
+        const int first = y0 < p8g.clip_y0 ? p8g.clip_y0 : y0;
+        const int last = y1 >= p8g.clip_y1 ? p8g.clip_y1 - 1 : y1;
+        for (int y = first; y <= last; y++) span(x0, x1, y, col);
+        return;
     }
-    oval(x + r, y + r, r, r, col, fill, 0x88);
-    oval(right - r, y + r, r, r, col, fill, 0x44);
-    oval(x + r, bottom - r, r, r, col, fill, 0x22);
-    oval(right - r, bottom - r, r, r, col, fill, 0x11);
+    span(x0, x1, y0, col);
+    span(x0, x1, y1, col);
+    column(x0, y0 + 1, y1 - 1, col);
+    column(x1, y0 + 1, y1 - 1, col);
+}
+
+/* ---- circles, ellipses, rounded corners ---- */
+
+/* The integer circle of PICO-8, one octant: x and y from (r, 0) to the
+ * diagonal. */
+typedef struct { int x, y, error; } Octant;
+
+static inline Octant octant(int r) { return (Octant){r, 0, -r - 1}; }
+
+static inline void octant_step(Octant *o)
+{
+    o->y++;
+    o->error += 2 * o->y + 1;
+    if (o->error > 0) {
+        o->x--;
+        o->error -= 2 * o->x - 2;
+    }
+}
+
+/* The four corners of a box whose quarter centres are (left, top) to
+ * (right, bottom), at the offset (dx, dy). */
+static void corners(int left, int right, int top, int bottom, int dx, int dy, int col, int fill)
+{
+    if (fill) {
+        /* in a box two pixels wide the quarter centres cross over */
+        const int a = left - dx, b = right + dx, lo = a < b ? a : b, hi = a < b ? b : a;
+        span(lo, hi, top - dy, col);
+        span(lo, hi, bottom + dy, col);
+    } else {
+        dot(left - dx, top - dy, col); dot(right + dx, top - dy, col);
+        dot(left - dx, bottom + dy, col); dot(right + dx, bottom + dy, col);
+    }
+}
+
+void p8_gfx_circ(int cx, int cy, int r, int col, int fill)
+{
+    if (r <= 0) return;
+    P8_SCREEN_WRITE();
+    cx -= p8g.cam_x;
+    cy -= p8g.cam_y;
+    for (Octant o = octant(r); o.y <= o.x; octant_step(&o)) {
+        corners(cx, cx, cy, cy, o.x, o.y, col, fill);
+        corners(cx, cx, cy, cy, o.y, o.x, col, fill);
+    }
+}
+
+/* The ellipse of the box: the circle of the longer radius, scaled down along
+ * the other axis. Of an odd width or height the last column or row is left. */
+void p8_gfx_oval(int x0, int y0, int x1, int y1, int col, int fill)
+{
+    /* the corners are not sorted: an axis given backwards has a negative radius,
+     * and the box only draws when the longer radius is positive */
+    const int a = (x1 - x0) / 2, b = (y1 - y0) / 2, r = a > b ? a : b;
+    if (r <= 0) return;
+    P8_SCREEN_WRITE();
+    /* the centre is rounded on the map, before the camera */
+    const int cx = (x0 + x1) / 2 - p8g.cam_x, cy = (y0 + y1) / 2 - p8g.cam_y;
+    for (Octant o = octant(r); o.y <= o.x; octant_step(&o)) {
+        const int xa = o.x * a / r, ya = o.y * b / r;
+        const int xb = o.y * a / r, yb = o.x * b / r;
+        if (!fill || xa >= 0) corners(cx, cx, cy, cy, xa, ya, col, fill);
+        if (!fill || xb >= 0) corners(cx, cx, cy, cy, xb, yb, col, fill);
+    }
+}
+
+/* A rectangle whose corners are quarters of that circle. */
+void p8_gfx_rrect(int x, int y, int w, int h, int r, int col, int fill)
+{
+    if (w <= 0 || h <= 0) return;
+    P8_SCREEN_WRITE();
+    x -= p8g.cam_x;
+    y -= p8g.cam_y;
+    const int most = (w < h ? w : h) / 2;
+    if (r > most) r = most;
+    if (r < 0) r = 0;
+    const int left = x + r, right = x + w - 1 - r, top = y + r, bottom = y + h - 1 - r;
+    if (fill) {
+        for (int row = top; row <= bottom; row++) span(x, x + w - 1, row, col);
+    } else {
+        span(left, right, y, col);
+        span(left, right, y + h - 1, col);
+        column(x, top, bottom, col);
+        column(x + w - 1, top, bottom, col);
+    }
+    for (Octant o = octant(r); r && o.y <= o.x; octant_step(&o)) {
+        corners(left, right, top, bottom, o.x, o.y, col, fill);
+        corners(left, right, top, bottom, o.y, o.x, col, fill);
+    }
 }
 
 /* ---- sprites ---- */
-static inline unsigned sheet_pixel(int x, int y) { /* 0 <= x, y < 128 */
-    const uint8_t b = p8_rom_u8(&p8_cart[y * 64 + (x >> 1)]);
-    return (x & 1) ? b >> 4 : b & 15u;
-}
 
-int p8_gfx_sget(int x, int y) { return x >= 0 && y >= 0 && x < 128 && y < 128 ? (int)sheet_pixel(x, y) : 0; }
-
-void p8_gfx_sprite(int n, int left, int top, int flip_x, int flip_y) {
-    const int dx = left - p8g.cam_x, dy = top - p8g.cam_y;
-    if (dx >= p8g.clip_x1 || dx + 8 <= p8g.clip_x0 || dy >= p8g.clip_y1 || dy + 8 <= p8g.clip_y0) return;
-    const uint8_t *sheet = &p8_cart[((n >> 4) & 15) * 8 * 64 + (n & 15) * 4];
-    const uint8_t *pal = p8g.pal_draw;
-    /* a row of 8 pixels is one word, a nibble each: the columns inside the clip
-     * are a mask, computed once; the word lands in at most two screen words */
-    uint32_t columns = 0xffffffffu;
-    if (dx < p8g.clip_x0) columns <<= 4 * (p8g.clip_x0 - dx);
-    if (dx + 8 > p8g.clip_x1) columns &= 0xffffffffu >> 4 * (dx + 8 - p8g.clip_x1);
-    const unsigned shift = (unsigned)(dx & 7) * 4;
-    const int word = dx >> 3; /* -1 or 16 only where the mask is empty */
-    /* the rows inside the clip, once; then one pointer on each side */
-    const int from = p8g.clip_y0 > dy ? p8g.clip_y0 - dy : 0, to = p8g.clip_y1 - dy < 8 ? p8g.clip_y1 - dy : 8;
-    const uint8_t *source = sheet + (flip_y ? 7 - from : from) * 64;
-    const int step = flip_y ? -64 : 64;
-    P8_SCREEN_WRITE();
-    uint32_t *row = (uint32_t *)(void *)&p8_screen[(dy + from) * 64];
-    const int simple = p8g.pal_simple;
-    for (int y = from; y < to; y++, source += step, row += 16) {
-        uint32_t w = p8_rom_u32(source);
-        /* flip_x reverses the four bytes and swaps the two pixels in each */
-        if (flip_x) w = __builtin_bswap32(((w & 0x0f0f0f0fu) << 4) | ((w >> 4) & 0x0f0f0f0fu));
-        uint32_t mask;
-        if (simple) { /* colour 0 alone is transparent: no table */
-            mask = w | (w >> 1);
-            mask |= mask >> 2;
-            mask = (mask & 0x11111111u) * 15u;
-        } else {
-            uint32_t c = 0;
-            mask = 0;
-            for (unsigned i = 0; i < 32; i += 4) {
-                const unsigned p = pal[(w >> i) & 15u];
-                if (p & 0x10) continue;
-                c |= (uint32_t)(p & 15u) << i;
-                mask |= (uint32_t)15 << i;
-            }
-            w = c;
-        }
-        mask &= columns;
-        if (!mask) continue;
-        w &= mask;
-        const uint32_t low = mask << shift;
-        if (low) row[word] = (row[word] & ~low) | (w << shift);
-        if (shift) {
-            const uint32_t high = mask >> (32 - shift);
-            if (high) row[word + 1] = (row[word + 1] & ~high) | (w >> (32 - shift));
-        }
-    }
-}
-
-void p8_gfx_sprites(int n, int x, int y, int w, int h, int flip_x, int flip_y) {
-    for (int sy = 0; sy < h; sy++)
-        for (int sx = 0; sx < w; sx++)
-            p8_gfx_sprite((n == -1 ? 0 : n) + sx + sy * 16, x + (flip_x ? w - 1 - sx : sx) * 8,
-                          y + (flip_y ? h - 1 - sy : sy) * 8, flip_x, flip_y);
-}
-
-void p8_gfx_sspr(int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int flip_x, int flip_y) {
-    if (dw <= 0 || dh <= 0) return;
-    /* Bresenham in the source: x * sw / dw, truncated toward zero, without a
-     * division per pixel; a negative source size walks the other way */
-    const int width = sw < 0 ? -sw : sw, height = sh < 0 ? -sh : sh;
-    const int step_x = (flip_x != 0) != (sw < 0) ? -1 : 1, step_y = (flip_y != 0) != (sh < 0) ? -1 : 1;
-    /* the part of the destination inside the clip rectangle, once */
-    const int ox = dx - p8g.cam_x, oy = dy - p8g.cam_y;
-    const int x_from = p8g.clip_x0 > ox ? p8g.clip_x0 - ox : 0, x_to = dw < p8g.clip_x1 - ox ? dw : p8g.clip_x1 - ox;
-    const int y_from = p8g.clip_y0 > oy ? p8g.clip_y0 - oy : 0, y_to = dh < p8g.clip_y1 - oy ? dh : p8g.clip_y1 - oy;
-    if (x_from >= x_to || y_from >= y_to) return;
-    const int first_x = (flip_x ? sx + sw - 1 : sx) + step_x * (x_from * width / dw), first_acc = x_from * width % dw;
-    int src_y = (flip_y ? sy + sh - 1 : sy) + step_y * (y_from * height / dh), acc_y = y_from * height % dh;
-    for (int y = y_from; y < y_to; y++) {
-        if (src_y >= 0 && src_y <= 127)
-            for (int x = x_from, src_x = first_x, acc_x = first_acc; x < x_to; x++) {
-                if (src_x >= 0 && src_x <= 127) {
-                    const unsigned color = p8g.pal_draw[sheet_pixel(src_x, src_y)];
-                    if (!(color & 0xf0)) put(ox + x, oy + y, color & 15u);
-                }
-                acc_x += width;
-                while (acc_x >= dw) { acc_x -= dw; src_x += step_x; }
-            }
-        acc_y += height;
-        while (acc_y >= dh) { acc_y -= dh; src_y += step_y; }
-    }
-}
-
-/* ---- map ---- */
-static int map_addr(int celx, int cely) {
-    if (celx < 0 || cely < 0) return 0;
-    int base = 0x2000;
-    if (cely >= 32) { base = 0x1000; cely -= 32; }
-    const int address = base + celx + cely * 128;
-    if (address < 0x1000 || address >= 0x3000) return 0;
-    return address;
-}
-
-int p8_gfx_mget(int celx, int cely) {
-    const int a = map_addr(celx, cely);
-    return a ? p8_rom_u8(&p8_cart[a]) : 0;
-}
-
-#ifdef P8_CART_WRITABLE
-void p8_gfx_sset(int x, int y, int colour) {
-    if (x < 0 || y < 0 || x >= 128 || y >= 128) return;
-    uint8_t *const byte = &p8_cart[y * 64 + x / 2];
-    *byte = (x & 1) ? (uint8_t)((*byte & 0x0f) | (colour & 15) << 4) : (uint8_t)((*byte & 0xf0) | (colour & 15));
-}
-
-void p8_gfx_mset(int celx, int cely, int tile) {
-    const int a = map_addr(celx, cely);
-    if (a) p8_cart[a] = (uint8_t)tile;
-}
-
-void p8_gfx_fset(int n, int bit, int value) {
-    uint8_t *const flags = &p8_cart[0x3000 + (n & 255)];
-    if (bit < 0) *flags = (uint8_t)value;
-    else *flags = value ? (uint8_t)(*flags | 1 << (bit & 7)) : (uint8_t)(*flags & ~(1 << (bit & 7)));
-}
-#else
-/* unreachable: p8c makes the cartridge writable when it calls these */
-void p8_gfx_sset(int x, int y, int colour) { (void)x; (void)y; (void)colour; }
-void p8_gfx_mset(int celx, int cely, int tile) { (void)celx; (void)cely; (void)tile; }
-void p8_gfx_fset(int n, int bit, int value) { (void)n; (void)bit; (void)value; }
-#endif
-
-static int floor_div(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
-
-void p8_gfx_map(int celx, int cely, int sx, int sy, int celw, int celh, int layer) {
-    /* cells whose 8x8 box meets the clip rectangle */
-    int x0 = floor_div(p8g.clip_x0 + p8g.cam_x - sx, 8), x1 = floor_div(p8g.clip_x1 - 1 + p8g.cam_x - sx, 8) + 1;
-    int y0 = floor_div(p8g.clip_y0 + p8g.cam_y - sy, 8), y1 = floor_div(p8g.clip_y1 - 1 + p8g.cam_y - sy, 8) + 1;
-    if (x0 < 0) x0 = 0;
+/* Eight opaque-or-transparent pixels at a time, colour 0 transparent: the
+ * common case of spr() and map() with the default draw palette.  All in 32
+ * bits: a sprite row is a word of eight nibbles, and at an odd x its last
+ * pixel goes to a fifth screen byte. */
+static void tile_simple(unsigned n, int x, int y)
+{
+    const uint8_t *row = p8_cart + (n >> 4) * 512u + (n & 15u) * 4u;
+    int y0 = p8g.clip_y0 - y, y1 = p8g.clip_y1 - y;
     if (y0 < 0) y0 = 0;
-    if (x1 > celw) x1 = celw;
-    if (y1 > celh) y1 = celh;
-    for (int y = y0; y < y1; y++)
-        for (int x = x0; x < x1; x++) {
-            const int index = p8_gfx_mget(celx + x, cely + y);
-            const int flags = p8_rom_u8(&p8_cart[0x3000 + index]);
-            if (index != 0 && (layer == 0 || (layer & flags) == layer))
-                p8_gfx_sprite(index, sx + x * 8, sy + y * 8, 0, 0);
+    if (y1 > 8) y1 = 8;
+    if (x + 8 <= p8g.clip_x0 || x >= p8g.clip_x1) return;
+    /* the pixels of the row that are inside the clip, as nibbles */
+    uint32_t keep = 0xffffffffu;
+    if (x < p8g.clip_x0) keep &= 0xffffffffu << 4 * (p8g.clip_x0 - x);
+    if (x + 8 > p8g.clip_x1) keep &= 0xffffffffu >> 4 * (x + 8 - p8g.clip_x1);
+    const unsigned shift = (unsigned)(x & 1) * 4u;
+    for (int i = y0; i < y1; i++) {
+        uint32_t w = p8_rom_u32(row + i * 64) & keep;
+        if (!w) continue;
+        uint32_t t = w | w >> 1;
+        t = (t | t >> 2) & 0x11111111u;
+        uint32_t value = w << shift, mask = (t * 15u) << shift;
+        uint8_t *const d = &p8_screen[(y + i) * 64 + (x >> 1)];
+        if (shift && t >> 28) /* the pixel pushed out of the word */
+            d[4] = (uint8_t)((d[4] & 0xf0u) | w >> 28);
+        if (mask == 0xffffffffu && !((uintptr_t)d & 3u)) {
+            *(Word *)(void *)d = value;
+            continue;
+        }
+        for (uint8_t *o = d; mask; mask >>= 8, value >>= 8, o++) {
+            const unsigned m = (unsigned)mask & 0xffu;
+            if (m == 0xffu) *o = (uint8_t)value;
+            else if (m) *o = (uint8_t)((*o & ~m) | ((unsigned)value & m));
+        }
+    }
+}
+
+/* A w by h region of the sheet drawn as dw by dh pixels at the screen position
+ * (x, y).  Destination pixel i shows source pixel i * sw / dw: the 16.16 step
+ * is rounded up to give that exactly.  A flip mirrors the source.  A negative
+ * source size reads backwards from the corner.  Past the edges of the sheet
+ * sspr leaves pixels out, while spr goes on in sprite numbers: right of the
+ * sheet is the next row of sprites, and after the last row comes the first. */
+static void blit(int sx, int sy, int sw, int sh, int x, int y, int dw, int dh, int flip_x, int flip_y, int wrap)
+{
+    if (dw < 0) { dw = -dw; x -= dw; flip_x = !flip_x; }
+    if (dh < 0) { dh = -dh; y -= dh; flip_y = !flip_y; }
+    if (!dw || !dh) return;
+    const int back_x = sw < 0, back_y = sh < 0;
+    const int width = sw, height = sh; /* a flip counts from the signed size */
+    if (back_x) sw = -sw;
+    if (back_y) sh = -sh;
+    const int32_t step_x = (int32_t)((((int64_t)sw << 16) + dw - 1) / dw), step_y = (int32_t)((((int64_t)sh << 16) + dh - 1) / dh);
+    int i0 = p8g.clip_x0 - x, i1 = p8g.clip_x1 - x, j0 = p8g.clip_y0 - y, j1 = p8g.clip_y1 - y;
+    if (i0 < 0) i0 = 0;
+    if (j0 < 0) j0 = 0;
+    if (i1 > dw) i1 = dw;
+    if (j1 > dh) j1 = dh;
+    for (int j = j0; j < j1; j++) {
+        const int down = (int)((int64_t)step_y * j >> 16);
+        int v = back_y ? -down : down;
+        v = sy + (flip_y ? height - 1 - v : v);
+        if (wrap) v &= 127;
+        else if ((unsigned)v >= 128u) continue;
+        for (int i = i0; i < i1; i++) {
+            const int across = (int)((int64_t)step_x * i >> 16);
+            int u = back_x ? -across : across, line = v;
+            u = sx + (flip_x ? width - 1 - u : u);
+            if (wrap) {
+                line = (v + 8 * (u >> 7)) & 127;
+                u &= 127;
+            } else if ((unsigned)u >= 128u) continue;
+            const uint8_t *const row = p8_cart + line * 64;
+            const unsigned c = p8g.pal_draw[p8_rom_u8(row + (u >> 1)) >> ((u & 1) * 4) & 15];
+            if (!(c & 0x10)) store(x + i, y + j, c & 15u);
+        }
+    }
+}
+
+void p8_gfx_sspr(int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int flip_x, int flip_y)
+{
+    P8_SCREEN_WRITE();
+    blit(sx, sy, sw, sh, dx - p8g.cam_x, dy - p8g.cam_y, dw, dh, flip_x, flip_y, 0);
+}
+
+/* w and h in pixels: spr() takes fractions of a sprite */
+void p8_gfx_spr(int n, int x, int y, int w, int h, int flip_x, int flip_y)
+{
+    if (w <= 0 || h <= 0) return;
+    n &= 255;
+    P8_SCREEN_WRITE();
+    x -= p8g.cam_x;
+    y -= p8g.cam_y;
+    if (p8g.pal_simple && w == 8 && h == 8 && !flip_x && !flip_y) tile_simple((unsigned)n, x, y);
+    else blit((n & 15) * 8, (n >> 4) * 8, w, h, x, y, w, h, flip_x, flip_y, 1);
+}
+
+void p8_gfx_map(int celx, int cely, int sx, int sy, int cw, int ch, int layers)
+{
+    P8_SCREEN_WRITE();
+    sx -= p8g.cam_x;
+    sy -= p8g.cam_y;
+    /* only the cells that can reach the clip rectangle */
+    int i0 = (p8g.clip_x0 - sx) >> 3, j0 = (p8g.clip_y0 - sy) >> 3;
+    int i1 = (p8g.clip_x1 - sx + 7) >> 3, j1 = (p8g.clip_y1 - sy + 7) >> 3;
+    if (i0 < 0) i0 = 0;
+    if (j0 < 0) j0 = 0;
+    if (i1 > cw) i1 = cw;
+    if (j1 > ch) j1 = ch;
+    for (int j = j0; j < j1; j++)
+        for (int i = i0; i < i1; i++) {
+            const int n = p8_gfx_mget(celx + i, cely + j);
+            if (!n || (layers && (p8_gfx_fget(n) & layers) != layers)) continue;
+            const int x = sx + i * 8, y = sy + j * 8;
+            if (p8g.pal_simple) tile_simple((unsigned)n, x, y);
+            else blit((n & 15) * 8, (n >> 4) * 8, 8, 8, x, y, 8, 8, 0, 0, 0);
         }
 }
 
-/* tline: the line of p8_gfx_line, each pixel read from the map at (mx, my) in
- * tiles; `precision` low bits are below one texel (13: 16.16 tiles). */
-void p8_gfx_tline(int x0, int y0, int x1, int y1, uint32_t mx, uint32_t my, uint32_t mdx, uint32_t mdy, int layer) {
-    const unsigned precision = p8g.tline_precision;
-    /* a zero mask wraps to all ones */
-    const uint32_t mask_x = ((uint32_t)p8g.tline[0] << (precision + 3)) - 1, mask_y = ((uint32_t)p8g.tline[1] << (precision + 3)) - 1;
-    const int dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
-    const int dy = -(y1 > y0 ? y1 - y0 : y0 - y1), sy = y0 < y1 ? 1 : -1;
-    int err = dx + dy;
-    for (;; mx += mdx, my += mdy) {
-        const int u = (int32_t)(mx & mask_x) >> precision, v = (int32_t)(my & mask_y) >> precision;
-        const int tx = u + p8g.tline[2] * 8, ty = v + p8g.tline[3] * 8;
-        /* a negative coordinate stays outside the map, whatever the offset */
-        const int n = u >= 0 && v >= 0 ? p8_gfx_mget(tx >> 3, ty >> 3) : 0;
-        if (n && (!layer || (p8_rom_u8(&p8_cart[0x3000 + n]) & layer) == layer)) {
-            const unsigned color = p8g.pal_draw[sheet_pixel((n & 15) * 8 + (tx & 7), (n >> 4) * 8 + (ty & 7))];
-            const int px = x0 - p8g.cam_x, py = y0 - p8g.cam_y;
-            if (!(color & 0xf0) && px >= p8g.clip_x0 && px < p8g.clip_x1 && py >= p8g.clip_y0 && py < p8g.clip_y1)
-                put(px, py, color & 15u);
-        }
-        if (x0 == x1 && y0 == y1) break;
-        const int e2 = 2 * err;
-        if (e2 >= dy) { err += dy; x0 += sx; }
-        if (e2 <= dx) { err += dx; y0 += sy; }
+/* A line whose pixels read the map: (mx, my) is the position in tiles (16.16
+ * by default), (mdx, mdy) its step per pixel. */
+void p8_gfx_tline(int x0, int y0, int x1, int y1, uint32_t mx, uint32_t my, uint32_t mdx, uint32_t mdy, int layer)
+{
+    P8_SCREEN_WRITE();
+    x0 -= p8g.cam_x; x1 -= p8g.cam_x;
+    y0 -= p8g.cam_y; y1 -= p8g.cam_y;
+    const int dx = x1 - x0, dy = y1 - y0;
+    const int flat = iabs(dx) >= iabs(dy);
+    const int length = flat ? iabs(dx) : iabs(dy);
+    const int rise = flat ? iabs(dy) : iabs(dx);
+    const int dir = (flat ? dx : dy) < 0 ? -1 : 1, minor = (flat ? dy : dx) < 0 ? -1 : 1;
+    int a = flat ? x0 : y0, b = flat ? y0 : x0, error = length;
+    const unsigned shift = p8g.tline_precision & 31u;
+    for (int i = 0; i <= length; i++, a += dir, mx += mdx, my += mdy) {
+        /* the pixels of line() */
+        const int x = flat ? a : b, y = flat ? b : a;
+        error += 2 * rise;
+        if (length && error >= 2 * length) { error -= 2 * length; b += minor; }
+        if (x < p8g.clip_x0 || x >= p8g.clip_x1 || y < p8g.clip_y0 || y >= p8g.clip_y1) continue;
+        const int px = (int32_t)mx >> shift, py = (int32_t)my >> shift;
+        int tx = px >> 3, ty = py >> 3;
+        /* with no size given, the position wraps past the map's far edges and
+         * reads nothing before its near ones */
+        if ((!p8g.tline[0] && tx < 0) || (!p8g.tline[1] && ty < 0)) continue;
+        tx &= p8g.tline[0] ? p8g.tline[0] - 1 : 127;
+        ty &= p8g.tline[1] ? p8g.tline[1] - 1 : 63;
+        const int n = p8_gfx_mget(tx + p8g.tline[2], ty + p8g.tline[3]);
+        if (!n || (layer && (p8_gfx_fget(n) & layer) != layer)) continue;
+        const unsigned c = p8g.pal_draw[p8_gfx_sget((n & 15) * 8 + (px & 7), (n >> 4) * 8 + (py & 7))];
+        if (!(c & 0x10)) store(x, y, c & 15u);
     }
 }
 
 /* ---- text ---- */
-#include "p8_font.h"
 
-int p8_gfx_print(const char *s, unsigned len, int x, int y, int col, int margin, int *out_x, int *out_y) {
-    const unsigned c = p8g.pal_draw[col & 15] & 15u;
-    int right = x;
-    for (unsigned i = 0; i < len; i++) {
-        const uint8_t ch = (uint8_t)s[i];
-        if (ch == '\n') { x = margin; y += 6; right = x > right ? x : right; continue; }
-        if (ch == 0) break;
-        const uint8_t *row = &font_map[(ch / 16) * 8 * 64 + (ch % 16) * 4];
-        if (y - p8g.cam_y < p8g.clip_y1 && y - p8g.cam_y + 8 > p8g.clip_y0)
-            for (int gy = 0; gy < 8; gy++, row += 64) {
-                /* a row is eight nibbles: keep one bit for each that holds colour 7 */
-                const uint32_t w = (uint32_t)p8_rom_u8(row) | (uint32_t)p8_rom_u8(row + 1) << 8 |
-                                   (uint32_t)p8_rom_u8(row + 2) << 16 | (uint32_t)p8_rom_u8(row + 3) << 24;
-                const uint32_t other = w ^ 0x77777777u;
-                uint32_t ink = ~(other | other >> 1 | other >> 2 | other >> 3) & 0x11111111u;
-                for (; ink; ink &= ink - 1) pset_plain(x + __builtin_ctz(ink) / 4, y + gy, c);
-            }
-        x += ch >= 0x80 ? 8 : 4;
-        if (x > right) right = x;
-    }
-    *out_x = x;
-    *out_y = y;
-    return right;
-}
-
-/* ---- buttons ---- */
-static uint32_t down_time[6];
-static uint8_t first_repeat;
-
-void p8_input_reset(void) {
-    for (int i = 0; i < 6; i++) down_time[i] = 0xffffffffu;
-    first_repeat = 0xff;
-    p8_buttons = 0;
-    p8_btnp = 0;
-    p8_frames = 0;
-}
-
-void p8_input_update(uint16_t mask) {
-    const unsigned delay = 15, interval = 4;
-    p8_buttons = mask;
-    p8_btnp = 0;
-    for (unsigned i = 0; i < 6; i++) {
-        if (mask & (1u << i)) {
-            if (down_time[i] == 0xffffffffu) {
-                /* held since the start: ignored until released */
-            } else if (!down_time[i]) {
-                down_time[i] = p8_frames;
-                p8_btnp |= 1u << i;
-            } else if (!(first_repeat & (1u << i)) && p8_frames - down_time[i] >= delay) {
-                down_time[i] = p8_frames;
-                first_repeat |= (uint8_t)(1u << i);
-                p8_btnp |= 1u << i;
-            } else if ((first_repeat & (1u << i)) && p8_frames - down_time[i] >= interval) {
-                down_time[i] = p8_frames;
-                p8_btnp |= 1u << i;
-            }
-        } else if (down_time[i]) {
-            down_time[i] = 0;
-            first_repeat &= (uint8_t)~(1u << i);
+static void glyph(unsigned ch, int x, int y, unsigned col)
+{
+    const uint8_t *const rows = font_map + (ch >> 4) * 512u + (ch & 15u) * 4u;
+    for (int j = 0; j < 8; j++) {
+        uint32_t bits = p8_rom_u32(rows + j * 64);
+        for (int i = 0; bits; i++, bits >>= 4) {
+            if (!(bits & 15u)) continue;
+            const int px = x + i, py = y + j;
+            if (px >= p8g.clip_x0 && px < p8g.clip_x1 && py >= p8g.clip_y0 && py < p8g.clip_y1)
+                store(px, py, col);
         }
     }
 }
 
-void p8_gfx_state_io(p8_state_fn io, void *ctx) {
+/* Draws len bytes of P8SCII at (x, y).  Returns the x after the rightmost
+ * character and gives the position a following character would take. */
+int p8_gfx_print(const char *s, unsigned len, int x, int y, int col, int margin, int *out_x, int *out_y)
+{
+    P8_SCREEN_WRITE();
+    const unsigned c = p8g.pal_draw[col & 15] & 15u;
+    int right = x;
+    for (unsigned i = 0; i < len; i++) {
+        const unsigned ch = (uint8_t)s[i];
+        if (ch == '\n') { x = margin; y += 6; if (x > right) right = x; continue; }
+        if (ch == 0) break;
+        /* the other control codes are blank characters here */
+        glyph(ch, x - p8g.cam_x, y - p8g.cam_y, c);
+        x += ch < 128 ? 4 : 8;
+        if (x > right) right = x;
+    }
+    if (out_x) *out_x = x;
+    if (out_y) *out_y = y;
+    return right;
+}
+
+/* ---- input ---- */
+
+void p8_input_reset(void)
+{
+    p8_buttons = p8_btnp = 0;
+    p8_frames = 0;
+    memset(held, 0, sizeof held);
+}
+
+/* btnp: the frame the button goes down, then after 15 frames every 4 */
+void p8_input_update(uint16_t mask)
+{
+    p8_buttons = mask;
+    p8_btnp = 0;
+    for (int i = 0; i < 6; i++) {
+        if (!(mask >> i & 1)) { held[i] = 0; continue; }
+        const uint32_t n = held[i]++;
+        if (n == 0 || (n >= 15 && (n - 15) % 4 == 0)) p8_btnp |= (uint16_t)(1u << i);
+    }
+}
+
+/* ---- save states ---- */
+
+void p8_gfx_state_io(p8_state_fn io, void *ctx)
+{
     io(&p8g, sizeof p8g, ctx);
     P8_SCREEN_WRITE();
     io(p8_screen, sizeof p8_screen, ctx);
 #ifdef P8_CART_WRITABLE
-    io(p8_cart, sizeof p8_cart, ctx);
+    io(p8_cart, P8_CART_BYTES, ctx);
 #endif
     io(&p8_buttons, sizeof p8_buttons, ctx);
     io(&p8_btnp, sizeof p8_btnp, ctx);
     io(&p8_frames, sizeof p8_frames, ctx);
     io(&p8_fps, sizeof p8_fps, ctx);
-    io(down_time, sizeof down_time, ctx);
-    io(&first_repeat, sizeof first_repeat, ctx);
+    io(held, sizeof held, ctx);
 }

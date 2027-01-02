@@ -1,7 +1,6 @@
 /* PICO-8 sound: 4 channels of sfx and the music sequencer, mixed into 8-bit
  * samples (128 = silence).  Integer only: no floating point on the console.
- * The structure follows femto8's p8_audio.c; everything runs in the context
- * of the main loop (sfx() and music() take effect at once, the mixer is
+ * Everything runs in the context of the main loop (sfx() and music() take effect at once, the mixer is
  * called once a frame), so there is no queue. */
 #ifndef P8_AUDIO_H
 #define P8_AUDIO_H

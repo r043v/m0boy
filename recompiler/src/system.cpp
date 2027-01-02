@@ -11,7 +11,7 @@ namespace {
 constexpr std::array cpu_table = {
     CpuDescriptor{CpuId::sm83, "sm83", true},
     CpuDescriptor{CpuId::z80, "z80", true},
-    CpuDescriptor{CpuId::lua, "lua", false}, // PICO-8 Lua bytecode (femto8's compiler)
+    CpuDescriptor{CpuId::lua, "lua", false}, // PICO-8 Lua
     CpuDescriptor{CpuId::m6502, "6502", true},    // NES (2A03); HuC6280 extends it
     CpuDescriptor{CpuId::huc6280, "huc6280", true},  // PC Engine; extends the 6502 table
     CpuDescriptor{CpuId::m6809, "6809", false},      // Vectrex: the recompiler decodes it

@@ -1075,7 +1075,7 @@ int n_rawequal(Val *base, int nargs, Clo *cl) {
     return 1;
 }
 
-/* Both walks match femto8's MAXTAGLOOP without consuming the C stack. */
+/* Both walks stop like Lua's MAXTAGLOOP without consuming the C stack. */
 static const char *table_get(Val *out, Val tv, Val k) {
     for (int depth = 0; depth < 100; ++depth) {
         /* PICO-8 0.2.5: str[i] is sub(str,i,i); i <= 0 counts from the end */

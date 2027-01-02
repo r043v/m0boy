@@ -138,14 +138,12 @@ def main():
         run([cli, str(nes), '--system', 'nes', '--target', 'pc', '-o', str(nes_project)])
         assert (nes_project / 'src/pc_hw.c').is_file()
 
-        pico_project = None
-        if (Path(__file__).resolve().parents[2] / 'femto8').is_dir():
-            from test_pico8_e2e import cartridge
-            pico = root / 'synthetic.p8'
-            pico.write_text(cartridge())
-            pico_project = root / 'pico_pc'
-            run([cli, str(pico), '--system', 'pico8', '--target', 'pc', '-o', str(pico_project)])
-            assert (pico_project / 'src/pc_hw.c').is_file()
+        from test_pico8_e2e import cartridge
+        pico = root / 'synthetic.p8'
+        pico.write_text(cartridge())
+        pico_project = root / 'pico_pc'
+        run([cli, str(pico), '--system', 'pico8', '--target', 'pc', '-o', str(pico_project)])
+        assert (pico_project / 'src/pc_hw.c').is_file()
 
         # the SNES window project: the runtime, the SDL2 shell, the ROM as data
         # the GBA window project: runtime, capture, shader and ROM as data

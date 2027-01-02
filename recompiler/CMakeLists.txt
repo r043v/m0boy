@@ -175,7 +175,7 @@ target_link_libraries(m0recomp_build PUBLIC m0recomp_lib PRIVATE ZLIB::ZLIB)
 # m0boy: the one-argument front end (ROM [target] -> release + source archive)
 add_executable(m0boy src/m0boy_main.cpp)
 target_link_libraries(m0boy PRIVATE m0recomp_build)
-# PICO-8, own chain (no femto8): lexer, parser, scopes, representation and C
+# PICO-8: lexer, parser, scopes, representation and C
 add_library(m0boy_p8n STATIC src/system/pico8/p8_lex.c src/system/pico8/p8_parse.c
     src/system/pico8/p8_scope.c src/system/pico8/p8_ir.c src/system/pico8/p8_ir_print.c
     src/system/pico8/p8_emit.c src/system/pico8/p8_text.c src/system/pico8/p8_png.c
@@ -186,39 +186,5 @@ target_compile_definitions(m0boy_p8n PRIVATE _GNU_SOURCE)
 add_executable(p8n src/system/pico8/p8n_main.c)
 target_link_libraries(p8n PRIVATE m0boy_p8n)
 
-# PICO-8: the cartridge reader and the Lua 5.2 (PICO-8 flavour, fix32 numbers)
-# compiler of femto8 do the front end on the PC; the generated C needs none of
-# it.  femto8 stays a separate checkout (FEMTO8_DIR).
-set(FEMTO8_DIR "${PROJECT_SOURCE_DIR}/../femto8" CACHE PATH "femto8 checkout (PICO-8 front end)")
-if(EXISTS "${FEMTO8_DIR}/src/lua/lparser.c")
-    file(GLOB P8_LUA_SOURCES "${FEMTO8_DIR}/src/lua/*.c")
-    list(FILTER P8_LUA_SOURCES EXCLUDE REGEX "ltests\\.c$")
-    add_library(m0boy_p8_femto8 STATIC ${P8_LUA_SOURCES}
-        ${FEMTO8_DIR}/src/p8_parser.c ${FEMTO8_DIR}/src/strtcpy.c
-        ${FEMTO8_DIR}/src/lodepng/lodepng.c
-        ${FEMTO8_DIR}/src/lexaloffle/p8_compress.c ${FEMTO8_DIR}/src/lexaloffle/pxa_compress_snippets.c)
-    target_include_directories(m0boy_p8_femto8 PUBLIC ${FEMTO8_DIR}/src ${FEMTO8_DIR}/src/lua ${FEMTO8_DIR}/src/data
-        ${FEMTO8_DIR}/src/lodepng ${FEMTO8_DIR}/src/lexaloffle)
-    target_compile_definitions(m0boy_p8_femto8 PRIVATE $<$<NOT:$<BOOL:${WIN32}>>:LUA_USE_POSIX> LODEPNG_NO_COMPILE_ENCODER LODEPNG_NO_COMPILE_DISK
-        LODEPNG_NO_COMPILE_ANCILLARY_CHUNKS LODEPNG_NO_COLOR_CONVERT _GNU_SOURCE)
-    target_compile_options(m0boy_p8_femto8 PRIVATE -w)
-    find_package(SDL2 REQUIRED) # p8_emu.h includes SDL.h; nothing of it is linked or run
-    target_include_directories(m0boy_p8_femto8 PRIVATE ${SDL2_INCLUDE_DIRS})
-    set_target_properties(m0boy_p8_femto8 PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    # the compiler itself (p8c_main), used by the p8c tool and by m0recomp
-    add_library(m0boy_p8c STATIC src/system/pico8/p8c.c src/system/pico8/p8_text.c
-        src/system/pico8/p8_png.c src/system/pico8/p8_code.c)
-    target_link_libraries(m0boy_p8c PUBLIC m0boy_p8_femto8 m PRIVATE ZLIB::ZLIB)
-    target_compile_definitions(m0boy_p8c PRIVATE $<$<NOT:$<BOOL:${WIN32}>>:LUA_USE_POSIX> LODEPNG_NO_COLOR_CONVERT)
-    target_include_directories(m0boy_p8c PRIVATE ${PROJECT_SOURCE_DIR}/targets/pico8/runtime ${FEMTO8_DIR}/src/data)
-    set_target_properties(m0boy_p8c PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    add_executable(p8c src/system/pico8/p8c_main.c)
-    target_link_libraries(p8c PRIVATE m0boy_p8c)
-endif()
-
-# m0recomp_core compiles PICO-8 projects with p8n, and with p8c when femto8 is there
+# m0recomp_core compiles PICO-8 projects with p8n
 target_link_libraries(m0recomp_core PUBLIC m0boy_p8n)
-if(TARGET m0boy_p8c)
-    target_link_libraries(m0recomp_core PUBLIC m0boy_p8c)
-    target_compile_definitions(m0recomp_core PRIVATE M0BOY_PICO8=1)
-endif()

@@ -1,9 +1,9 @@
 # PICO-8 sur la Gamebuino META, la Pokitto et le PC
 
-Pour les captures DSY4 natives v2 de deepeel, régénérer le projet avec p8c. La sonde hôte définit `P8_CAPTURE_IDENTITIES` pour retrouver les noms des globales et captures ainsi que le rang lexical des fonctions. Le jeu ordinaire exclut ces tables à la compilation.
+Pour les captures DSY4 natives de deepeel, la sonde hôte définit `P8_CAPTURE_IDENTITIES` pour retrouver les noms des globales et captures ainsi que le rang lexical des fonctions. Le jeu ordinaire exclut ces tables à la compilation.
 
 Statut au 2026-10-23. Les étiquettes disent d'où vient chaque affirmation :
-**vérifié** (comparaison avec femto8 ou test automatique), **mesuré dans gm0**
+**vérifié** (test automatique, ou comparaison faite avant le retrait de femto8), **mesuré dans gm0**
 (émulateur, pas la console), **estimé**.
 
 ## Ce que c'est
@@ -11,7 +11,7 @@ Statut au 2026-10-23. Les étiquettes disent d'où vient chaque affirmation :
 `m0recomp cart.p8.png --target meta` (ou `--target pokitto`) compile le Lua d'une
 cartouche PICO-8 en C,
 puis en firmware pour la console. Ce n'est pas un interpréteur Lua embarqué : le
-bytecode de la cartouche devient une fonction C par fonction Lua, sur un petit
+source de la cartouche devient une fonction C par fonction Lua, sur un petit
 runtime (`targets/pico8/runtime/`).
 
 `--target pc` produit aussi une fenêtre SDL2 de 160×128 : l'image PICO-8
@@ -28,20 +28,17 @@ change de mode d'affichage.
 - **Front-end sur le PC** : `p8_text.c` lit directement les cartouches texte `.p8`
   avec leurs sections et les inclusions relatives de fichiers Lua ou de cartouches
   texte entières (16 niveaux, 1 Mio cumulé, source produite inférieure à 128 Kio).
-  Une erreur arrête la conversion. Pour comparer une cartouche de confiance à
-  l’ancien lecteur, lancer `p8c --legacy-reader jeu.p8 --lua`.
-  Les `.p8.png` passent par `p8_png.c` et `p8_code.c` (zlib ≥ 1.2.9,
-  RGBA8 non entrelacé 160 × 205, 1 Mio maximum, code brut, `:c:` ou `pxa`).
-  La compilation Lua utilise toujours le compilateur de [femto8](https://github.com/benbaker76/femto8) (Lua 5.2
-  PICO-8, nombres 16.16). femto8 reste un dépôt à part : `FEMTO8_DIR` (par
-  défaut `../femto8`). `m0recomp --p8n` écrit le projet avec `p8n`, le front-end
-  propre au projet ; sans femto8, c'est la seule chaîne et elle est prise d'office.
-  Le runtime reste pour partie écrit d'après femto8, dont l'avis est joint aux projets.
-- **Générateur** (`recompiler/src/system/pico8/p8c.c`) : une fonction C par
-  fonction Lua, les registres dans la pile de valeurs du runtime, les globales
-  en variables C, les constantes dans la flash. Les fonctions Lua de l'API de
-  femto8 (`add`, `del`, `all`, `foreach`, `count`, `deli`) sont compilées avec
-  la cartouche quand elle s'en sert.
+  Une erreur arrête la conversion. Les `.p8.png` passent par `p8_png.c` et
+  `p8_code.c` (zlib ≥ 1.2.9, RGBA8 non entrelacé 160 × 205, 1 Mio maximum,
+  code brut, `:c:` ou `pxa`).
+- **Compilateur** (`recompiler/src/system/pico8/`) : lexer, analyseur, portées,
+  représentation intermédiaire et émission du C, écrits pour le projet (`p8n`,
+  que `m0recomp` appelle) : une fonction C par fonction Lua, les registres dans
+  la pile de valeurs du runtime, les globales en variables C, les constantes
+  dans la flash. Aucun bytecode ni interpréteur, même à la conversion.
+- **Provenance** : le dessin, la bibliothèque et le son du runtime sont écrits
+  d'après le manuel et le wiki publics, la police d'après la planche officielle
+  CC-0 ; `trigtables.h` vient de ZEPTO-8 (WTFPL).
 - **Runtime** : valeurs de 8 octets (nombre, booléen, chaîne, table, fonction),
   tables en tableau + nœuds chaînés (Lua 5.2), fermetures et valeurs montantes,
   tas de 18 Kio avec ramasse-miettes qui tasse les tampons (pas de
@@ -58,7 +55,7 @@ change de mode d'affichage.
   du menu, entre deux images. `p8_state_io` sérialise le tas et ses index,
   l'état du dessin et l'écran, les boutons, le générateur aléatoire, les
   canaux audio et toutes les globales que la cartouche peut changer
-  (`p8_gen_state_globals`, émise par p8c). Le tas contient des pointeurs
+  (`p8_gen_state_globals`, émise par p8n). Le tas contient des pointeurs
   absolus : un état ne se recharge que dans le firmware qui l'a écrit,
   reconnu par une empreinte de son code (`p8_state_identity`, FNV-1a de
   0x4000 à `__etext` sur la META, de la zone irom0 sur l'ESPboy, de 0x0 à
@@ -68,7 +65,7 @@ change de mode d'affichage.
   de premier niveau), dans la flash sur l'ESPboy (6 emplacements pour
   Celeste). **Vérifié** : sur le harnais (sans PIE, mêmes adresses à chaque
   lancement), un état sauvé à l'image 300 puis rechargé finit à l'image 600
-  sur l'empreinte de femto8, ramasse-miettes forcé compris
+  sur l'empreinte enregistrée, ramasse-miettes forcé compris
   (`tests/test_pico8_e2e.py`). **Mesuré dans gm0** : Celeste sur META et
   ESPboy, sauver, jouer, charger, « Etat charge » et l'image de la
   sauvegarde ; la pile C mesurée en jeu est donnée plus bas.
@@ -84,16 +81,16 @@ change de mode d'affichage.
 
 ## Vérifié
 
-- Écran identique à femto8, octet pour octet, toutes les 30 images : Celeste
-  (1500 images, entrées aléatoires), Celeste Practice Mod (idem), une
-  cartouche synthétique qui exerce tables, fermetures, chaînes et dessin
-  (`tests/test_pico8_e2e.py`, empreinte de femto8 enregistrée dans le test ;
-  le même test fait passer le ramasse-miettes à chaque allocation).
-  Pour la comparaison, femto8 a tourné modifié (pas de veille, graine du
-  hasard à 0, entrées scriptées, compteur d'images masqué de l'écran).
+- Empreinte d'écran enregistrée d'une cartouche synthétique qui exerce tables,
+  fermetures, chaînes et dessin (`tests/test_pico8_e2e.py` ; le même test fait
+  passer le ramasse-miettes à chaque allocation).
+- Historique, avant le retrait de femto8 : écran identique octet pour octet
+  toutes les 30 images sur Celeste et Celeste Practice Mod (1500 images,
+  entrées aléatoires).
 - Firmware META construit pour les deux Celeste (PlatformIO) et lancé dans gm0 :
   6000 images de jeu avec des entrées aléatoires sans erreur, son audible
-  (hauteurs justes à l'analyse spectrale).
+  (hauteurs justes à l'analyse spectrale). Ces mesures précèdent la
+  réécriture du runtime.
 
 ## Mesuré dans gm0 (pas sur la console)
 
@@ -114,7 +111,7 @@ change de mode d'affichage.
   runtime lit les rangées de sprites par mot, copie d'un mot les sprites
   entièrement opaques, remplit l'écran par mots de 32 bits et avance dans les
   sprites mis à l'échelle sans division par pixel. Ces changements ne modifient
-  pas l'image (même hash que femto8, y compris sous `P8_GC_STRESS`).
+  pas l'image, y compris sous `P8_GC_STRESS`.
 
 ## Limites connues
 
@@ -156,17 +153,18 @@ change de mode d'affichage.
 - **Non pris en charge** (la cartouche est compilée, l'appel arrête le jeu) :
   `cstore`, `load`. Le compilateur signale les globales lues sans être définies.
 - `rrect`, `rrectfill`, `tline` (précision et registres `0x5f38`–`0x5f3b`
-  compris) : **vérifiés** contre femto8 sur 600 trames (`tests/pico8_api.py`
-  de deepeel). `rrectfill(x,y,w,h,r)` couvre `w` × `h` pixels comme `rrect` ;
-  femto8 en remplit un de plus dans chaque sens. `tline` lit la carte et la
-  feuille aux adresses habituelles : le déplacement de la carte (`0x5f56`), le
-  sprite 0 opaque et les masques d'écriture ne sont pas pris en charge.
+  compris) : empreintes figées sur 600 trames (`tests/pico8_api.py` de
+  deepeel). `rrectfill(x,y,w,h,r)` couvre `w` × `h` pixels comme `rrect`.
+  `tline` lit la carte et la feuille aux adresses habituelles : le déplacement
+  de la carte (`0x5f56`), le sprite 0 opaque et les masques d'écriture ne sont
+  pas pris en charge.
 - Texte : `print` dessine les caractères de base (4 ou 8 pixels de large) et
   `\n` ; pas de codes de contrôle P8SCII ni de polices personnalisées.
-- Son : quatre canaux, les huit formes d'onde sauf la huitième (silence), les
-  effets d'`sfx` ; boucles d'`sfx`, fondu et masque de `music` ignorés comme
-  dans femto8. Le mixage est à 22050 Hz (femto8 : 44100) et n'est pas identique
-  à l'échantillon près ; aucune comparaison à l'oreille n'a été faite.
+- Son : quatre canaux, les huit formes d'onde (phaser compris), les effets et
+  boucles d'`sfx`, les instruments faits d'un `sfx`, les boucles, le fondu et
+  le masque de `music`. Pas de filtres. L'horloge des notes est à 22050 Hz et
+  le mixage se fait au débit du pilote ; le rendu n'est pas identique à
+  l'échantillon près à PICO-8 et aucune comparaison à l'oreille n'a été faite.
 - Pokitto (`--target pokitto`) : firmware construit (gcc et clang, sous le
   loader à 0x39000, checksums et vecteurs du LPC vérifiés par le test,
   `tests/test_pico8_e2e.py`), tas de 18 Kio et anneau audio dans la banque
@@ -199,16 +197,12 @@ build/bin/m0recomp cart.p8.png --target pokitto -o out/celeste-pokitto
 build/bin/m0recomp cart.p8.png --target desktop -o out/celeste-host   # harnais PC
 cmake -G Ninja -S out/celeste-host/host -B out/celeste-host/host/build && ninja -C out/celeste-host/host/build
 out/celeste-host/host/build/celeste_host --frames 600 --input "30:16:100,200:2:60" --shot image.ppm
-build/bin/p8c cart.p8.png --info      # fonctions, globales, API manquante
-build/bin/p8c cart.p8.png --lua       # le Lua tel que compilé
+build/bin/p8n cart.p8.png --info      # informations sur la cartouche
+build/bin/p8n cart.p8.png -o out/c    # le C généré seul
 ```
 
 La fenêtre PC garde `cartdata` dans un fichier `NOM.p8d` du dossier courant, à côté des états ; les consoles
 gardent ces valeurs en RAM (perdues à l'extinction).
-
-`--meta-precise` génère le mode précis : chaque opcode passe par les routines génériques du runtime, sans
-spécialisation (équivalent de `P8C_GENERIC=1`). C'est le témoin auquel comparer le code spécialisé, produit par
-défaut ; `src/p8_config.h` indique le mode (`P8_PRECISE`).
 
 `--input` : « image:masque:durée » (bits 0 gauche, 1 droite, 2 haut, 3 bas,
 4 O, 5 X). `--input-file fichier` lit les mêmes segments dans un fichier —
@@ -234,69 +228,14 @@ modélise maintenant (un bit par canal dont un drapeau activé est levé).
 Ses captures de la META montrent le rouge et le bleu échangés avec le
 `META_LCD_BGR` de m0boy ; le même firmware Game Boy ou SG-1000 est touché.
 
-## Profil des instructions Lua
-
-Compiler p8_gen.c avec `-DP8_PROFILE_SITES` pour activer la table
-`p8_sites` et les compteurs cumulés `p8_hits` de même indice. Chaque entrée
-donne la fonction C, l’opcode, le numéro de prototype et le PC à partir de
-zéro, puis la ligne du Lua compilé (1 à N, 0 si inconnue). Le compteur mesure
-les passages dans le C émis, y compris les marqueurs EXTRAARG atteints par
-enchaînement. Il reste cumulé après restauration. Sans cette option, la
-table et les compteurs sont exclus du binaire.
-
-Avec la même option dans le runtime et le code généré, `p8_site_stats[i]`
-compte les entrées dans hash_find et p8_get_str (même sans capacité)
-et les liens de collision effectivement suivis. Les accès directs au tableau
-et les déplacements internes de réinsertion sont exclus. Une primitive
-hérite du site appelant. Au retour de chaque fonction Lua, le site précédent
-est rétabli. `p8_outside` regroupe le travail hors appel Lua et `p8_total`
-cumule les deux catégories.
-
-Les champs `direct_lua`, `indirect_lua`, `direct_native` et `indirect_native`
-comptent les appels de la cartouche et de ses callbacks avant optimisation
-par le compilateur C. L’entrée f0 est directe. Le dispatch de p8_call est
-indirect, vers une fermeture Lua ou une primitive. Aucun appel direct de
-primitive n’est encore émis. Les appels internes entre auxiliaires C sont
-exclus. Une instruction CALL est attribuée au site de l’appelant.
-
-Pour chaque catégorie de K_STR à K_CHARS, `allocations[kind - K_STR]`
-donne le nombre de blocs obtenus et la somme des octets demandés avant
-minimum de taille, alignement et en-tête. Une nouvelle tentative après GC
-ne compte qu’une fois en cas de succès. Un redimensionnement compte tout
-le nouveau tampon. Ces cumuls ne mesurent pas la mémoire vivante.
-
-### Globales et ramasse-miettes
+## Globales et ramasse-miettes
 
 Le ramasse-miettes parcourt les mêmes globales que la sauvegarde. Si la
 cartouche remplace une primitive comme `t` ou une constante par une table,
-cette globale garde la table en vie. Régénérer les projets avec le nouveau
-`p8c` pour bénéficier de la correction.
+cette globale garde la table en vie.
 
-### Profil des chemins natifs — 1er janvier 2027
-
-Régénérer le projet avant de lancer `tools/pico8_capture.py --profile` de
-deepeel. La statistique des opérations sur nombres connus de `p8c` compte
-uniquement l’émission finale. Elle exclut les calculs spéculatifs.
-
-Avec `P8_PROFILE_SITES`, le C fournit les familles de chemins dans
-`p8_paths`. Les compteurs `p8_routes` distinguent les visites fusionnées
-validées, les échecs de lecture et de type à l’entrée de la fusion, les
-succès et replis des primitives intégrées et les éléments sautés par
-parcours accéléré. Un échec est imputé au début du groupe, même si une
-lecture antérieure a réussi. Le parcours compte les éléments sautés
-séparément des instructions effectivement visitées. Les recherches et
-collisions du runtime excluent les lectures directes internes aux fusions.
-Le profilage conserve les accès spécialisés. Pour mesurer la vitesse et
-la taille, compiler sans `P8_PROFILE_SITES`.
-
-### Profil des collectes
-
-Avec `P8_PROFILE_SITES`, le pilote hôte compte les collectes périodiques
-dans `gc_periodic`. Les allocateurs comptent les collectes après un premier
-échec dans `gc_pressure` et celles imposées avant allocation par
-`P8_GC_STRESS` dans `gc_stress`. Chaque collecte est imputée au site actif
-ou au pilote hors site. Les compteurs de profil couvrent le processus et
-ne sont pas restaurés avec la sauvegarde.
+Le profil des instructions Lua (`P8_PROFILE_SITES`) reposait sur les tables
+émises par l'ancien compilateur ; p8n ne les produit pas.
 
 ### Présentation explicite avec flip() — 28 décembre 2026
 
@@ -312,14 +251,14 @@ même binaire. Les compteurs d’appels C incluent la reconstruction des appels
 suspendus. Cette reprise concerne le fil principal. Le cycle simple des coroutines est décrit ci-dessous.
 
 Contrôle sur hôte Linux depuis deepeel avec `python3 -B tests/pico8_desync.py`.
-Les scénarios de boucle et de callbacks concordent sur 600 trames avec la
-référence femto8 sans fenêtre. Aucun essai physique sur console.
+Les scénarios de boucle et de callbacks concordent sur 600 trames avec leurs
+empreintes figées, enregistrées avant le retrait de femto8. Aucun essai physique sur console.
 
 ### Coroutines
 
 Après régénération, `cocreate` accepte une fonction Lua. `coresume` lui passe
 les arguments initiaux et renvoie le succès puis les résultats à la fin.
-Comme dans femto8, `yield` ignore ses arguments et les valeurs de reprise.
+`yield` ignore ses arguments et les valeurs de reprise.
 Une coroutine peut en reprendre une autre. Pendant cet appel, `costatus`
 indique `normal` pour le parent et `running` pour l’enfant. Après un `yield`,
 le fil qui cède devient `suspended` et le parent redevient `running`. La suspension conserve les

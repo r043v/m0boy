@@ -1,4 +1,4 @@
-/* PICO-8 project generation: p8c compiles the cartridge's Lua to C, the
+/* PICO-8 project generation: p8n compiles the cartridge's Lua to C, the
  * runtime and, for the consoles (META, Pokitto, ESPboy, AKA), the drivers
  * shared with the other frontends come along. */
 #include "m0boy/pico8_generator.h"
@@ -10,10 +10,6 @@
 #include <stdexcept>
 
 extern "C" int p8n_main(int argc, char** argv);
-#ifdef M0BOY_PICO8
-extern "C" int p8c_main(int argc, char** argv);
-#endif
-
 namespace m0boy::pico8 {
 namespace fs = std::filesystem;
 namespace {
@@ -38,30 +34,10 @@ std::string name83(std::string base, std::string ext) {
     return base + ext;
 }
 
-/* femto8's licence, delivered with every generated project: its Lua-written API
- * is compiled into the program (MIT asks for the notice in all copies). */
-constexpr const char* femto8_notice =
-    "This project contains code derived from femto8 (the PICO-8 runtime and, with p8c, the Lua functions\n"
-    "of the API), under its licence:\n\n"
-    R"MIT(Copyright 2023 Ben Baker
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.)MIT" "\n";
-
 } // namespace
 
 bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& error) {
     error.clear();
-#ifdef M0BOY_PICO8
-    const bool own = o.own_chain;
-#else
-    const bool own = true;
-#endif
-    /* p8n translates generically, as p8c does with --precise: same runtime settings */
-    const bool precise = own || o.precise;
     try {
         if (o.target != TargetId::meta && o.target != TargetId::desktop && o.target != TargetId::espboy &&
             o.target != TargetId::pokitto && o.target != TargetId::pc && o.target != TargetId::aka)
@@ -90,19 +66,9 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
         /* the cartridge: p8_gen.c (the functions) and p8_cart.c (the data) */
         std::string cart = cartridge.string(), dir = src.string();
         char arg_o[] = "-o";
-        if (own) {
-            char arg0[] = "p8n";
-            char* argv[] = { arg0, cart.data(), arg_o, dir.data(), nullptr };
-            if (p8n_main(4, argv) != 0) throw std::runtime_error("p8n could not compile " + cartridge.string());
-        }
-#ifdef M0BOY_PICO8
-        else {
-            char arg0[] = "p8c";
-            char arg_precise[] = "--precise";
-            char* argv[] = { arg0, cart.data(), arg_o, dir.data(), precise ? arg_precise : nullptr, nullptr };
-            if (p8c_main(precise ? 5 : 4, argv) != 0) throw std::runtime_error("p8c could not compile " + cartridge.string());
-        }
-#endif
+        char arg0[] = "p8n";
+        char* argv[] = { arg0, cart.data(), arg_o, dir.data(), nullptr };
+        if (p8n_main(4, argv) != 0) throw std::runtime_error("p8n could not compile " + cartridge.string());
 
         for (const char* name : { "p8rt.c", "p8rt.h", "p8gfx.c", "p8gfx.h", "p8lib.c", "p8main.c", "p8main.h", "p8_audio.h",
                                   "p8_audio.c", "fix32.h", "trigtables.h", "p8_font.h", "p8_rom.h", "p8_natives.def", "p8_consts.def" })
@@ -110,7 +76,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_divide.h", src / "m0_divide.h");
         std::ostringstream config;
         config << "#pragma once\n";
-        config << (precise ? "/* precise mode: generic translation */\n#define P8_PRECISE 1\n" : "/* specialized translation */\n");
+        /* p8n translates generically */
+        config << "#define P8_PRECISE 1\n";
         /* what the 32 KiB of RAM leave once the screen (8 KiB), the drivers and a few KiB of C stack
          * are counted; the heap's block headers limit it to 32 KiB (the Pokitto's main RAM is the
          * same 32 KiB, its audio queue lives in the 2 KiB bank) */
@@ -151,7 +118,6 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
         }
         write(src / "p8_config.h", config.str());
 
-        write(o.output / "LICENSE-femto8.txt", femto8_notice);
         copy_template(tpl / "host" / "p8_host.c", o.output / "host" / "p8_host.c");
         copy_template(common_dir / "host" / "m0_host_util.h", o.output / "host" / "m0_host_util.h");
         write(o.output / "host" / "CMakeLists.txt",

@@ -33,7 +33,8 @@ PROCESSORS = {
     "v30mz": ("system/wonderswan/emitter.cpp", r"\bEmitter::emit_region\(", {}),
     "x86-32": ("system/dos/emitter.cpp", None, {}),
     "m0plus": ("system/m0plus/generator.cpp", None, {}),
-    "pico8": ("system/pico8/p8c.c", r"\bint p8c_main\(", {"system/pico8/generator.cpp": r"\bp8c_main\("}),
+    "pico8": ("system/pico8/p8_emit.c", r"\bint p8_emit\(",
+              {"system/pico8/p8n_run.c": r"\bp8_emit\(", "system/pico8/generator.cpp": r"\bp8n_main\("}),
 }
 
 

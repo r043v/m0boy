@@ -133,9 +133,7 @@ Une coche dit que le projet se génère, et non que tous les jeux sont jouables.
 
 ## Construire et tester
 
-CMake 3.20+, Ninja, un compilateur C/C++, Python 3, zlib ; PlatformIO pour la META et l'ESPboy. Les projets PICO-8
-sont écrits par `p8n` (`--p8n`) ; une copie de [femto8](https://github.com/benbaker76/femto8) (`FEMTO8_DIR`, `../femto8`
-par défaut) ajoute l'ancienne chaîne `p8c`, alors prise par défaut.
+CMake 3.20+, Ninja, un compilateur C/C++, Python 3, zlib ; PlatformIO pour la META et l'ESPboy. PICO-8 ne demande rien de plus.
 
 ```bash
 cmake -S . -B build -G Ninja -DBUILD_TESTS=ON

@@ -2,9 +2,9 @@
  * garbage-collected heap the generated C code (p8_gen.c) runs on, in plain C
  * for the Cortex-M0+ and the host harness.
  *
- * The generated code is the cartridge's Lua bytecode (femto8's Lua 5.2 with
- * 16.16 fixed-point numbers) written out as C: one function per Lua function,
- * registers in an explicit value stack, the VM's own calling convention. */
+ * The generated code is the cartridge's Lua written out as C by p8n: one
+ * function per Lua function, registers in an explicit value stack, numbers in
+ * 16.16 fixed point. */
 #ifndef P8RT_H
 #define P8RT_H
 

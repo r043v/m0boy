@@ -2,9 +2,9 @@
 
 The cartridge (tables, closures, strings, the drawing functions, a sprite
 sheet and a map) is written here, so no cartridge is kept in the repository.
-EXPECTED_HASH is what femto8 produces on the same cartridge and the same buttons
-(its screen memory after 600 frames, hashed as the harness does: FNV-1a over
-the 8 KiB), recorded once: the generated C must give the same picture.
+EXPECTED_HASH is the screen memory after 600 frames, hashed as the harness does
+(FNV-1a over the 8 KiB), recorded once: the generated C must give the same
+picture.
 """
 import argparse
 import os
@@ -125,14 +125,14 @@ def main():
         nul.write_bytes(b'pico-8 cartridge\nversion 8\n__lua__\ns="a\x00b"\n'
                         b'function _draw() cls() pset(#s,0,7) end\n')
         run(args.recompiler, nul, '--target', 'desktop', '-o', Path(temporary) / 'nul')
-        # host harness: the picture must be femto8's
+        # host harness: the picture must be the recorded one
         output = root / 'desktop'
         run(args.recompiler, cart, '--target', 'desktop', '-o', output)
         run('cmake', '-G', 'Ninja', '-S', output / 'host', '-B', output / 'host/build')
         run('ninja', '-C', output / 'host/build')
         result = run(output / 'host/build/synthetic_host', '--frames', FRAMES, '--input', INPUT)
         found = re.search(r'screen_hash=([0-9a-f]+)', result).group(1)
-        assert found == EXPECTED_HASH, 'screen hash %s, femto8 gives %s' % (found, EXPECTED_HASH)
+        assert found == EXPECTED_HASH, 'screen hash %s, expected %s' % (found, EXPECTED_HASH)
         # a save state at frame 300, loaded by another run, ends on the same picture
         state = root / 'half.p8state'
         run(output / 'host/build/synthetic_host', '--frames', FRAMES // 2, '--input', INPUT, '--save-state', state)
@@ -154,8 +154,7 @@ def main():
         # the console project is complete
         meta = root / 'meta'
         run(args.recompiler, cart, '--target', 'meta', '-o', meta)
-        for name in ('platformio.ini', 'gamebuino_meta.ld', 'src/p8_main.cpp', 'src/p8_gen.c', 'src/p8_cart.c', 'src/p8_config.h',
-                     'LICENSE-femto8.txt'):
+        for name in ('platformio.ini', 'gamebuino_meta.ld', 'src/p8_main.cpp', 'src/p8_gen.c', 'src/p8_cart.c', 'src/p8_config.h'):
             assert (meta / name).is_file(), name
         if shutil.which('pio'):
             run('pio', 'run', '-d', meta)
