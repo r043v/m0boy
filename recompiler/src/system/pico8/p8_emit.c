@@ -928,7 +928,7 @@ static void emit_access(Emitter *e, uint32_t n)
     if (write) {
         E("err_ = %s(", literal ? "p8_trysetf_p" : "p8_tryset_p");
     } else {
-        E("err_ = %s(&R[%u], ", literal ? "p8_gets_i" : "p8_get_p", e->slot[n]);
+        E("err_ = %s(&R[%u], ", literal ? "p8_gets_o" : "p8_get_p", e->slot[n]);
     }
     ref(e, ins->a);
     E(", ");
@@ -1566,6 +1566,16 @@ static void emit_str(Emitter *e, const char *chars, const char *object, uint32_t
 }
 
 static const char runtime_helpers[] =
+    "/* On Cortex-M0+ flash is what runs out: a field read is one call, not a copy\n"
+    " * of the lookup at each site. -DP8_INLINE_FIELDS keeps the copies. */\n"
+    "#if defined(__ARM_ARCH_6M__) && !defined(P8_INLINE_FIELDS)\n"
+    "__attribute__((noinline, unused)) static const char *p8_gets_o(Val *d, const Val *t, const Str *k, unsigned slot)\n"
+    "{\n"
+    "    return p8_gets_i(d, t, k, slot);\n"
+    "}\n"
+    "#else\n"
+    "#define p8_gets_o p8_gets_i\n"
+    "#endif\n\n"
     "__attribute__((unused)) static inline void for_number(Val *d, const Val *v, const char *message)\n"
     "{\n"
     "    if (v->t == P8_NUM) { *d = *v; return; }\n"
