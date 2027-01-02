@@ -1237,6 +1237,11 @@ const char *p8_typename(Val v) {
     return names[v.t];
 }
 
+int p8_results(Val *fn, int n) {
+    for (int i = 0; i < n; i++) fn[i] = fn[i + 1];
+    return n;
+}
+
 int p8_call(Val *fn, int nargs) {
     int n;
     switch (fn->t) {

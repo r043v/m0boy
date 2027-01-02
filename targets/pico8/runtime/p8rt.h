@@ -227,6 +227,9 @@ void p8_upval_close_one(Val *slot); /* the variable of one slot only */
 
 /* ---- operations the generated code calls ---- */
 int p8_call(Val *fn, int nargs);
+/* After a built-in called by name, with its arguments at fn + 1: its n results
+ * move down to fn, where a call leaves them. */
+int p8_results(Val *fn, int n);
 Val p8_arith(int op, Val a, Val b);
 int p8_eq(Val a, Val b);
 int p8_lt(Val a, Val b);

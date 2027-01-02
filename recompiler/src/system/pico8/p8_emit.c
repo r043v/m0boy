@@ -97,6 +97,8 @@ typedef struct {
     uint8_t *in_branch;    /* a condition written in the "if" that reads it */
     uint8_t *in_place;     /* LOAD: its one reader names the cell itself */
     uint8_t *threaded;     /* JUMP that takes the branch of the block it enters */
+    uint8_t *num;          /* proven to be a number */
+    uint8_t *scalar;       /* a number held in a C variable, not in the frame */
     uint32_t *placed;      /* the call whose area holds this value from the start */
     uint32_t *place;       /* and its position there */
 
@@ -144,7 +146,7 @@ static uint32_t constant_id(Emitter *e, int string, uint32_t value)
     return e->constants++;
 }
 
-static Global *global_named(Emitter *e, const char *name, uint32_t size)
+static Global *global_named(const Emitter *e, const char *name, uint32_t size)
 {
     for (uint32_t i = 0; i < e->globals; ++i)
         if (e->global[i].size == size && !memcmp(e->global[i].name, name, size))
@@ -495,7 +497,8 @@ static void build_graph(Emitter *e, Graph *g)
                 const P8Block *to = &e->ir->block[next[i]];
                 for (size_t w = 0; w < g->words; ++w)
                     live[w] |= in[g->words * (next[i] - f->first_block) + w];
-                for (uint32_t p = to->phis; p; p = INS(p).next) CLEAR(live, g->number[p]);
+                for (uint32_t p = to->phis; p; p = INS(p).next)
+                    if (g->number[p] != NONE) CLEAR(live, g->number[p]);
                 const uint32_t k = pred_index(e, next[i], b);
                 for (uint32_t p = to->phis; p; p = INS(p).next) use_value(g, ARG(&INS(p), k), live);
             }
@@ -517,13 +520,16 @@ static void build_graph(Emitter *e, Graph *g)
             }
             if (final)
                 for (uint32_t p = block->phis; p; p = INS(p).next) {
+                    if (g->number[p] == NONE) continue;
                     interfere(g, g->number[p], live);
                     for (uint32_t q = INS(p).next; q; q = INS(q).next) {
+                        if (g->number[q] == NONE) continue;
                         SET(g->edges + g->words * g->number[p], g->number[q]);
                         SET(g->edges + g->words * g->number[q], g->number[p]);
                     }
                 }
-            for (uint32_t p = block->phis; p; p = INS(p).next) CLEAR(live, g->number[p]);
+            for (uint32_t p = block->phis; p; p = INS(p).next)
+                if (g->number[p] != NONE) CLEAR(live, g->number[p]);
             if (memcmp(live, in + g->words * at, g->words * sizeof *live)) {
                 memcpy(in + g->words * at, live, g->words * sizeof *live);
                 changed = 1;
@@ -602,6 +608,10 @@ static void assign_slots(Emitter *e)
                     continue;
                 }
                 if (!produces_slot(e, n) || e->placed[n]) continue;
+                if (e->scalar[n]) {
+                    e->slot[n] = NONE;
+                    continue;
+                }
                 value = grow(e, value, &room, g.values, sizeof *value);
                 if (e->failed) break;
                 value[g.values++] = n;
@@ -781,10 +791,111 @@ static int constant_number(const Emitter *e, uint32_t v, uint32_t *raw)
     return 1;
 }
 
+/* ---- numbers ---- */
+
+static const char *const math_natives[] = {
+    "abs", "flr", "ceil", "sgn", "max", "min", "mid", "sin", "cos", "atan2", "sqrt",
+    "band", "bor", "bxor", "bnot",
+};
+
+/* The first result of a built-in that only ever returns one number. */
+static int math_result(const Emitter *e, const P8Ins *pick)
+{
+    if (pick->b || INS(pick->a).op != P8I_CALL) return 0;
+    const P8Ins *callee = &INS(INS(pick->a).a);
+    if (callee->op != P8I_INDEX || INS(callee->b).op != P8I_STRING ||
+        !env_load(e, e->ir->block[callee->block].function, callee->a))
+        return 0;
+    const uint32_t node = INS(callee->b).a;
+    const Global *g = global_named(e, e->tree->pool + NODE(node).value, NODE(node).size);
+    if (!g || g->native < 0 || g->set) return 0;
+    for (size_t i = 0; i < sizeof math_natives / sizeof *math_natives; ++i)
+        if (strlen(math_natives[i]) == g->size && !memcmp(math_natives[i], g->name, g->size)) return 1;
+    return 0;
+}
+
+static int arithmetic(int token)
+{
+    switch (token) {
+    case P8T_ADD: case P8T_SUB: case P8T_MUL: case P8T_DIV: case P8T_MOD: case P8T_IDIV:
+    case P8T_POW: case P8T_BAND: case P8T_BOR: case P8T_XOR: case P8T_SHL: case P8T_SHR:
+    case P8T_LSHR: case P8T_ROTL: case P8T_ROTR: return 1;
+    default: return 0;
+    }
+}
+
+/* Values that can only be numbers. Without metatables, which a cartridge that
+ * never names setmetatable cannot have, an operator yields a number or stops
+ * the program. A join is one when all it brings are: start from "yes" and
+ * withdraw until nothing changes, so that loops keep theirs. */
+static void find_numbers(Emitter *e)
+{
+    if (e->env_table) return;
+    const int plain = !global_named(e, "setmetatable", 12);
+    for (uint32_t n = 1; n < e->ir->instructions; ++n) {
+        const P8Ins *ins = &INS(n);
+        switch (ins->op) {
+        case P8I_NUMBER: case P8I_FORNUM: case P8I_FORNEXT: case P8I_PHI: e->num[n] = 1; break;
+        case P8I_UNARY: e->num[n] = plain && ins->sub != P8T_NOT; break;
+        case P8I_BINARY: e->num[n] = plain && arithmetic(ins->sub); break;
+        case P8I_PICK: e->num[n] = math_result(e, ins); break;
+        default: break;
+        }
+    }
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (uint32_t n = 1; n < e->ir->instructions; ++n) {
+            const P8Ins *ins = &INS(n);
+            if (ins->op != P8I_PHI || !e->num[n]) continue;
+            for (uint32_t i = 0; i < ins->nargs; ++i)
+                if (!e->num[ARG(ins, i)]) {
+                    e->num[n] = 0;
+                    changed = 1;
+                    break;
+                }
+        }
+    }
+}
+
+/* The C function of an operator on two raw numbers, if fix32.h has one. */
+static const char *raw_operator(int token)
+{
+    switch (token) {
+    case P8T_ADD: return "fix32_add";
+    case P8T_SUB: return "fix32_sub";
+    case P8T_MUL: return "fix32_mul";
+    case P8T_DIV: return "fix32_div";
+    case P8T_MOD: return "fix32_mod";
+    case P8T_IDIV: return "fix32_idiv";
+    case P8T_BAND: return "fix32_band";
+    case P8T_BOR: return "fix32_bor";
+    case P8T_XOR: return "fix32_bxor";
+    default: return NULL;
+    }
+}
+
+static void val(Emitter *e, uint32_t v);
+
+/* The raw number of a value known to hold one. */
+static void raw_number(Emitter *e, uint32_t v)
+{
+    uint32_t raw;
+    if (constant_number(e, v, &raw)) E("(fix32_t)%dL", (int32_t)raw);
+    else if (e->scalar[v]) E("n%u", v);
+    else {
+        val(e, v);
+        E(".u.n");
+    }
+}
+
 static void val(Emitter *e, uint32_t v)
 {
     const P8Ins *ins = &INS(v);
     uint32_t raw;
+    if (e->scalar[v]) {
+        E("V_NUM(n%u)", v);
+        return;
+    }
     if ((ins->op == P8I_UNARY || ins->op == P8I_BINARY) && constant_number(e, v, &raw)) {
         E("K%u", constant_id(e, 0, raw));
         return;
@@ -978,6 +1089,23 @@ static int inline_native(Emitter *e, const P8Ins *ins)
     return -1;
 }
 
+/* The built-in a call always reaches, when it cannot suspend: it is then called
+ * by name, without storing the function nor dispatching on it. */
+static const char *direct_native(const Emitter *e, const P8Ins *ins)
+{
+    const P8Ins *callee = &INS(ins->a);
+    if (callee->op != P8I_INDEX || INS(callee->b).op != P8I_STRING ||
+        !env_load(e, e->ir->block[callee->block].function, callee->a))
+        return NULL;
+    const uint32_t node = INS(callee->b).a;
+    const Global *g = global_named(e, e->tree->pool + NODE(node).value, NODE(node).size);
+    if (!g || g->native < 0 || g->set) return NULL;
+    static const char *const suspends[] = { "n_flip", "n_coresume", "n_yield", "n_error" };
+    for (size_t i = 0; i < sizeof suspends / sizeof *suspends; ++i)
+        if (!strcmp(native_fns[g->native], suspends[i])) return NULL;
+    return native_fns[g->native];
+}
+
 /* Opens the "if" of the inline form; the plain call goes in its "else". */
 static void emit_inline_native(Emitter *e, int native, uint32_t at)
 {
@@ -1000,7 +1128,8 @@ static void emit_call(Emitter *e, uint32_t n)
     const uint32_t from = tuple_of(e, ins);
     const uint32_t fixed = ins->nargs - (from ? 1 : 0);
     const uint32_t at = e->area + e->offset[n];
-    set(e, at, ins->a);
+    const char *direct = e->env_table ? NULL : direct_native(e, ins);
+    if (!direct) set(e, at, ins->a);
     for (uint32_t i = 0; i < fixed; ++i) set(e, at + 1 + i, ARG(ins, i));
     if (from) {
         if (fixed) E("    top += %u;\n", fixed);
@@ -1011,11 +1140,13 @@ static void emit_call(Emitter *e, uint32_t n)
     E("    {\n");
     /* a resumption enters the plain call, past the test of the inline form */
     if (e->resumable) E("r%u:;\n", e->point_of[n]);
-    E("      const int n_ = p8_call(&R[%u], ", at);
+    if (direct) E("      const int n_ = p8_results(&R[%u], %s(&R[%u], ", at, direct, at + 1);
+    else E("      const int n_ = p8_call(&R[%u], ", at);
     if (from) E("top");
     else E("%u", fixed);
-    E(");");
-    if (e->resumable) {
+    if (direct) E(", 0));");
+    else E(");");
+    if (e->resumable && !direct) {
         E(" if (n_ < 0) ");
         suspend(e, e->point_of[n]);
     }
@@ -1043,32 +1174,81 @@ static void emit_setlist(Emitter *e, uint32_t n)
     }
 }
 
+/* The Val a helper writes the result of "n" into: its slot, or a temporary that
+ * end_result() moves to the C variable. */
+static void begin_result(Emitter *e, uint32_t n, char *to, size_t size)
+{
+    if (e->scalar[n]) {
+        E("    { Val t_;\n");
+        snprintf(to, size, "t_");
+    } else {
+        snprintf(to, size, "R[%u]", e->slot[n]);
+    }
+}
+
+static void end_result(Emitter *e, uint32_t n)
+{
+    if (e->scalar[n]) E("      n%u = t_.u.n; }\n", n);
+}
+
+/* A number computed in C. */
+static void begin_number(Emitter *e, uint32_t n)
+{
+    if (e->scalar[n]) E("    n%u = ", n);
+    else E("    R[%u] = (Val)V_NUM(", e->slot[n]);
+}
+
+static void end_number(Emitter *e, uint32_t n)
+{
+    E(e->scalar[n] ? ";\n" : ");\n");
+}
+
 static void emit_unary(Emitter *e, uint32_t n)
 {
     const P8Ins *ins = &INS(n);
     const uint32_t d = e->slot[n];
+    char to[24];
+    if (e->num[n] && e->num[ins->a] && (ins->sub == P8T_SUB || ins->sub == P8T_BNOT)) {
+        begin_number(e, n);
+        E(ins->sub == P8T_SUB ? "fix32_neg(" : "fix32_bnot(");
+        raw_number(e, ins->a);
+        E(")");
+        end_number(e, n);
+        return;
+    }
     switch (ins->sub) {
     case P8T_NOT:
         E("    R[%u] = (Val)V_BOOL(!P8_TRUTHY(", d);
         val(e, ins->a);
         E("));\n");
         return;
-    case P8T_SUB: E("    p8_unm_p(&R[%u], ", d); break;
-    case P8T_LEN: E("    p8_len_p(&R[%u], ", d); break;
+    case P8T_SUB:
+        begin_result(e, n, to, sizeof to);
+        E("    p8_unm_p(&%s, ", to);
+        break;
+    case P8T_LEN:
+        begin_result(e, n, to, sizeof to);
+        E("    p8_len_p(&%s, ", to);
+        break;
     case P8T_BNOT:
-        E("    p8_arith_p(P8_OP_BXOR, &R[%u], ", d);
+        begin_result(e, n, to, sizeof to);
+        E("    p8_arith_p(P8_OP_BXOR, &%s, ", to);
         ref(e, ins->a);
         E(", &K%u);\n", constant_id(e, 0, 0xffffffffu));
+        end_result(e, n);
         return;
     default:
         e->uses_mem = 1;
-        E("    p8_peek_p(&R[%u], ", d);
+        begin_result(e, n, to, sizeof to);
+        E("    p8_peek_p(&%s, ", to);
         ref(e, ins->a);
         E(", %d);\n", ins->sub == P8T_PEEK ? 1 : ins->sub == P8T_MOD ? 2 : 4);
+        end_result(e, n);
         return;
     }
     ref(e, ins->a);
     E(");\n");
+    end_result(e, n);
 }
 
 /* A comparison, loop test or "not": yields a truth value and nothing else. */
@@ -1081,24 +1261,85 @@ static int is_condition(const P8Ins *ins)
             ins->sub == P8T_LE || ins->sub == P8T_GT || ins->sub == P8T_GE);
 }
 
+static void keep_boxed(Emitter *e, uint32_t v, int *changed)
+{
+    if (!e->scalar[v]) return;
+    e->scalar[v] = 0;
+    *changed = 1;
+}
+
+/* The numbers held in C variables: those every use of which takes the raw
+ * number. One that goes back to a Val costs more than its slot (measured). A
+ * number needs no root, but a coroutine snapshot would miss a C variable. */
+static void find_scalars(Emitter *e)
+{
+    if (e->resumable) return;
+    for (uint32_t n = 1; n < e->ir->instructions; ++n) {
+        const int op = INS(n).op;
+        uint32_t raw;
+        e->scalar[n] = e->num[n] && (op == P8I_PHI || op == P8I_UNARY || op == P8I_BINARY ||
+                                     op == P8I_FORNUM || op == P8I_FORNEXT) &&
+                       !(op != P8I_PHI && constant_number(e, n, &raw));
+    }
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (uint32_t n = 1; n < e->ir->instructions; ++n) {
+            const P8Ins *ins = &INS(n);
+            switch (ins->op) {
+            case P8I_PHI:
+                for (uint32_t i = 0; i < ins->nargs && !e->scalar[n]; ++i) keep_boxed(e, ARG(ins, i), &changed);
+                break;
+            case P8I_UNARY:
+                if (!(e->num[n] && e->num[ins->a] && (ins->sub == P8T_SUB || ins->sub == P8T_BNOT)))
+                    keep_boxed(e, ins->a, &changed);
+                break;
+            case P8I_BINARY:
+                if (e->num[ins->a] && e->num[ins->b] && (is_condition(ins) || raw_operator(ins->sub))) break;
+                keep_boxed(e, ins->a, &changed);
+                keep_boxed(e, ins->b, &changed);
+                break;
+            case P8I_BRANCH: case P8I_CELL: keep_boxed(e, ins->a, &changed); break;
+            case P8I_SAVE: keep_boxed(e, ins->b, &changed); break;
+            case P8I_STORE: keep_boxed(e, ins->c, &changed); /* fall through */
+            case P8I_INDEX:
+                keep_boxed(e, ins->a, &changed);
+                keep_boxed(e, ins->b, &changed);
+                break;
+            case P8I_CALL: case P8I_SETLIST: keep_boxed(e, ins->a, &changed); /* fall through */
+            case P8I_RETURN:
+                for (uint32_t i = 0; i < ins->nargs; ++i) keep_boxed(e, ARG(ins, i), &changed);
+                break;
+            default: break;
+            }
+        }
+    }
+}
+
 /* The C expression of a condition. */
 static void condition(Emitter *e, uint32_t n)
 {
     const P8Ins *ins = &INS(n);
     if (ins->op == P8I_FORTEST || ins->op == P8I_FORMORE) {
         E("%s(", ins->op == P8I_FORTEST ? "for_test" : "for_more");
-        val(e, ins->a);
-        E(".u.n, ");
-        val(e, ins->b);
-        E(".u.n, ");
-        val(e, ins->c);
-        E(".u.n)");
+        raw_number(e, ins->a);
+        E(", ");
+        raw_number(e, ins->b);
+        E(", ");
+        raw_number(e, ins->c);
+        E(")");
         return;
     }
     if (ins->op == P8I_UNARY) {
         E("!P8_TRUTHY(");
         val(e, ins->a);
         E(")");
+        return;
+    }
+    if (e->num[ins->a] && e->num[ins->b]) {
+        raw_number(e, ins->a);
+        E(" %s ", ins->sub == P8T_EQ ? "==" : ins->sub == P8T_NE ? "!=" : ins->sub == P8T_LT ? "<"
+                  : ins->sub == P8T_LE ? "<=" : ins->sub == P8T_GT ? ">" : ">=");
+        raw_number(e, ins->b);
         return;
     }
     const int swap = ins->sub == P8T_GT || ins->sub == P8T_GE;
@@ -1197,7 +1438,8 @@ static void emit_binary(Emitter *e, uint32_t n)
 {
     const P8Ins *ins = &INS(n);
     const uint32_t d = e->slot[n];
-    const char *helper = NULL, *op = NULL;
+    const char *helper = NULL, *op = NULL, *raw = raw_operator(ins->sub);
+    char to[24];
     if (is_condition(ins)) {
         E("    R[%u] = (Val)V_BOOL(", d);
         condition(e, n);
@@ -1230,15 +1472,27 @@ static void emit_binary(Emitter *e, uint32_t n)
         e->failed = 1;
         return;
     }
+    if (raw && e->num[ins->a] && e->num[ins->b]) {
+        begin_number(e, n);
+        E("%s(", raw);
+        raw_number(e, ins->a);
+        E(", ");
+        raw_number(e, ins->b);
+        E(")");
+        end_number(e, n);
+        return;
+    }
+    begin_result(e, n, to, sizeof to);
     if (helper) {
-        E("    %s(&R[%u], ", helper, d);
+        E("    %s(&%s, ", helper, to);
     } else {
-        E("    p8_arith_p(P8_OP_%s, &R[%u], ", op, d);
+        E("    p8_arith_p(P8_OP_%s, &%s, ", op, to);
     }
     ref(e, ins->a);
     E(", ");
     ref(e, ins->b);
     E(");\n");
+    end_result(e, n);
 }
 
 static void emit_closure(Emitter *e, uint32_t n)
@@ -1260,6 +1514,11 @@ static void emit_closure(Emitter *e, uint32_t n)
     E("    }\n");
 }
 
+static int same_place(const Emitter *e, uint32_t a, uint32_t b)
+{
+    return e->scalar[a] || e->scalar[b] ? a == b : e->slot[a] == e->slot[b];
+}
+
 /* The copies into the phis of "to" on the edge from "from". */
 static void edge(Emitter *e, uint32_t from, uint32_t to)
 {
@@ -1273,20 +1532,36 @@ static void edge(Emitter *e, uint32_t from, uint32_t to)
     unsigned copies = 0, i = 0;
 #define MOVES(p) \
     for (uint32_t p = e->ir->block[to].phis; p; p = INS(p).next) \
-        if (produces_slot(e, ARG(&INS(p), k)) ? e->slot[ARG(&INS(p), k)] != e->slot[p] : 1)
+        if (produces_slot(e, ARG(&INS(p), k)) ? !same_place(e, ARG(&INS(p), k), p) : 1)
     MOVES(p) ++copies;
     if (copies > 1) {
         E("    {\n");
         MOVES(p) {
-            E("    const Val p%u_ = ", i++);
-            val(e, ARG(&INS(p), k));
+            if (e->scalar[p]) {
+                E("    const fix32_t p%u_ = ", i++);
+                raw_number(e, ARG(&INS(p), k));
+            } else {
+                E("    const Val p%u_ = ", i++);
+                val(e, ARG(&INS(p), k));
+            }
             E(";\n");
         }
         i = 0;
-        MOVES(p) E("    R[%u] = p%u_;\n", e->slot[p], i++);
+        MOVES(p) {
+            if (e->scalar[p]) E("    n%u = p%u_;\n", p, i++);
+            else E("    R[%u] = p%u_;\n", e->slot[p], i++);
+        }
         E("    }\n");
     } else {
-        MOVES(p) set(e, e->slot[p], ARG(&INS(p), k));
+        MOVES(p) {
+            if (e->scalar[p]) {
+                E("    n%u = ", p);
+                raw_number(e, ARG(&INS(p), k));
+                E(";\n");
+            } else {
+                set(e, e->slot[p], ARG(&INS(p), k));
+            }
+        }
     }
 #undef MOVES
     E("    goto L%u;\n", to);
@@ -1371,11 +1646,21 @@ static void emit_ins(Emitter *e, uint32_t n)
         E(";\n");
         break;
     case P8I_CLOSURE: emit_closure(e, n); break;
-    case P8I_FORNUM:
-        E("    for_number(&R[%u], ", d);
+    case P8I_FORNUM: {
+        char to[24];
+        if (e->num[ins->a]) {
+            begin_number(e, n);
+            raw_number(e, ins->a);
+            end_number(e, n);
+            break;
+        }
+        begin_result(e, n, to, sizeof to);
+        E("    for_number(&%s, ", to);
         ref(e, ins->a);
         E(", \"'for' %s must be a number\");\n", for_roles[e->role[n]]);
+        end_result(e, n);
         break;
+    }
     case P8I_FORTEST: case P8I_FORMORE:
         if (e->in_branch[n]) break;
         E("    R[%u] = (Val)V_BOOL(", d);
@@ -1383,11 +1668,13 @@ static void emit_ins(Emitter *e, uint32_t n)
         E(");\n");
         break;
     case P8I_FORNEXT:
-        E("    R[%u] = (Val)V_NUM(fix32_add(", d);
-        val(e, ins->a);
-        E(".u.n, ");
-        val(e, ins->b);
-        E(".u.n));\n");
+        begin_number(e, n);
+        E("fix32_add(");
+        raw_number(e, ins->a);
+        E(", ");
+        raw_number(e, ins->b);
+        E(")");
+        end_number(e, n);
         break;
     case P8I_JUMP:
         if (e->threaded[n]) {
@@ -1515,6 +1802,11 @@ static void emit_function(Emitter *e, uint32_t index)
     if (f->vararg)
         E("    const int nvar = nargs > %u ? nargs - %u : 0;\n    (void)nvar;\n", f->params, f->params);
     E("    if (R + %u > p8_stack + P8_STACK_VALS) p8_error(\"stack overflow\", \"\");\n", e->frame);
+    FOR_BLOCKS(b) {
+        for (int phis = 1; phis >= 0; --phis)
+            for (uint32_t n = phis ? e->ir->block[b].phis : e->ir->block[b].first; n; n = INS(n).next)
+                if (e->scalar[n]) E("    fix32_t n%u = 0;\n", n);
+    }
     if (e->resumable) {
         E("    const int slot = base - p8_stack;\n    if (resume[slot].pc) {\n");
         E("        const int pc = resume[slot].pc;\n        resume[slot].pc = 0;\n");
@@ -1856,15 +2148,19 @@ int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitIn
     e->in_branch = calloc(ir->instructions, 1);
     e->in_place = calloc(ir->instructions, 1);
     e->threaded = calloc(ir->instructions, 1);
+    e->num = calloc(ir->instructions, 1);
+    e->scalar = calloc(ir->instructions, 1);
     e->placed = calloc(ir->instructions, sizeof *e->placed);
     e->place = calloc(ir->instructions, sizeof *e->place);
-    if (!e->threaded || !e->placed || !e->place || !e->in_place || !e->used || !e->in_branch || !e->shape_of || !e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
+    if (!e->num || !e->scalar || !e->threaded || !e->placed || !e->place || !e->in_place || !e->used || !e->in_branch || !e->shape_of || !e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
 
     e->env_table = needs_env_table(e);
     if (!e->env_table) find_globals(e);
     if (e->failed) goto done;
     const unsigned warnings = scan_names(e);
     find_shapes(e);
+    find_numbers(e);
+    find_scalars(e);
     find_branch_conditions(e);
     find_threaded(e);
     find_loads_in_place(e);
@@ -1896,6 +2192,8 @@ done:
     free(e->in_branch);
     free(e->in_place);
     free(e->threaded);
+    free(e->num);
+    free(e->scalar);
     free(e->placed);
     free(e->place);
     free(e->shape_of);
