@@ -446,7 +446,7 @@ static void out_ports(Ws *ws, uint16_t port, uint8_t value)
     if (port < sizeof(ws->display)) {
         if (port == 0x18)
             ws->line_override = true;
-        if (port != 2)
+        if (port != 2 && !(port == 0x16 && ws_legacy_cygne(ws)))
             ws->display[port] = value;
         return;
     }
@@ -470,7 +470,7 @@ static void out_ports(Ws *ws, uint16_t port, uint8_t value)
     case 0xa0:
         ws->system_control = (ws->system_control & 0x83) | (value & 0x0d);
         break;
-    case 0xa2: ws->timer_control = value & 15; break;
+    case 0xa2: ws_set_timer_control(ws, value); break;
     case 0xb0: ws->irq_base = value & 0xf8; break;
     case 0xb1: ws_uart_write(ws, false, value); break;
     case 0xb2:

@@ -583,7 +583,7 @@ static WS_GEN_PORT_INLINE void ws_gen_port_out8(Ws *ws, unsigned port, uint8_t v
     if (port < sizeof(ws->display)) {
         if (port == 0x18)
             ws->line_override = true;
-        if (port != 2)
+        if (port != 2 && !(port == 0x16 && ws_legacy_cygne(ws)))
             ws->display[port] = value;
         return;
     }
@@ -606,7 +606,7 @@ static WS_GEN_PORT_INLINE void ws_gen_port_out8(Ws *ws, unsigned port, uint8_t v
     case 0xa0:
         ws->system_control = (uint8_t)((ws->system_control & 0x83) | (value & 0x0d));
         break;
-    case 0xa2: ws->timer_control = (uint8_t)(value & 15); break;
+    case 0xa2: ws_set_timer_control(ws, value); break;
     case 0xb0: ws->irq_base = (uint8_t)(value & 0xf8); break;
     case 0xb1: ws_uart_write(ws, false, value); break;
     case 0xb2:

@@ -448,8 +448,9 @@ static void video_events(Ws *ws, unsigned clocks, WsLineSink sink, void *context
         // BizHawk timing; the boundary only asserts it on the default path.
         if (!bizhawk_timing && ws->line == ws->display[3])
             ws->irq_pending |= ws->irq_enable & 0x10;
-        if (ws->line == WS_HEIGHT) {
+        if (ws->line == (ws_legacy_cygne(ws) ? 0 : WS_HEIGHT))
             tick_timer(ws, 1, 0x20);
+        if (ws->line == WS_HEIGHT) {
             if (!bizhawk_timing)
                 ++ws->frames;
             ws->irq_pending |= ws->irq_enable & 0x40;

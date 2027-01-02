@@ -160,6 +160,9 @@ typedef struct {
     bool line_override;
 #if WS_ENABLE_BIZHAWK_TIMING
     bool bizhawk_timing;
+    /* The Cygne of BizHawk releases before 2.5 (with bizhawk_timing): the VBlank timer counts when the raster
+     * wraps to line 0, not at line 144; port A2 reloads a timer it enables; the line total (port 16) is fixed. */
+    bool bizhawk_legacy;
 #endif
     uint32_t frames;
     uint16_t keys;
@@ -176,6 +179,28 @@ typedef struct {
     bool halted, irq_shadow, stack_shadow;
     bool nmi_enabled, nmi_pending, low_battery;
 } Ws;
+
+static inline bool ws_legacy_cygne(const Ws *ws)
+{
+#if WS_ENABLE_BIZHAWK_TIMING
+    return ws->bizhawk_legacy;
+#else
+    (void)ws;
+    return false;
+#endif
+}
+
+// Port A2: timer enable and reload bits.
+static inline void ws_set_timer_control(Ws *ws, uint8_t value)
+{
+    if (ws_legacy_cygne(ws)) {
+        if ((value & 1) && !(ws->timer_control & 1))
+            ws->timer_count[0] = ws->timer_reload[0];
+        if ((value & 4) && !(ws->timer_control & 4))
+            ws->timer_count[1] = ws->timer_reload[1];
+    }
+    ws->timer_control = (uint8_t)(value & 15);
+}
 /* The state as blocks through io (m0_state_io.h); host pointers stay. The
  * cartridge RAM follows the machine. */
 void ws_state_io(Ws *ws, void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
