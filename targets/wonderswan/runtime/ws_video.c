@@ -251,13 +251,24 @@ static inline void draw_screen(const Ws *ws, unsigned vm, unsigned screen, unsig
         if (!vm && hole_first > hole_last && !((x + scroll) & 7) && x + 8 <= end) {
             const uint8_t *entries = ws->ram + map + (y / 8) * 64;
             unsigned offset = (x + scroll) / 8 * 2;
+            /* A repeated row is reusable only when fully opaque or completely empty. */
+            unsigned previous = 0x10000;
             do {
                 const uint8_t *entry = entries + (offset & 63);
                 unsigned attr = entry[0] | (entry[1] << 8);
                 unsigned palette = (attr >> 9) & 15;
-                uint32_t half[2];
-                if (tile_row(ws, 0, attr, y & 7, false, palette & 4, &half[0], &half[1]))
-                    draw_full_row(ws, 0, mono, palette, half, palette & 4, flag, pixels + x);
+                if (attr == previous) {
+                    if (!(palette & 4))
+                        memcpy(pixels + x, pixels + x - 8, 8 * sizeof(*pixels));
+                } else {
+                    uint32_t half[2];
+                    previous = attr;
+                    if (tile_row(ws, 0, attr, y & 7, false, palette & 4, &half[0], &half[1])) {
+                        draw_full_row(ws, 0, mono, palette, half, palette & 4, flag, pixels + x);
+                        if (palette & 4)
+                            previous = 0x10000; /* Blend against the next background separately. */
+                    }
+                }
                 offset += 2;
                 x += 8;
             } while (x + 8 <= end);
