@@ -306,6 +306,10 @@ int Emitter::hint_for(uint32_t off) const {
 
 /* ---- flow, flags, cycles ------------------------------------------------ */
 
+static bool memory_transfer(const x86::Insn& x) {
+    return !x.ext && (x.op == 0xa4 || x.op == 0xa5 || x.op == 0xaa || x.op == 0xab);
+}
+
 /* REP MOVS / CMPS / STOS / LODS / SCAS (not the port strings INS / OUTS) */
 static bool memory_rep(const x86::Insn& x) {
     return x.rep && !x.ext && x.op >= 0xa4 && x.op <= 0xaf && x.op != 0xa8 && x.op != 0xa9;
@@ -319,7 +323,7 @@ Ins Emitter::make_ins(uint32_t off, const x86::Insn& x) const {
     const uint8_t op = x.op;
     /* forms the faithful translator leaves to the interpreter */
     /* the port runs the repeated memory strings as plain loops */
-    if ((x.string_op && !(port_ && memory_rep(x))) || op == 0xf4 || op == 0x62)
+    if ((x.string_op && !(port_ && (memory_rep(x) || memory_transfer(x)))) || op == 0xf4 || op == 0x62)
         in.translatable = false;
     if (op == 0xf4) in.falls = false;
     if ((off & 0xffffu) + x.len >= 0x10000u)
@@ -1650,18 +1654,20 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         if (in.exits_region) exit_now(-1); else o << "\n";
         return;
     }
-    if (port_ && !x.ext && x.rep && (op == 0xa4 || op == 0xa5 || op == 0xaa || op == 0xab)) {
-        /* REP MOVS / STOS of the port: the whole block at once */
+    if (port_ && memory_transfer(x)) {
+        /* MOVS and STOS share the same body with and without REP. */
         const bool copy = op <= 0xa5;
         const std::string w = word ? "16" : "8", step = word ? "2" : "1";
         o << "    { const uint16_t d_ = (fl_ & WS_DF) ? (uint16_t)-" << step << " : (uint16_t)" << step << ";\n"
-          << "      while (cx_) { ws_gen_wr" << w << "(ws, ws_gen_addr(es_, di_), ";
+          << (x.rep ? "      while (cx_) { " : "      ") << "ws_gen_wr" << w << "(ws, ws_gen_addr(es_, di_), ";
         if (copy)
             o << "ws_gen_rd" << w << "(ws, ws_gen_addr(" << seg_expr(x.seg >= 0 ? x.seg : 3) << ", si_))); "
                  "si_ = (uint16_t)(si_ + d_);";
         else
             o << (word ? "ax_" : "(uint8_t)ax_") << ");";
-        o << " di_ = (uint16_t)(di_ + d_); cx_ = (uint16_t)(cx_ - 1u); } }\n   ";
+        o << " di_ = (uint16_t)(di_ + d_);";
+        if (x.rep) o << " cx_ = (uint16_t)(cx_ - 1u); }";
+        o << " }\n   ";
         ip_next(o, in);
         o << "\n";
         return;

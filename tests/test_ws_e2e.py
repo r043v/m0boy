@@ -222,6 +222,11 @@ def main():
         run(phost, '--frames', 10, '--save-state', state)
         resumed = run(phost, '--frames', 10, '--load-state', state)
         assert summary(resumed)[1:3] == summary(straight)[1:3], (tag, resumed, straight)
+        # Reuse the generated runtime and native entries with a RAM-only CPU probe.
+        if not is_color:
+            shutil.copyfile(Path(__file__).with_name('ws_port_wait.c'), project / 'host' / 'ws_gen_host.c')
+            run('cmake', '--build', root / f'{tag}_port_build')
+            run(phost, timeout=10)
     # optional SDL2 PC window, head first
     have_sdl2 = shutil.which('pkg-config') is None or \
         subprocess.run(['pkg-config', '--exists', 'sdl2']).returncode == 0

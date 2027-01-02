@@ -88,6 +88,8 @@ static inline void ws_gen_port_wait(Ws *ws, WsLineSink sink, void *context)
         until = ws->uart_tx_clocks;
     if (ws->rtc.delay && ws->rtc.delay < until)
         until = ws->rtc.delay;
+    // Restart the watchdog after both explicit waits and fuel exhaustion.
+    ws_gen_fuel = WS_GEN_FUEL;
     WS_STAT(ws_stats.waits++);
     ws_video_clock(ws, until ? until : 1, sink, context);
 }

@@ -206,6 +206,10 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
         a.e(0xBE, word(0x3300), 0xBF, word(0x3400), 0xB9, word(127), 0xF3, 0xA4)    # rep movsb
         a.e(0xBE, word(0x3300), 0xBF, word(0x3400), 0xB9, word(127), 0xF3, 0xA6)    # repe cmpsb
         a.e(0x9C, 0x8F, 0x06, word(0x3270), 0x89, 0x0E, word(0x3272))               # flags, cx
+        # Single transfers must preserve CX, including zero, and wrap SI.
+        a.e(0xBE, word(0), 0xBF, word(0x3500), 0xFD, 0x2E, 0xA4, 0xAB, 0xFC)
+        a.e(0xB9, word(3), 0x2E, 0xA5, 0xAA)
+        a.e(0x89, 0x0E, word(0x3274), 0x89, 0x36, word(0x3276), 0x89, 0x3E, word(0x3278))
         a.label('end')
         a.rel16(0xE9, 'end')
         a.label('idle')
@@ -329,6 +333,8 @@ def port(cli, root, seed, frames):
     host = build_host(cli, root, rom, f'p{seed}_port', ('--coverage', cov, '--ws-port'))
     code = (root / f'p{seed}_port' / 'src' / 'ws_gen.c').read_text()
     assert 'while (cx_) { ws_gen_wr16' in code and 'while (cx_) { ws_gen_wr8' in code, 'block copies not shunted'
+    for width in (8, 16):
+        assert code.count(f'\n      ws_gen_wr{width}(ws, ws_gen_addr(es_, di_), ') >= 2, 'single transfers not translated'
     assert 'const int any_ = cx_ != 0' in code, 'compare strings not translated'
     run(host, '--frames', frames, '--ram-dump', root / 'got.ram')
     assert outside_stack(root / 'got.ram') == outside_stack(root / 'want.ram'), f'seed {seed} port: RAM'

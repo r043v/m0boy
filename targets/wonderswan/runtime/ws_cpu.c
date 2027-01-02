@@ -1060,7 +1060,7 @@ static WS_INLINE int exec_op(Ws *ws, const unsigned op, const uint16_t *segment,
 void (*ws_irq_shadow_trace)(Ws *, WsLineSink, void *);
 #endif
 
-static WsStep ws_interp_step(Ws *ws, WsLineSink sink, void *context)
+static WsStep ws_interp_step(Ws *ws, WsLineSink sink, void *context, bool port_fallback)
 {
 #ifdef WS_INSTRUMENT
     if (ws->irq_shadow && ws_irq_shadow_trace) ws_irq_shadow_trace(ws, sink, context);
@@ -1094,6 +1094,11 @@ static WsStep ws_interp_step(Ws *ws, WsLineSink sink, void *context)
     if (ws->halted) {
         if (!ws_can_wake(ws))
             return WS_STEP_HALTED;
+#ifdef WS_NATIVE
+        // A sleeping CPU already advances peripherals without the loop watchdog.
+        extern int ws_native;
+        if (ws_native && ws_gen_port) ws_gen_fuel = WS_GEN_FUEL;
+#endif
         unsigned clocks = 256 - ws->line_clock;
         if ((ws->uart_control & 0x80) && ws->uart_tx_clocks &&
             ws->uart_tx_clocks < clocks)
@@ -1120,8 +1125,9 @@ static WsStep ws_interp_step(Ws *ws, WsLineSink sink, void *context)
     // prefix attached to a rep costs two (charged once per execute slice).
     unsigned segment_prefixes = 0, lock_prefixes = 0;
     int executed;
+    unsigned op;
     for (;;) {
-        const unsigned op = fetch(ws);
+        op = fetch(ws);
         switch (op) {
         case 0x26: segment = &ws->es; ++segment_prefixes; break;
         case 0x2e: segment = &ws->cs; ++segment_prefixes; break;
@@ -1167,7 +1173,10 @@ done:
         clocks += segment_prefixes + lock_prefixes;
     else
         clocks += lock_prefixes;
-    ws_video_clock(ws, clocks, sink, context);
+    // Ordinary untranslated MOVS/STOS must match the clockless native body.
+    // Debugging, shadows, REP and the faithful interpreter retain their timing.
+    if (!(port_fallback && !repeat && ((op & ~1u) == 0xa4 || (op & ~1u) == 0xaa)))
+        ws_video_clock(ws, clocks, sink, context);
 #if WS_ENABLE_COLOR
     if (ws->dma_control & 0x80 && !ws->bizhawk_timing)
         ws_dma_run(ws, sink, context);
@@ -1228,13 +1237,12 @@ static WsStep ws_native_run(Ws *ws, WsLineSink sink, void *context, bool one_ste
                     (ws->flags & TF) ? WS_WHY_TRAP :
                     ws->instruction_sink || ws->memory_read_sink || ws->memory_write_sink || ws->io_sink ?
                         WS_WHY_OBSERVER : WS_WHY_PENDING);
-            WsStep st = ws_interp_step(ws, sink, context);
+            WsStep st = ws_interp_step(ws, sink, context, false);
             if (st != WS_STEP_OK || one_step) return st;
             if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
             continue;
         }
         if (ws_gen_port && --ws_gen_fuel < 0) {
-            ws_gen_fuel = WS_GEN_FUEL;
             ws_gen_port_wait(ws, sink, context);
             if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
             continue;
@@ -1268,14 +1276,14 @@ static WsStep ws_native_run(Ws *ws, WsLineSink sink, void *context, bool one_ste
                  * instruction advances the clock exactly as far as the
                  * interpreter would */
                 WS_STAT(ws_stats.why = WS_WHY_EVENT);
-                WsStep st = ws_interp_step(ws, sink, context);
+                WsStep st = ws_interp_step(ws, sink, context, false);
                 if (st != WS_STEP_OK) return st;
                 if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
             }
             continue;
         }
         WS_STAT(ws_stats.why = WS_WHY_NO_ENTRY);
-        WsStep st = ws_interp_step(ws, sink, context);
+        WsStep st = ws_interp_step(ws, sink, context, ws_gen_port);
         if (st != WS_STEP_OK) return st;
         if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
     }
@@ -1288,7 +1296,7 @@ WsStep ws_step_with_video(Ws *ws, WsLineSink sink, void *context)
     if (ws_native)
         return ws_native_run(ws, sink, context, false);
 #endif
-    return ws_interp_step(ws, sink, context);
+    return ws_interp_step(ws, sink, context, false);
 }
 
 WsStep ws_step(Ws *ws)
@@ -1297,5 +1305,5 @@ WsStep ws_step(Ws *ws)
     if (ws_native)
         return ws_native_run(ws, NULL, NULL, true);
 #endif
-    return ws_interp_step(ws, NULL, NULL);
+    return ws_interp_step(ws, NULL, NULL, false);
 }

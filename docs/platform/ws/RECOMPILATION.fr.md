@@ -154,12 +154,18 @@ il vise la vitesse et un résultat juste à l'oreille et à l'œil, pas au cycle
   compris ; les interruptions du jeu (HBlank, VBlank, timers) sont alors
   servies. La voix logicielle, le DMA sonore et les tables d'onde sont donc
   cadencés ligne par ligne par les évènements de la machine.
-- **Filet.** Une boucle qu'aucune attente ne reconnaît dépense une unité par
-  retour en arrière, et chaque entrée de région aussi ; toutes les
-  `WS_GEN_FUEL` (4096) unités, une ligne passe. Le jeu ne peut pas se bloquer.
-- **Raccourcis.** Ports constants en accès directs (la région continue après
-  un port sans effet sur l'aiguilleur), `REP MOVS` et `REP STOS` en boucles C,
-  mêmes régions et retours locaux de `CALL` que le fidèle.
+- **Budget de secours.** Les retours en arrière et les passages ordinaires
+  par le répartiteur dépensent un budget de 4096 unités (`WS_GEN_FUEL`).
+  Son épuisement force une attente pour faire progresser les périphériques.
+  Chaque attente du portage et chaque période de sommeil effectif en `HLT`
+  renouvelle ce budget. Une boucle sans attente reconnue reste bornée entre
+  deux avances du temps.
+- **Raccourcis.** Ports constants en accès directs, mêmes régions et retours
+  locaux de `CALL` que le fidèle. `MOVS` et `STOS` se traduisent en C avec
+  ou sans `REP`. Sans répétition, un repli ordinaire faute d'entrée native
+  exécute aussi le transfert sans avancer la vidéo. Le pas à pas, les
+  observateurs et les instructions sous protection d'interruption gardent
+  le temps de l'interpréteur.
 
 **Ce que le portage ne rend pas.** L'instant d'une écriture à l'intérieur
 d'une ligne ; les trames en retard du jeu d'origine (le calcul ne prend pas de
