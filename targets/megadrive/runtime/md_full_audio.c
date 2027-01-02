@@ -32,6 +32,13 @@
 #ifndef MD_Z80_BUS_WAIT
 #define MD_Z80_BUS_WAIT 3u
 #endif
+/* Gens charges no wait for these accesses: its film profile turns them off
+ * (DP_MD_GENS_Z80NOWAIT), else the sound driver drifts and the film with it. */
+static unsigned bus_wait(void) {
+    static int w = -1;
+    if (w < 0) w = getenv("DP_MD_GENS_Z80NOWAIT") ? 0 : (int)MD_Z80_BUS_WAIT;
+    return (unsigned)w;
+}
 /* One clock for every sound part: the master clock (NTSC or PAL). The 68000 and the
  * YM2612 run at master/7, the Z80 and the PSG at master/15. The YM2612 makes
  * one sample every 144 of its clocks, the PSG ticks every 16 of its own.
@@ -409,7 +416,7 @@ static uint8_t sound_load(MdFull *m, uint16_t addr, uint64_t at) {
 
 static uint8_t zread(void *user, uint16_t addr) {
     MdFull *m = (MdFull *)user;
-    if (addr >= 0x8000u || (addr >= 0x7f00u && addr < 0x8000u)) m->sound_cpu.cycles += MD_Z80_BUS_WAIT;
+    if (addr >= 0x8000u || (addr >= 0x7f00u && addr < 0x8000u)) m->sound_cpu.cycles += bus_wait();
     if (addr >= 0x8000u) {
         const uint32_t a = (m->z80_bank | (addr & 0x7fffu)) & 0xffffffu;
         const uint32_t at = md_rom_at(m, a);
@@ -426,7 +433,7 @@ static uint8_t zread(void *user, uint16_t addr) {
 }
 static void zwrite(void *user, uint16_t addr, uint8_t value) {
     MdFull *m = (MdFull *)user;
-    if (addr >= 0x8000u || (addr >= 0x7f00u && addr < 0x8000u)) m->sound_cpu.cycles += MD_Z80_BUS_WAIT;
+    if (addr >= 0x8000u || (addr >= 0x7f00u && addr < 0x8000u)) m->sound_cpu.cycles += bus_wait();
     if (addr >= 0x8000u) {
         const uint32_t a = (m->z80_bank | (addr & 0x7fffu)) & 0xffffffu;
         if (a >= 0xff0000u) m->ram[a & 0xffffu] = value;
