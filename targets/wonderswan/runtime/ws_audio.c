@@ -231,7 +231,13 @@ static void audio_run(Ws *ws, unsigned clocks)
     WsAudio *audio = &ws->audio;
     while (clocks) {
         unsigned chunk = 128 - audio->sample_clock;
-        if (chunk > clocks)
+        // Only a sink or a PCM latch observes individual sample boundaries.
+        // Sweep and DMA events still split the interval below.
+        bool sampling = audio->sink != 0 || clocks > UINT16_MAX;
+#if WS_ENABLE_COLOR
+        sampling |= (ws->video_mode & audio->pcm_control & 0x80) != 0;
+#endif
+        if (!sampling || chunk > clocks)
             chunk = clocks;
 #if WS_ENABLE_COLOR
         bool dma_active = (ws->video_mode & 0x80) && (audio->dma_control & 0x80);
@@ -260,6 +266,10 @@ static void audio_run(Ws *ws, unsigned clocks)
                 sound_dma_transfer(ws);
         }
 #endif
+        if (!sampling) {
+            audio->sample_clock = (audio->sample_clock + chunk) & 127;
+            continue;
+        }
         audio->sample_clock += chunk;
         if (audio->sample_clock == 128) {
             audio->sample_clock = 0;
