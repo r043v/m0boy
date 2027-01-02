@@ -228,8 +228,22 @@ void snes_apu_sync(void) {
     apu_sync_master_to(apu_master_now(&machine.cpu, 0));
 }
 
+/* master clocks; 36 was enough on the case that needed it */
+#define SNES_PORT_WRITE_LEAD 72u
+
 static void snes_apu_sync_access(int write) {
     if (machine.s9x_idle_skip) { snes_apu_compat_run(apu_compat_cpu_clock(), 0); return; }
+#ifdef SNES_PORT
+    /* The port's CPU clock is not exact: a command written right after the
+     * driver's echo can land before the driver clears its input ports ($F1),
+     * which drops it (Illusion of Time hangs on the next upload).  Let the
+     * S-SMP run a little ahead of every CPU write.  Nothing accumulates: the
+     * later syncs find it already there. */
+    if (write) {
+        apu_sync_master_to(apu_master_now(&machine.cpu, write) + SNES_PORT_WRITE_LEAD);
+        return;
+    }
+#endif
     apu_sync_master_to(apu_master_now(&machine.cpu, write));
 }
 
