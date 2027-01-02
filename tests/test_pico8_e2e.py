@@ -52,8 +52,9 @@ if msg then twice=1 else again=2 end
 early=function() return after end
 seen=early()
 after=7
+label="only here"
 function check_globals()
- return shared()==1 and before==nil and late==5 and again==2 and seen==nil and after==7
+ return shared()==1 and before==nil and late==5 and again==2 and seen==nil and after==7 and label=="only here"
 end
 function _init()
  for i=1,12 do make(i*8,i*3,i%15+1) end

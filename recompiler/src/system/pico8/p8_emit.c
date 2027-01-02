@@ -1337,7 +1337,11 @@ static void find_rom_globals(Emitter *e)
             if (!before[b] && b != at) continue;
             for (uint32_t m = e->ir->block[b].first; m && m != n; m = INS(m).next) observed |= may_observe(e, m, g);
         }
-        if (!observed) g->rom = n;
+        if (!observed) {
+            g->rom = n;
+            /* the strings are declared before the globals that name them */
+            if (value->op == P8I_STRING) node_string(e, value->a);
+        }
     }
 done:
     e->function = 0;
