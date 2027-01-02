@@ -724,9 +724,13 @@ void p8_gc_between_frames(void) {
 #define ROOTED(root, expr) ({ Val *save_ = p8_top; if (p8_top < STACK_END) *p8_top++ = (root); __typeof__(expr) r_ = (expr); p8_top = save_; r_; })
 
 /* --------------------------------------------------------------- strings */
+/* FNV-1a over at most 32 to 64 bytes spread along the text, as Lua samples long
+ * strings: equality compares the text.  The compiler hashes the strings it puts
+ * in ROM the same way. */
 uint32_t p8_str_hash(const char *s, size_t len) {
     uint32_t h = 2166136261u;
-    while (len--) h = (h ^ (uint8_t)*s++) * 16777619u;
+    for (size_t i = 0, step = (len >> 5) ? len >> 5 : 1; i < len; i += step)
+        h = (h ^ (uint8_t)s[i]) * 16777619u;
     return h;
 }
 

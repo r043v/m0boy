@@ -2107,7 +2107,9 @@ static void emit_str(Emitter *e, const char *chars, const char *object, uint32_t
                      const char *s, size_t length)
 {
     uint32_t hash = 2166136261u;
-    for (size_t i = 0; i < length; ++i) hash = (hash ^ (uint8_t)s[i]) * 16777619u;
+    /* p8_str_hash of the runtime */
+    for (size_t i = 0, step = (length >> 5) ? length >> 5 : 1; i < length; i += step)
+        hash = (hash ^ (uint8_t)s[i]) * 16777619u;
     E("static const char %s%u[] = ", chars, id);
     c_string(e->out, s, length);
     E(";\nstatic const Str %s%u = { %s%u, 0x%xu, %zu };\n", object, id, chars, id, hash, length);

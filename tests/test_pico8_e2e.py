@@ -53,6 +53,13 @@ early=function() return after end
 seen=early()
 after=7
 label="only here"
+-- a long string built at run time finds the key its literal makes
+wall={["01234567890123456789012345678901234567890123456789012345678901234567890123456789"]=3}
+function check_wall()
+ local s=""
+ for i=1,8 do s..="0123456789" end
+ return wall[s]==3 and wall[s.."x"]==nil
+end
 function check_globals()
  return shared()==1 and before==nil and late==5 and again==2 and seen==nil and after==7 and label=="only here"
 end
@@ -62,6 +69,7 @@ function _init()
  -- methods: any wrong answer changes the picture
  if not check_methods() then msg="bad" end
  if not check_globals() then msg="bad" end
+ if not check_wall() then msg="bad" end
  if tostr(-1.5,1)~="0xfffe.8000" or tostr(3.25,3)~="0x00034000" or
     tostr(-32768,2)~="-2147483648" or tostr(nil)..tostr({})~="[nil][table]" then msg="bad" end
 end
