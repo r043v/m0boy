@@ -242,3 +242,37 @@ L'hôte généré sait jouer en éclaireur (`host/dos_scout.c`, protocole `m0_tr
 sous tension, touches aléatoires, têtes interprétées envoyées en couverture v1. Il ne charge aucun état : la machine
 DOS de deepeel n'en enregistre pas. `M0_SCOUT_ROM` donne le chemin du programme, pour les fichiers voisins.
 `IRET` reste à l'interpréteur.
+
+## EMS, XMS et timer en mode protégé (2 janvier 2027)
+
+`targets/dos/runtime/dos_memext.c` sert les programmes en mode réel, dans l'hôte généré comme dans deepeel :
+
+- **EMS** (`INT 67h`, fonctions `40h`-`48h`, `4Bh`, `4Ch`), cadre de pages en `E000h`, signature `EMMXXXX0` ;
+- **XMS** (`INT 2Fh` `4300h`/`4310h`, fonctions `00h`, `03h`-`0Bh`, `0Eh`-`10h`) ;
+- réserve de 2 Mio, moitié EMS, moitié XMS, identique dans tous les hôtes. Les pages EMS sont recopiées dans le cadre
+  à chaque changement de correspondance.
+
+**Timer en mode protégé (LE).** `INT 8` et `INT 1Ch` sont livrés aux gestionnaires posés par `INT 21h` `25h`, avec
+chaînage vers l'ancien (deux relais écrits en `0580h` et `0587h`). Les ports `$40` et `$43` sont acceptés. Comme en
+mode réel, une nouvelle valeur du PIT prend effet à l'échéance suivante : la première période reste celle par défaut
+(65536 ticks, environ un million d'instructions).
+
+Restent dehors : canaux PIT 1 et 2, lecture des ports `$40`-`$43`, EMS et XMS pour un programme en mode protégé.
+
+La capture (`--capture`) d'un programme en mode réel écrit désormais le bloc CPU dans la disposition de deepeel
+(quatorze mots), après l'interruption éventuelle ; `deepeel desync` compare les deux côtés.
+
+Tests : `dos_real` (`memext`, `le_timer` : natif égal à `--interp`) et, côté deepeel, `tests/dos_desync.py`.
+
+## Sortie console et essai d'un programme compacté (2 janvier 2027)
+
+Ni l'hôte généré ni deepeel ne servaient `INT 21h` `02h`, `09h` et `40h` (sorties standard et erreur) : un programme
+qui affiche un message s'arrêtait. `dos_console.h` les écrit comme le téléscripteur du BIOS dans l'écran texte
+(curseur en `0040:0050`, défilement) ; le passage en mode 3 efface l'écran. En mode 13h rien n'est dessiné.
+
+Essai avec UPX 5.2.0 (paquet Arch à la signature vérifiée), hors dépôt : un COM et un EXE MZ écrits pour l'essai
+(détournement d'`INT 1Ch`, écran texte, somme sur une table, message), compactés `--8086` à environ 4 % de leur
+taille. Couverture de `deepeel dos explore` puis `M0_RAMCODE` : 113 et 147 têtes en RAM traduites, 4 et 5 restent
+interprétées ; natif égal à `--interp` à sept budgets, jusqu'à la fin du programme. Ce n'est pas un programme du
+commerce, et LZEXE, PKLITE et EXEPACK n'ont pas été essayés.
+

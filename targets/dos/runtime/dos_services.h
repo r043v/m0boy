@@ -5,6 +5,7 @@
 #include "dos_le.h"
 #include "dos_mz.h"
 #include "dos_stk.h"
+#include "dos_memext.h"
 
 enum { DOS_MEMORY_BLOCKS = 128, DOS_FILES = 16 };
 
@@ -41,6 +42,7 @@ typedef struct {
     bool real_mode;          /* MZ/COM: IVT and paragraph services */
     uint16_t dta_segment, dta_offset;
     struct { uint16_t segment, paragraphs; } blocks[32]; /* real-mode arena, one MCB paragraph apart */
+    DosMemext memext; /* EMS and XMS, real mode; the host starts it if its RAM has room for a pool */
 } DosServices;
 
 bool dos_services_start(DosServices *services, DosX86 *cpu, uint8_t *ram, uint32_t ram_size, const DosLeEntry *entry, const char *path);
@@ -56,7 +58,7 @@ enum {
 bool dos_services_key(const DosX86Bus *bus, DosX86 *cpu, uint8_t scan_code);
 void dos_services_mouse(DosServices *services, uint16_t x, uint16_t y, uint16_t buttons);
 void dos_services_clock(const DosX86Bus *bus, const DosX86 *cpu);
-/* IRQ0 for a real-mode program that installed an INT 08h or INT 1Ch handler.  Hosts call it between slices and
+/* IRQ0 for a program that installed an INT 08h or INT 1Ch handler, in real or protected mode.  Hosts call it between slices and
  * never run past dos_services_timer_slice, so native and --interp take it at the same instruction. */
 void dos_services_timer(const DosX86Bus *bus, DosX86 *cpu);
 /* The default INT 08h and INT 1Ch handlers of a real-mode machine, and whether a program replaced one. */

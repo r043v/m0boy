@@ -46,6 +46,7 @@ endif()
 add_library(m0boy_dos_runtime STATIC
     targets/dos/runtime/dos_x86.c
     targets/dos/runtime/dos_services.c
+    targets/dos/runtime/dos_memext.c
     targets/dos/runtime/dos_stk.c
     targets/dos/runtime/dos_assets.c
     targets/dos/runtime/dos_le.c)

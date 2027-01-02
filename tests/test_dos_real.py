@@ -20,6 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_dos_random import ENV, run, summary  # noqa: E402
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from dos_fixture import Asm, build_le  # noqa: E402
+
+
 def program(org: int, mz: bool):
     code = bytearray()
 
@@ -248,6 +252,129 @@ def edges(cli, work):
         print(f"{name}: ok ({m.group(1)} translated, {full[0]} steps)")
 
 
+def memext_program():
+    """A COM that detects EMS and XMS, pages expanded memory through the frame and moves blocks to extended
+    memory and back; the results lie at 600h."""
+    code = bytearray()
+
+    def emit(hexa):
+        code.extend(bytes.fromhex(hexa))
+
+    emit("b86735 cd21 26a10a00 a30006")            # INT 67h vector segment:000A
+    emit("b441 cd67 891e0206")                     # page frame
+    emit("b443 bb0200 cd67 89160406")              # two pages
+    emit("b80044 31db cd67 8e060206 26c70600001111")
+    emit("b80044 bb0100 cd67 26c70600002222")
+    emit("b80044 31db cd67 26a10000 a30606")       # page 0 is back
+    emit("b80144 bb0100 cd67 26a10040 a30806")     # page 1 in the second window
+    emit("b445 cd67 88260a06")
+    emit("b80043 cd2f a20b06 b81043 cd2f 891e1006 8c061206")
+    emit("b409 ba4000 ff1e1006 a31406 89161606")   # 64 KiB of extended memory
+    emit("c70640060010 c70642060000 c70644060000 c70646060001 8c1e4806")
+    emit("89164a06 c7064c060002 c7064e060000 b40b be4006 ff1e1006 a31806")
+    emit("8b161606 89164406 c70646060002 c70648060000")
+    emit("c7064a060000 c7064c060020 8c1e4e06 b40b be4006 ff1e1006 a31a06")
+    emit("b408 ff1e1006 89161c06")
+    emit("8b161606 b40a ff1e1006 a31e06 b8004c cd21")
+    return bytes(code)
+
+
+def memext(cli, work):
+    root = work / "memext"
+    root.mkdir()
+    exe = root / "MEM.COM"
+    exe.write_bytes(memext_program())
+    os.chdir(root)
+    _, plain = build(cli, root / "plain", exe)
+    cov = root / "mem.cov"
+    full = summary(run(plain, "--steps", 100000, env=dict(ENV, M0_COVERAGE=str(cov))))
+    assert full[3] != "0" and int(full[0]) < 100000, full
+    out, native = build(cli, root / "native", exe, "--coverage", cov)
+    assert int(re.search(r"instructions:\s+(\d+) translated", out).group(1)) > 40, out
+    for steps in (3, 9, 31, 47, 61, 100000):
+        ram_n, ram_i = root / f"n{steps}.ram", root / f"i{steps}.ram"
+        out_n = run(native, "--steps", steps, "--ram-dump", ram_n)
+        out_i = run(native, "--steps", steps, "--interp", "--ram-dump", ram_i)
+        assert summary(out_n) == summary(out_i), (steps, out_n, out_i)
+        assert ram_n.read_bytes() == ram_i.read_bytes(), f"memext steps {steps}: RAM differs"
+    ram = (root / "i100000.ram").read_bytes()
+    word = lambda at: struct.unpack_from("<H", ram, 0x10000 + at)[0]
+    got = [word(at) for at in (0x600, 0x602, 0x606, 0x608, 0x614, 0x618, 0x61a, 0x61c, 0x61e)]
+    assert got == [0x4D45, 0xE000, 0x1111, 0x2222, 1, 1, 1, 960, 1], got      # 1 MiB of XMS less 64 KiB
+    assert ram[0x10000 + 0x60a] == 0 and ram[0x10000 + 0x60b] == 0x80
+    size = len(memext_program())
+    assert ram[0x12000:0x12000 + size] == memext_program(), "moved to extended memory and back"
+    print("MEM.COM: ok")
+
+
+def le_timer_program():
+    """A protected-mode (LE) program that hooks INT 08h, sets the PIT, waits for five ticks, chains every
+    other one to the old handler, then restores the vector; the count lies at 20000h."""
+    a = Asm(0x10000)
+    count, old = 0x20000, 0x20004                   # the old vector: offset, then selector
+    a.e(0xB8, a.u32(0x3508), 0xCD, 0x21)            # ES:EBX = old INT 08h
+    a.e(0x89, 0x1D, a.u32(old))
+    a.e(0x8C, 0x05, a.u32(old + 4))
+    a.e(0x1E)                                       # push ds
+    a.e(0x0E)                                       # push cs
+    a.e(0x1F)                                       # pop ds
+    a.abs_imm = len(a.b) + 1
+    a.e(0xBA, a.u32(0))                             # mov edx,handler (patched below)
+    a.e(0xB8, a.u32(0x2508), 0xCD, 0x21)
+    a.e(0x1F)                                       # pop ds
+    a.e(0xB0, 0x36, 0xE6, 0x43)
+    a.e(0xB0, 0x00, 0xE6, 0x40)
+    a.e(0xB0, 0x08, 0xE6, 0x40)                     # reload 0800h
+    a.e(0xFB)
+    a.label("wait")
+    a.e(0x80, 0x3D, a.u32(count), 0x05)
+    a.rel8(0x72, "wait")
+    a.e(0xFA)
+    a.e(0x1E)
+    a.e(0x8B, 0x15, a.u32(old))                     # mov edx,[old]
+    a.e(0x8E, 0x1D, a.u32(old + 4))                 # mov ds,[old+4]
+    a.e(0xB8, a.u32(0x2508), 0xCD, 0x21)
+    a.e(0x1F)
+    a.e(0xB8, a.u32(0x4C00), 0xCD, 0x21)
+    handler = a.here()
+    a.e(0x50)
+    a.e(0xFF, 0x05, a.u32(count))
+    a.e(0xF6, 0x05, a.u32(count), 0x01)
+    a.rel8(0x75, "chain")
+    a.e(0xB0, 0x20, 0xE6, 0x20)
+    a.e(0x58)
+    a.e(0xCF)
+    a.label("chain")
+    a.e(0x58)
+    a.e(0xFF, 0x2D, a.u32(old))                     # jmp far [old]
+    code = bytearray(a.resolve())
+    code[a.abs_imm:a.abs_imm + 4] = struct.pack("<I", handler)
+    return build_le(bytes(code)), sorted(set(0x300 + at - 0x10000 for at in a.starts))
+
+
+def le_timer(cli, work):
+    root = work / "letimer"
+    root.mkdir()
+    exe = root / "TICK.EXE"
+    exe.write_bytes(le_timer_program()[0])
+    os.chdir(root)
+    _, plain = build(cli, root / "plain", exe)
+    cov = root / "tick.cov"
+    # the first expiry keeps the BIOS period (about 1,009,000 instructions); then one every 31,500
+    full = summary(run(plain, "--steps", 2000000, env=dict(ENV, M0_COVERAGE=str(cov))))
+    assert full[3] != "0" and 1100000 < int(full[0]) < 2000000, full
+    out, native = build(cli, root / "native", exe, "--coverage", cov)
+    assert int(re.search(r"instructions:\s+(\d+) translated", out).group(1)) > 25, out
+    for steps in (1000, 1009000, 1010000, 1041000, 1100000, 2000000):
+        ram_n, ram_i = root / f"n{steps}.ram", root / f"i{steps}.ram"
+        out_n = run(native, "--steps", steps, "--ram-dump", ram_n)
+        out_i = run(native, "--steps", steps, "--interp", "--ram-dump", ram_i)
+        assert summary(out_n) == summary(out_i), (steps, out_n, out_i)
+        assert ram_n.read_bytes() == ram_i.read_bytes(), f"le timer steps {steps}: RAM differs"
+    assert (root / "i2000000.ram").read_bytes()[0x20000] == 5
+    print("TICK.EXE: ok")
+
+
 def build(cli, project, exe, *extra):
     out = run(cli, exe, "--system", "dos", "--target", "desktop", "--output-prefix", "real",
               "-o", project, *extra)
@@ -265,6 +392,8 @@ def main():
         packed(cli, work)
         timer(cli, work)
         edges(cli, work)
+        memext(cli, work)
+        le_timer(cli, work)
         for name, data in (("REAL.COM", program(0x100, False)[0]), ("REAL.EXE", build_mz())):
             root = work / name.replace(".", "_")
             root.mkdir()

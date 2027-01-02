@@ -73,17 +73,27 @@ static void put_le(FILE *f, uint32_t value, unsigned bytes) {
     for (unsigned i = 0; i < bytes; ++i) fputc((int)((value >> (8 * i)) & 0xff), f);
 }
 
-static void capture_frame(FILE *f, uint32_t step, const DosX86 *cpu, const uint8_t *ram) {
+/* The CPU block is laid out as deepeel's machine declares it: for a real-mode program the fourteen words
+ * ax cx dx bx sp bp si di ip cs ds es ss flags, otherwise the 32-bit registers. */
+static void capture_frame(FILE *f, uint32_t step, const DosX86 *cpu, const uint8_t *ram, bool real_mode) {
     static const unsigned selectors[6] = { X86_ES, X86_CS, X86_SS, X86_DS, X86_FS, X86_GS };
-    const uint32_t cpu_bytes = 8 * 4 + 4 + 4 + 6 * 2;
+    static const unsigned real[4] = { X86_CS, X86_DS, X86_ES, X86_SS };
+    const uint32_t cpu_bytes = real_mode ? 14 * 2 : 8 * 4 + 4 + 4 + 6 * 2;
     put_le(f, step, 4);
     put_le(f, 2 + (1 + 3 + 4 + cpu_bytes) + (1 + 3 + 4 + CAPTURE_RAM), 4);
     put_le(f, 2, 2);
     put_le(f, 3, 1); fputs("cpu", f); put_le(f, cpu_bytes, 4);
-    for (unsigned i = 0; i < 8; ++i) put_le(f, cpu->reg[i], 4);
-    put_le(f, cpu->eip, 4);
-    put_le(f, cpu->eflags, 4);
-    for (unsigned i = 0; i < 6; ++i) put_le(f, cpu->seg[selectors[i]].selector, 2);
+    if (real_mode) {
+        for (unsigned i = 0; i < 8; ++i) put_le(f, cpu->reg[i], 2);
+        put_le(f, cpu->eip, 2);
+        for (unsigned i = 0; i < 4; ++i) put_le(f, cpu->seg[real[i]].selector, 2);
+        put_le(f, cpu->eflags & 0x0fd7, 2);
+    } else {
+        for (unsigned i = 0; i < 8; ++i) put_le(f, cpu->reg[i], 4);
+        put_le(f, cpu->eip, 4);
+        put_le(f, cpu->eflags, 4);
+        for (unsigned i = 0; i < 6; ++i) put_le(f, cpu->seg[selectors[i]].selector, 2);
+    }
     put_le(f, 3, 1); fputs("ram", f); put_le(f, CAPTURE_RAM, 4);
     fwrite(ram, 1, CAPTURE_RAM, f);
 }
@@ -208,6 +218,7 @@ int main(int argc, char **argv) {
         }
         for (uint32_t i = 0; i < mz.load_size; ++i) source[DOS_MZ_BASE + i] = mz.file_base + i;
         dos_services_start_real(&services, &cpu, ram, &mz, dos_program_name);
+        dos_memext_start(&services.memext, ram, DOS_MEMEXT_POOL_SIZE);
     }
     /* a scout is told where the program it was built from lies, for the files beside it */
     const char *scout_rom = dos_scouting() ? getenv("M0_SCOUT_ROM") : NULL;
@@ -259,11 +270,11 @@ int main(int argc, char **argv) {
     }
 #endif
     while (step < steps && result == DOS_X86_OK) {
+        dos_services_timer(&bus, &cpu); /* first: a capture sees the interrupt taken, as the explorer does */
         if (capture && step >= capture_at) {
-            capture_frame(capture, (uint32_t)step + 1, &cpu, ram); /* frames count from 1 */
+            capture_frame(capture, (uint32_t)step + 1, &cpu, ram, services.real_mode); /* frames count from 1 */
             capture_at = step + capture_every;
         }
-        dos_services_timer(&bus, &cpu);
 #ifdef DOS_GEN_NATIVE
         if (dos_native && !cpu.halted) {
             uint64_t ran = 0;
