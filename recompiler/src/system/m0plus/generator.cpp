@@ -374,7 +374,7 @@ bool write_native_pages(const fs::path& source,
                         line << "if (hw) { m->r[15] = 0x" << info.target << "u; goto out_hw; } goto L_" << info.target << ";";
                     else if (info.kind == 1) line << "m->r[15] = 0x" << info.target << "u; goto out_norm;";
                     else line << "if (bt >= 0xfffffff0u) { m->cycles += c; c = 0; } m->r[15] = 0x" << next
-                              << "u; M0_STORE(); m0_native_branch(m, bt); M0_LOAD(); if (m->fault || bt >= 0xfffffff0u) hw = 1; goto out_norm;";
+                              << "u; M0_STORE(); m0_native_branch(m, bt); M0_LOAD(); if (m->fault || bt >= 0xfffffff0u) hw = 1; goto out_hw;";
                     line << " }\n";
                 }
                 if (reaches_machine(e)) line << "if (hw) { m->r[15] = 0x" << next << "u; goto out_hw; }\n";

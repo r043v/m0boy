@@ -755,6 +755,7 @@ void samd21_frame(Samd21 *b, int (*native_step)(M0Cpu *)) {
     m0_dac_frame(&b->audio, b->m.cpu.cycles);
     uint64_t end = b->frame_end;
     while (b->m.cpu.cycles < end && !cpu->fault) {
+        if (b->sync_hook) b->sync_hook(b);
         if (b->step_hook) {
             uint32_t pc = cpu->r[15], c0 = cpu->cycles;
             if (b->mmio) b->mmio->pc = pc;

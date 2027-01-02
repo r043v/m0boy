@@ -74,6 +74,7 @@ struct Samd21 {
     uint32_t nvm_addr, nvm_ctrlb, flash_writes;
     /* profile: per-instruction hook (interpreter run) and the MMIO table */
     void (*step_hook)(void *ctx, uint32_t pc, uint32_t cycles);
+    void (*sync_hook)(struct Samd21 *); /* before each instruction or translated chain */
     void *hook_ctx;
     struct Samd21Mmio *mmio;
     /* poll-loop skipping */

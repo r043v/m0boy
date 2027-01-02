@@ -162,6 +162,20 @@ static void scout(uint8_t *flash) {
     }
 }
 
+/* M0BOY_SYNC_LOG=file, M0BOY_SYNC_FRAMES=FIRST-LAST: one `sp <clock> <pc>` line
+ * and the registers before each instruction (--interp) or translated chain, for
+ * `deepeel desync syncpoints interp.log native.log` */
+static FILE *sync_log;
+static int sync_first, sync_last = 1 << 30, sync_frame;
+static void sync_point(Samd21 *b)
+{
+    const M0Cpu *c = &b->m.cpu;
+    if (sync_frame < sync_first || sync_frame > sync_last) return;
+    fprintf(sync_log, "sp %llu %x\n", (unsigned long long)c->cycles, (unsigned)c->r[15]);
+    for (int i = 0; i < 15; i++) fprintf(sync_log, "%x ", (unsigned)c->r[i]);
+    fprintf(sync_log, "nzcv=%d%d%d%d\n", c->n, c->z, c->c, c->v);
+}
+
 int main(int argc, char **argv) {
     int frames = -1, interp = 0, window = 0, keep_window = 0;
     const char *ppm = 0, *wav = 0, *input = 0, *profile = 0;
@@ -188,8 +202,13 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "usage: %s [--frames N] [--window] [--ppm f] [--wav f] [--input f] [--random SEED] "
                                "[--profile prefix] [--interp] [--sd card.img] [--flash save.bin] [--capture f]\n", argv[0]); return 2; }
     }
+    const char *log_path = getenv("M0BOY_SYNC_LOG"), *log_frames = getenv("M0BOY_SYNC_FRAMES");
     window = !m0_training() && (frames < 0 || keep_window);
     if (samd21_init(&board, m0_rom, m0_rom_size, 0x4000u, pixels)) { fputs("cannot start the board\n", stderr); return 1; }
+    if (log_path && (sync_log = fopen(log_path, "w"))) {
+        if (log_frames) sscanf(log_frames, "%d-%d", &sync_first, &sync_last);
+        board.sync_hook = sync_point;
+    }
     static uint8_t flash[SAMD21_FLASH_BYTES];
     memset(flash, 0xff, sizeof flash);
     memcpy(flash, m0_rom, m0_rom_size < sizeof flash ? m0_rom_size : sizeof flash);
@@ -239,6 +258,7 @@ int main(int argc, char **argv) {
         }
 #endif
         samd21_buttons(&board, pressed);
+        sync_frame = frame;
         samd21_frame(&board, interp || profile ? 0 : m0_native_step);
         if (board.m.cpu.fault) { fprintf(stderr, "CPU fault at frame %d, pc=%08x\n", frame, board.m.cpu.r[15]); break; }
         if (capture) {
