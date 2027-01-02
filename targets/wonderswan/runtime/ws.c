@@ -394,13 +394,7 @@ static uint8_t in_ports(Ws *ws, uint16_t port)
     case 0xb3: return ws_uart_read(ws, true);
     case 0xb2: return ws->irq_enable;
     case 0xb4: return ws->irq_pending;
-    case 0xb5: {
-        unsigned value = ws->key_select;
-        for (unsigned row = 0; row < 3; ++row)
-            if (value & (0x10u << row))
-                value |= (ws->keys >> (8 - row * 4)) & 15;
-        return value;
-    }
+    case 0xb5: return ws_key_port(ws);
     case 0xb7: return ws->nmi_enabled ? 0x10 : 0;
     case 0xc0: return ws->mapper_2003 ? ws->rom_linear : 0xf0 | ws->rom_linear;
     case 0xc1: return ws->sram_bank;
@@ -444,7 +438,8 @@ static void out_ports(Ws *ws, uint16_t port, uint8_t value)
         return;
     }
     if (port < sizeof(ws->display)) {
-        if (port == 0x18)
+        // Cygne has no handler for port 0x18: a write there does not move the raster.
+        if (port == 0x18 && !ws->bizhawk_timing)
             ws->line_override = true;
         if (port != 2 && !(port == 0x16 && ws_legacy_cygne(ws)))
             ws->display[port] = value;
@@ -484,7 +479,10 @@ static void out_ports(Ws *ws, uint16_t port, uint8_t value)
         ws_uart_refresh_irq(ws);
         ws_rtc_refresh_irq(ws);
         break;
-    case 0xb5: ws->key_select = value & 0x70; break;
+    case 0xb5:
+        ws->key_select = value & 0x70;
+        ws->key_latch = ws_key_lines(ws);
+        break;
     case 0xb7: ws->nmi_enabled = (value & 0x10) != 0; break;
     case 0xc0: ws_map_linear(ws, value); break;
     case 0xc1: ws_map_bank(ws, 1, (ws->sram_bank & 0x300) | value); break;

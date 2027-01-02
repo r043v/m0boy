@@ -376,10 +376,9 @@ static unsigned string_step(Ws *ws, unsigned op, const uint16_t *segment,
     // A rep runs to completion in one step. BizHawk's core executes it inside
     // 128/96/32-clock execute slices: each slice pays a 5-clock prologue (two
     // more per restart when a segment prefix is replayed) and its iterations,
-    // then rewinds to the opcode when the slice budget runs out — the iteration
-    // that overruns is executed again in the next slice, so its clocks are paid
-    // twice. The video clock is charged chunk by chunk so line events keep
-    // firing between iterations, exactly as they do between plain instructions.
+    // then rewinds to the opcode when the slice budget runs out. The video
+    // clock is charged chunk by chunk so line events keep firing between
+    // iterations, exactly as they do between plain instructions.
 #if WS_ENABLE_BIZHAWK_TIMING
     bool bizhawk_timing = ws->bizhawk_timing;
 #else
@@ -397,36 +396,37 @@ static unsigned string_step(Ws *ws, unsigned op, const uint16_t *segment,
         return clocks;
     }
     unsigned logical = ws->reg[1];
+    // Cygne runs a line as 128 + 96 + 32 clocks; before BizHawk 2.5 as 224 + 32.
+    const unsigned first_slice = ws_legacy_cygne(ws) ? 224 : 128;
+    // `budget` is Cygne's cycle counter: the slice is chosen before the
+    // prologue, and an overrun is carried into the next slices.
+    const unsigned position = ws->line_clock % 256;
+    unsigned slice = position < first_slice ? 0 : position < 224 ? 1 : 2;
+    long budget = (long)(slice == 0 ? first_slice : slice == 1 ? 224 : 256)
+                  - position - entry;
     ws_video_clock(ws, entry, sink, context);
-    unsigned position = ws->line_clock;
-    unsigned off = position % 256;
-    unsigned slice_end = off < 128 ? 128 : off < 224 ? 224 : 256;
-    long budget = (long)slice_end - position;
-    unsigned slices = 1, bodies = 0;
     for (unsigned done = 0; done < logical; ) {
         source = ws_address(segment ? *segment : ws->ds, ws->reg[6]);
         destination = ws_address(ws->es, ws->reg[7]);
         string_iteration(ws, op, word, delta, source, destination);
         ++done;
         --ws->reg[1];
-        ++bodies;
         ws_video_clock(ws, rate, sink, context);
-        position = ws->line_clock;
         if (compare && ((ws->flags & ZF) != 0) != (repeat == 0xf3))
             return 0; // already charged chunk by chunk
         if (done >= logical)
             break;
         budget -= rate;
         if (budget < 0) {
-            // Out of slice budget: the iteration just executed is redone in a
-            // fresh slice, paying its clocks and the prologue a second time.
-            ++bodies;
-            ++slices;
+            // Out of slice budget: the instruction rewinds and the next
+            // slice pays the prologue again.
+            do {
+                slice = (slice + 1) % 3;
+                budget += slice == 0 ? first_slice
+                          : slice == 1 ? 224 - first_slice : 32;
+            } while (budget <= 0);
+            budget -= entry;
             ws_video_clock(ws, entry, sink, context);
-            position = ws->line_clock;
-            off = position % 256;
-            slice_end = off < 128 ? 128 : off < 224 ? 224 : 256;
-            budget = (long)slice_end - position;
         }
     }
     return 0; // already charged chunk by chunk
@@ -443,6 +443,18 @@ static WS_INLINE unsigned pop(Ws *ws)
     unsigned value = read_mem(ws, ws_address(ws->ss, ws->reg[4]), true);
     ws->reg[4] += 2;
     return value;
+}
+
+// Clocks of a hardware interrupt entry: Cygne (every BizHawk release) charges 32.
+static unsigned irq_entry_clocks(const Ws *ws)
+{
+#if WS_ENABLE_BIZHAWK_TIMING
+    if (ws->bizhawk_timing)
+        return 32;
+#else
+    (void)ws;
+#endif
+    return 2;
 }
 
 static void interrupt(Ws *ws, unsigned vector)
@@ -631,7 +643,7 @@ static WS_INLINE int exec_op(Ws *ws, const unsigned op, const uint16_t *segment,
         unsigned value = read_operand(ws, operand, word);
         write_operand(ws, operand, word, read_reg(ws, reg, word));
         write_reg(ws, reg, word, value);
-        clocks = operand.mode == 3 ? 5 : 3;
+        clocks = operand.mode == 3 ? 3 : 5;
         break;
     }
     case 0x8d: case 0xc4: case 0xc5: {
@@ -688,7 +700,7 @@ static WS_INLINE int exec_op(Ws *ws, const unsigned op, const uint16_t *segment,
             clocks = 1;
         else if (op == 0x8e)
             clocks = operand.mode == 3 ? 2 : 3;
-        else if ((op & 2) || op == 0x84 || op == 0x85 || (op >= 0x38 && op <= 0x3b))
+        else if ((op < 0x40 && (op & 2)) || op == 0x84 || op == 0x85 || (op >= 0x38 && op <= 0x3b))
             clocks = operand.mode == 3 ? 1 : 2;
         else
             clocks = operand.mode == 3 ? 1 : 3;
@@ -806,7 +818,7 @@ static WS_INLINE int exec_op(Ws *ws, const unsigned op, const uint16_t *segment,
         ws->ip = pop(ws);
         ws->cs = pop(ws);
         ws->flags = (pop(ws) & FLAGS_WRITABLE) | FLAGS_FIXED;
-        clocks = 10;
+        clocks = 13;
         break;
     case 0xc2: case 0xc3: case 0xca: case 0xcb: {
         unsigned discard = (op & 1) ? 0 : fetch_word(ws);
@@ -814,7 +826,7 @@ static WS_INLINE int exec_op(Ws *ws, const unsigned op, const uint16_t *segment,
         if (op & 8)
             ws->cs = pop(ws);
         ws->reg[4] += discard;
-        clocks = (op & 8) ? 8 : 6;
+        clocks = (op & 8) ? ((op & 1) ? 8 : 9) : 6;
         break;
     }
     case 0xd0: case 0xd1: case 0xd2: case 0xd3:
@@ -950,7 +962,7 @@ static WS_INLINE int exec_op(Ws *ws, const unsigned op, const uint16_t *segment,
         } else if (operation == 0)
             clocks = operand.mode == 3 ? 1 : 2;
         else
-            clocks = 3;
+            clocks = operand.mode == 3 ? 1 : 3;
         break;
     }
     case 0xfe: case 0xff: {
@@ -1046,8 +1058,9 @@ static WS_INLINE int exec_op(Ws *ws, const unsigned op, const uint16_t *segment,
 
 static WsStep ws_interp_step(Ws *ws, WsLineSink sink, void *context)
 {
-    bool shadow = ws->irq_shadow;
-    bool stack_shadow = ws->stack_shadow;
+    // Cygne has no interrupt shadow (STI, MOV/POP SS, IRET): it tests before every instruction.
+    const bool shadow = ws->irq_shadow && !ws->bizhawk_timing;
+    const bool stack_shadow = ws->stack_shadow && !ws->bizhawk_timing;
     ws->irq_shadow = ws->stack_shadow = false;
     // Nothing to service on almost every instruction: one test skips it all.
     if (ws->nmi_pending | ws->halted | ((ws->irq_pending & ws->irq_enable) != 0)) {
@@ -1055,7 +1068,7 @@ static WsStep ws_interp_step(Ws *ws, WsLineSink sink, void *context)
         ws->nmi_pending = false;
         interrupt(ws, 2);
         ws->halted = false;
-        ws_video_clock(ws, 2, sink, context);
+        ws_video_clock(ws, irq_entry_clocks(ws), sink, context);
         return WS_STEP_OK;
     }
     if (!shadow && !stack_shadow && (ws->flags & IF) &&
@@ -1065,7 +1078,7 @@ static WsStep ws_interp_step(Ws *ws, WsLineSink sink, void *context)
             --source;
         interrupt(ws, ws->irq_base | source);
         ws->halted = false;
-        ws_video_clock(ws, 2, sink, context);
+        ws_video_clock(ws, irq_entry_clocks(ws), sink, context);
         return WS_STEP_OK;
     }
     // INT releases standby even when IF prevents taking the vector.

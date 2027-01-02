@@ -530,13 +530,7 @@ static WS_GEN_PORT_INLINE uint8_t ws_gen_port_in8(Ws *ws, unsigned port)
     case 0xb3: return ws_uart_read(ws, true);
     case 0xb2: return ws->irq_enable;
     case 0xb4: return ws->irq_pending;
-    case 0xb5: {
-        unsigned value = ws->key_select;
-        for (unsigned row = 0; row < 3; ++row)
-            if (value & (0x10u << row))
-                value |= (ws->keys >> (8 - row * 4)) & 15;
-        return (uint8_t)value;
-    }
+    case 0xb5: return (uint8_t)ws_key_port(ws);
     case 0xb7: return ws->nmi_enabled ? 0x10 : 0;
     case 0xc0: return ws->mapper_2003 ? ws->rom_linear : (uint8_t)(0xf0 | ws->rom_linear);
     case 0xc1: return (uint8_t)ws->sram_bank;
@@ -620,7 +614,10 @@ static WS_GEN_PORT_INLINE void ws_gen_port_out8(Ws *ws, unsigned port, uint8_t v
         ws_uart_refresh_irq(ws);
         ws_rtc_refresh_irq(ws);
         break;
-    case 0xb5: ws->key_select = (uint8_t)(value & 0x70); break;
+    case 0xb5:
+        ws->key_select = (uint8_t)(value & 0x70);
+        ws->key_latch = (uint8_t)ws_key_lines(ws);
+        break;
     case 0xb7: ws->nmi_enabled = (value & 0x10) != 0; break;
     case 0xc0: ws_map_linear(ws, value); break;
     case 0xc1: ws_map_bank(ws, 1, (ws->sram_bank & 0x300) | value); break;

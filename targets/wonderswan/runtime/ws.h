@@ -167,6 +167,7 @@ typedef struct {
     uint32_t frames;
     uint16_t keys;
     uint8_t key_select;
+    uint8_t key_latch; // key lines sampled by the last port B5 write (Cygne)
     bool mapper_2003, rom_in_sram_window;
     uint8_t gpo_direction, gpo_data, rom_linear;
     uint16_t rom_bank[2], rom_bank_mask;
@@ -231,6 +232,27 @@ uint8_t ws_read(const Ws *ws, uint32_t address);
 uint8_t ws_peek(const Ws *ws, uint32_t address);
 void ws_write(Ws *ws, uint32_t address, uint8_t value);
 void ws_set_low_battery(Ws *ws, bool low);
+// Key lines of the rows selected on port B5.
+static inline unsigned ws_key_lines(const Ws *ws)
+{
+    unsigned lines = 0;
+    for (unsigned row = 0; row < 3; ++row)
+        if (ws->key_select & (0x10u << row))
+            lines |= (ws->keys >> (8 - row * 4)) & 15;
+    return lines;
+}
+
+// Port B5 read.  Cygne latches the lines when the port is written, so keys
+// that change between the write and the read are not seen.
+static inline unsigned ws_key_port(const Ws *ws)
+{
+#if WS_ENABLE_BIZHAWK_TIMING
+    if (ws->bizhawk_timing)
+        return ws->key_select | ws->key_latch;
+#endif
+    return ws->key_select | ws_key_lines(ws);
+}
+
 void ws_set_keys(Ws *ws, uint16_t keys);
 bool ws_can_wake(const Ws *ws);
 uint8_t ws_in(Ws *ws, uint16_t port);

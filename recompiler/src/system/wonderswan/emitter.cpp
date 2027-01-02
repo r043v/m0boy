@@ -422,7 +422,7 @@ void Emitter::analyze(Ins& in) const {
     case 0x9d: clocks = 3; fw = WS_ARITH; break;
     case 0x9e: clocks = 4; fw = WS_CF | WS_PF | WS_AF | WS_ZF | WS_SF; break;
     case 0x9f: clocks = 2; fr = WS_CF | WS_PF | WS_AF | WS_ZF | WS_SF; break;
-    case 0x86: case 0x87: clocks = m3 ? 5 : 3; break;
+    case 0x86: case 0x87: clocks = m3 ? 3 : 5; break;
     case 0x8d: clocks = 1; break;
     case 0xc4: case 0xc5: clocks = 6; break;
     case 0x8f: clocks = m3 ? 1 : 3; break;
@@ -465,9 +465,9 @@ void Emitter::analyze(Ins& in) const {
     case 0xcc: clocks = 9; fr = WS_ARITH; break;
     case 0xcd: clocks = 10; fr = WS_ARITH; break;
     case 0xce: clocks = 13; fr = WS_OF | WS_ARITH; break;
-    case 0xcf: clocks = 10; fw = WS_ARITH; break;
+    case 0xcf: clocks = 13; fw = WS_ARITH; break;
     case 0xc2: case 0xc3: clocks = (op & 8) ? 8 : 6; break;
-    case 0xca: case 0xcb: clocks = 8; break;
+    case 0xca: case 0xcb: clocks = op == 0xca ? 9 : 8; break;
     case 0xd0: case 0xd1: case 0xd2: case 0xd3:
     case 0xc0: case 0xc1: {
         unsigned operation = x.reg & 7;
@@ -494,7 +494,7 @@ void Emitter::analyze(Ins& in) const {
                           : (m3 ? (operation == 6 ? 15 : 17) : (operation == 6 ? 16 : 18));
             fr = WS_ARITH;
         } else if (operation == 0) { clocks = m3 ? 1 : 2; fw = WS_ARITH; }
-        else { clocks = 3; if (operation == 3) fw = WS_ARITH; }
+        else { clocks = m3 ? 1 : 3; if (operation == 3) fw = WS_ARITH; }
         break;
     }
     case 0xfe: case 0xff: {
@@ -527,7 +527,7 @@ void Emitter::analyze(Ins& in) const {
         if (big) {
             if ((op >= 0x88 && op <= 0x8c) || op == 0xc6 || op == 0xc7) clocks = 1;
             else if (op == 0x8e) clocks = m3 ? 2 : 3;
-            else if ((op & 2) || op == 0x84 || op == 0x85 || (op >= 0x38 && op <= 0x3b))
+            else if ((op < 0x40 && (op & 2)) || op == 0x84 || op == 0x85 || (op >= 0x38 && op <= 0x3b))
                 clocks = m3 ? 1 : 2;
             else clocks = m3 ? 1 : 3;
             if (op <= 0x3d && (op & 7) <= 3) alu_flags((op >> 3) & 7);
