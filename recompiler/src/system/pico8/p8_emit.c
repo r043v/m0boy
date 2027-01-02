@@ -96,6 +96,9 @@ typedef struct {
     uint8_t *used;         /* operand count of a value, saturating at 2 */
     uint8_t *in_branch;    /* a condition written in the "if" that reads it */
     uint8_t *in_place;     /* LOAD: its one reader names the cell itself */
+    uint8_t *threaded;     /* JUMP that takes the branch of the block it enters */
+    uint32_t *placed;      /* the call whose area holds this value from the start */
+    uint32_t *place;       /* and its position there */
 
     /* the function being written */
     uint32_t function;
@@ -598,7 +601,7 @@ static void assign_slots(Emitter *e)
                     e->slot[n] = e->params + e->cells++;
                     continue;
                 }
-                if (!produces_slot(e, n)) continue;
+                if (!produces_slot(e, n) || e->placed[n]) continue;
                 value = grow(e, value, &room, g.values, sizeof *value);
                 if (e->failed) break;
                 value[g.values++] = n;
@@ -617,6 +620,10 @@ static void assign_slots(Emitter *e)
         if (!e->failed) e->area = colour(e, &g, value);
     }
     e->frame = e->area + e->extra;
+    FOR_BLOCKS(b) {
+        for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next)
+            if (e->placed[n]) e->slot[n] = e->area + e->offset[e->placed[n]] + e->place[n];
+    }
     free(g.edges);
     free(g.number);
     free(value);
@@ -1112,15 +1119,51 @@ static void find_branch_conditions(Emitter *e)
         const unsigned named = operands(ins->op);
         const uint32_t value[3] = { ins->a, ins->b, ins->c };
         for (unsigned i = 0; i < 3; ++i)
-            if ((named >> i & 1) && e->used[value[i]] < 2) ++e->used[value[i]];
+            if ((named >> i & 1) && e->used[value[i]] < 3) ++e->used[value[i]];
         for (uint32_t i = 0; i < ins->nargs; ++i)
-            if (e->used[ARG(ins, i)] < 2) ++e->used[ARG(ins, i)];
+            if (e->used[ARG(ins, i)] < 3) ++e->used[ARG(ins, i)];
     }
     for (uint32_t n = 1; n < e->ir->instructions; ++n) {
         const uint32_t next = INS(n).next;
         if (next && INS(next).op == P8I_BRANCH && INS(next).a == n && e->used[n] == 1 &&
             is_condition(&INS(n)))
             e->in_branch[n] = 1;
+    }
+}
+
+/* A block that only branches on the value its predecessors bring, as the join
+ * of "and" and "or" does: each predecessor that knows it decides itself. */
+static int is_join(const Emitter *e, uint32_t block)
+{
+    const P8Block *b = &e->ir->block[block];
+    const uint32_t phi = b->phis;
+    return phi && !INS(phi).next && b->first == b->last && INS(b->first).op == P8I_BRANCH &&
+           INS(b->first).a == phi && e->used[phi] == 1;
+}
+
+/* The value `from` brings to the join `to`. */
+static uint32_t brought(const Emitter *e, uint32_t from, uint32_t to)
+{
+    return ARG(&INS(e->ir->block[to].phis), pred_index(e, to, from));
+}
+
+static void find_threaded(Emitter *e)
+{
+    for (uint32_t b = 0; b < e->ir->blocks; ++b) {
+        for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next) {
+            const uint32_t next = INS(n).next;
+            if (!next || !is_condition(&INS(n))) continue;
+            const P8Ins *last = &INS(next);
+            if (last->op == P8I_JUMP && e->used[n] == 1 && is_join(e, last->a) &&
+                brought(e, b, last->a) == n) {
+                e->in_branch[n] = 1;
+                e->threaded[next] = 1;
+            } else if (last->op == P8I_BRANCH && last->a == n && e->used[n] == 2 && last->b != last->c &&
+                       ((is_join(e, last->b) && brought(e, b, last->b) == n) ||
+                        (is_join(e, last->c) && brought(e, b, last->c) == n))) {
+                e->in_branch[n] = 1;
+            }
+        }
     }
 }
 
@@ -1220,6 +1263,12 @@ static void emit_closure(Emitter *e, uint32_t n)
 /* The copies into the phis of "to" on the edge from "from". */
 static void edge(Emitter *e, uint32_t from, uint32_t to)
 {
+    const P8Ins *last = &INS(e->ir->block[from].last);
+    if (last->op == P8I_BRANCH && last->b != last->c && is_join(e, to) && brought(e, from, to) == last->a) {
+        const P8Ins *branch = &INS(e->ir->block[to].first);
+        edge(e, to, to == last->b ? branch->b : branch->c);
+        return;
+    }
     const uint32_t k = pred_index(e, to, from);
     unsigned copies = 0, i = 0;
 #define MOVES(p) \
@@ -1249,6 +1298,15 @@ static void emit_return(Emitter *e, uint32_t n)
     const uint32_t from = tuple_of(e, ins);
     const uint32_t fixed = ins->nargs - (from ? 1 : 0);
     if (e->cells) E("    p8_upval_close(R);\n");
+    if (!from && fixed <= 1) {
+        if (fixed) {
+            E("    base[0] = ");
+            val(e, ARG(ins, 0));
+            E(";\n");
+        }
+        E("    p8_top = old_top;\n    return %u;\n", fixed);
+        return;
+    }
     for (uint32_t i = 0; i < fixed; ++i) set(e, e->area + i, ARG(ins, i));
     E("    { const int n_ = %u%s;\n", fixed, from ? " + top" : "");
     E("      for (int i_ = 0; i_ < n_; i_++) base[i_] = R[%u + i_];\n", e->area);
@@ -1287,12 +1345,16 @@ static void emit_ins(Emitter *e, uint32_t n)
     case P8I_PICK:
         if (INS(ins->a).op == P8I_VARARG)
             E("    R[%u] = %u < nvar ? base[%u] : p8_k_nil;\n", d, ins->b, e->params + ins->b);
+        else if (e->placed[n])
+            E("    if (top <= %u) R[%u] = p8_k_nil;\n", ins->b, d);
         else
             E("    R[%u] = %u < top ? R[%u] : p8_k_nil;\n", d, ins->b,
               e->area + e->offset[ins->a] + ins->b);
         break;
     case P8I_CELL:
-        E("    p8_upval_close_one(&R[%u]);\n", d);
+        /* nothing is open yet on the way into the function */
+        if (ins->block != e->ir->function[e->function].first_block || e->ir->block[ins->block].npreds)
+            E("    p8_upval_close_one(&R[%u]);\n", d);
         set(e, d, ins->a);
         break;
     case P8I_LOAD:
@@ -1327,7 +1389,21 @@ static void emit_ins(Emitter *e, uint32_t n)
         val(e, ins->b);
         E(".u.n));\n");
         break;
-    case P8I_JUMP: edge(e, ins->block, ins->a); break;
+    case P8I_JUMP:
+        if (e->threaded[n]) {
+            const P8Block *to = &e->ir->block[ins->a];
+            const P8Ins *branch = &INS(to->first);
+            E("    if (");
+            condition(e, ARG(&INS(to->phis), pred_index(e, ins->a, ins->block)));
+            E(") {\n");
+            edge(e, ins->a, branch->b);
+            E("    } else {\n");
+            edge(e, ins->a, branch->c);
+            E("    }\n");
+        } else {
+            edge(e, ins->block, ins->a);
+        }
+        break;
     case P8I_BRANCH:
         E("    if (");
         if (e->in_branch[ins->a]) {
@@ -1358,7 +1434,7 @@ static int uses_call_area(const P8Ins *ins)
 /* A value only a call reads is computed where the call wants it, when nothing
  * on the way needs the call area. Results of calls stay out: writing one could
  * overwrite another that is still to be picked. */
-static void place_arguments(Emitter *e, uint32_t call)
+static void find_placed(Emitter *e, uint32_t call)
 {
     const P8Ins *ins = &INS(call);
     if (tuple_of(e, ins)) return;
@@ -1372,8 +1448,32 @@ static void place_arguments(Emitter *e, uint32_t call)
             continue;
         uint32_t n = def->next;
         while (n && n != call && !uses_call_area(&INS(n))) n = INS(n).next;
-        if (n == call) e->slot[v] = e->area + e->offset[call] + i;
+        if (n == call) {
+            e->placed[v] = call;
+            e->place[v] = i;
+        }
     }
+}
+
+/* A result read before anything else touches the call area stays where the
+ * call left it. */
+static void find_kept(Emitter *e, uint32_t pick)
+{
+    const P8Ins *ins = &INS(pick);
+    if (INS(ins->a).op != P8I_CALL || e->used[pick] != 1) return;
+    for (uint32_t n = ins->next; n; n = INS(n).next) {
+        /* a return lays its values out in the area one by one */
+        if (uses_call_area(&INS(n)) || INS(n).op == P8I_RETURN || e->placed[n]) {
+            /* a value computed in the area may still read it itself */
+            if (e->placed[n] && reads(e, &INS(n), pick)) break;
+            return;
+        }
+        if (reads(e, &INS(n), pick)) break;
+        if (!INS(n).next) return;
+    }
+    if (!ins->next) return;
+    e->placed[pick] = ins->a;
+    e->place[pick] = ins->b;
 }
 
 static void emit_function(Emitter *e, uint32_t index)
@@ -1382,6 +1482,14 @@ static void emit_function(Emitter *e, uint32_t index)
     e->function = index;
     place_picks(e);
     plan_tuples(e);
+    FOR_BLOCKS(b) {
+        for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next)
+            if (INS(n).op == P8I_CALL) find_placed(e, n);
+    }
+    FOR_BLOCKS(b) {
+        for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next)
+            if (INS(n).op == P8I_PICK) find_kept(e, n);
+    }
     assign_slots(e);
     if (e->failed) return;
 
@@ -1389,7 +1497,6 @@ static void emit_function(Emitter *e, uint32_t index)
     FOR_BLOCKS(b) {
         for (uint32_t n = e->ir->block[b].first; n; n = INS(n).next) {
             const P8Ins *ins = &INS(n);
-            if (ins->op == P8I_CALL) place_arguments(e, n);
             if (ins->op == P8I_CALL ||
                 ((ins->op == P8I_INDEX || ins->op == P8I_STORE) && !global_access(e, ins)))
                 e->point_of[n] = ++points;
@@ -1737,7 +1844,10 @@ int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitIn
     e->used = calloc(ir->instructions, 1);
     e->in_branch = calloc(ir->instructions, 1);
     e->in_place = calloc(ir->instructions, 1);
-    if (!e->in_place || !e->used || !e->in_branch || !e->shape_of || !e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
+    e->threaded = calloc(ir->instructions, 1);
+    e->placed = calloc(ir->instructions, sizeof *e->placed);
+    e->place = calloc(ir->instructions, sizeof *e->place);
+    if (!e->threaded || !e->placed || !e->place || !e->in_place || !e->used || !e->in_branch || !e->shape_of || !e->slot || !e->offset || !e->point_of || !e->expanded || !e->role) goto done;
 
     e->env_table = needs_env_table(e);
     if (!e->env_table) find_globals(e);
@@ -1745,6 +1855,7 @@ int p8_emit(const P8Tree *tree, const P8Scopes *scopes, P8Ir *ir, const P8EmitIn
     const unsigned warnings = scan_names(e);
     find_shapes(e);
     find_branch_conditions(e);
+    find_threaded(e);
     find_loads_in_place(e);
 
     FILE *functions = open_memstream(&body, &body_size);
@@ -1773,6 +1884,9 @@ done:
     free(e->used);
     free(e->in_branch);
     free(e->in_place);
+    free(e->threaded);
+    free(e->placed);
+    free(e->place);
     free(e->shape_of);
     free(e->shape);
     free(e->key_slot);
