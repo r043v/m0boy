@@ -48,10 +48,22 @@ static inline uint32_t spread4(unsigned nibble)
 }
 
 #if UINTPTR_MAX > UINT32_MAX
-/* The eight bits of a plane byte into eight bytes, bit 7 in the lowest: one multiplication. */
+/* Expand each plane byte once at compile time, bit 7 in the lowest byte. */
 static inline uint64_t spread8(unsigned byte)
 {
-    return (byte * UINT64_C(0x8040201008040201)) >> 7 & UINT64_C(0x0101010101010101);
+#define WS_EXPAND(n) (((n) * UINT64_C(0x8040201008040201)) >> 7 & UINT64_C(0x0101010101010101))
+#define WS_FOUR(n) WS_EXPAND(n), WS_EXPAND((n) + 1), WS_EXPAND((n) + 2), WS_EXPAND((n) + 3)
+#define WS_GROUP(n) WS_FOUR(n), WS_FOUR((n) + 4), WS_FOUR((n) + 8), WS_FOUR((n) + 12)
+    static const uint64_t table[256] = {
+        WS_GROUP(0), WS_GROUP(16), WS_GROUP(32), WS_GROUP(48),
+        WS_GROUP(64), WS_GROUP(80), WS_GROUP(96), WS_GROUP(112),
+        WS_GROUP(128), WS_GROUP(144), WS_GROUP(160), WS_GROUP(176),
+        WS_GROUP(192), WS_GROUP(208), WS_GROUP(224), WS_GROUP(240),
+    };
+#undef WS_GROUP
+#undef WS_FOUR
+#undef WS_EXPAND
+    return table[byte];
 }
 #endif
 
