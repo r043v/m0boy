@@ -808,8 +808,11 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
                 more += std::string(" && (((fl_ & 64u) != 0) == ") + (x.rep == 0xf3 ? "1" : "0") + ")";
                 body << "        " << lazy_need(64u) << "\n";
             }
+            /* the next iteration stays in the region: the label checks the step limit and,
+             * being a jump target, that the instruction still holds its translated bytes */
             body << "        if (" << more << ") { ip_ = " << ipx(in.addr)
-                 << "; repeated_ = 1; ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_); goto out; }\n";
+                 << "; repeated_ = 1; ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_); goto L_" << in.index
+                 << "; }\n";
         }
         body << "    }\n";
         finish_seq();

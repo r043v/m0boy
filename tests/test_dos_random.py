@@ -3,8 +3,8 @@
 
 Each synthetic LE program is a random sequence of translated 32-bit forms
 (ALU and carry chains, inc/dec, test, shifts and rotates, flags, memory
-loads/stores, movzx/movsx, xchg, push/pop, forward branches and a short
-counted loop).  The generated host is run natively and with --interp at
+loads/stores, movzx/movsx, xchg, push/pop, forward branches, REP string
+operations and a short counted loop).  The generated host is run natively and with --interp at
 several step budgets, including stops inside the loop: the printed state and
 image hashes and the 16 MiB RAM dump must be identical.  No game data is used.
 """
@@ -174,6 +174,32 @@ def random_program(seed: int):
                 op = rnd.choice([0x00, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38])
                 a.e(op, modrm_rr(r32(), r32()))  # 8-bit ALU r8,r8
 
+    def rep_string():
+        """REP MOVS/STOS/LODS/CMPS/SCAS of every size, both directions, source and destination overlapping."""
+        width = rnd.choice([1, 2, 4])
+        op = rnd.choice([0xA4, 0xAA, 0xAC, 0xA6, 0xAE]) + (width != 1)
+        prefix = rnd.choice([0xF3, 0xF2]) if op & 0xF6 == 0xA6 else 0xF3
+        count = rnd.randrange(0, 40)
+        backward = rnd.randrange(2)
+        start = DATA + 0x400 + rnd.randrange(0, 0x100)
+        a.e(0xB9, imm32(count))
+        a.e(0xBE, imm32(start))
+        a.e(0xBF, imm32(start + rnd.choice([-8, -4, -1, 0, 1, 4, 8, 0x100])))
+        if backward:
+            a.e(0xFD)                   # std
+        a.e(*([prefix] + ([0x66] if width == 2 else []) + [op]))
+        if backward:
+            a.e(0xFC)                   # cld
+
+    def rep_over_itself():
+        """REP STOSB that rewrites its own bytes: the next iteration must fetch the new ones."""
+        a.e(0xB0, 0x90)                                                 # mov al, nop
+        a.e(0xB9, imm32(rnd.randrange(2, 8)))
+        a.e(0xBF, imm32(a.here() + 5 - rnd.randrange(0, 3)))            # at or before the rep
+        a.e(0xF3, 0xAA)
+
+    a.e(0x1E)                           # push ds
+    a.e(0x07)                           # pop es: string destinations use the flat data segment
     # random register setup
     for r in regs:
         a.e(0xB8 + r, imm32(rnd.getrandbits(32)))
@@ -201,6 +227,11 @@ def random_program(seed: int):
             a.label(target)
         else:
             simple()
+
+    for _ in range(6):
+        rep_string()
+        simple()
+    rep_over_itself()
 
     # short counted loop: does not touch ECX inside
     counter = rnd.randrange(2, 12)
