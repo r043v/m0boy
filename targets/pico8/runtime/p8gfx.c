@@ -330,40 +330,77 @@ void p8_gfx_rrect(int x, int y, int w, int h, int r, int col, int fill)
 
 /* ---- sprites ---- */
 
-/* Eight opaque-or-transparent pixels at a time, colour 0 transparent: the
- * common case of spr() and map() with the default draw palette.  All in 32
- * bits: a sprite row is a word of eight nibbles, and at an odd x its last
- * pixel goes to a fifth screen byte. */
-static void tile_simple(unsigned n, int x, int y)
+/* Eight pixels of a row at once, as nibbles of a word: `value` holds their
+ * colours and `t` has the low bit of each nibble that is drawn.  At an odd x
+ * the last pixel goes to a fifth screen byte. */
+static inline void put_row(int x, int y, uint32_t value, uint32_t t)
+{
+    const unsigned shift = (unsigned)(x & 1) * 4u;
+    uint8_t *const d = &p8_screen[y * 64 + (x >> 1)];
+    if (shift && t >> 28) /* the pixel pushed out of the word */
+        d[4] = (uint8_t)((d[4] & 0xf0u) | value >> 28);
+    uint32_t mask = (t * 15u) << shift;
+    value <<= shift;
+    if (mask == 0xffffffffu && !((uintptr_t)d & 3u)) {
+        *(Word *)(void *)d = value;
+        return;
+    }
+    for (uint8_t *o = d; mask; mask >>= 8, value >>= 8, o++) {
+        const unsigned m = (unsigned)mask & 0xffu;
+        if (m == 0xffu) *o = (uint8_t)value;
+        else if (m) *o = (uint8_t)((*o & ~m) | ((unsigned)value & m));
+    }
+}
+
+/* the low bit of each nibble of w that is not zero */
+static inline uint32_t set_nibbles(uint32_t w)
+{
+    w |= w >> 1;
+    return (w | w >> 2) & 0x11111111u;
+}
+
+/* The low bits of the nibbles of a row at x that are inside the clip; zero
+ * when none is. */
+static inline uint32_t clip_row(int x)
+{
+    if (x + 8 <= p8g.clip_x0 || x >= p8g.clip_x1) return 0;
+    uint32_t keep = 0x11111111u;
+    if (x < p8g.clip_x0) keep &= 0xffffffffu << 4 * (p8g.clip_x0 - x);
+    if (x + 8 > p8g.clip_x1) keep &= 0xffffffffu >> 4 * (x + 8 - p8g.clip_x1);
+    return keep;
+}
+
+/* A whole sprite at its own size: the common case of spr() and map(). */
+static void tile(unsigned n, int x, int y, int flip_x, int flip_y)
 {
     const uint8_t *row = p8_cart + (n >> 4) * 512u + (n & 15u) * 4u;
     int y0 = p8g.clip_y0 - y, y1 = p8g.clip_y1 - y;
     if (y0 < 0) y0 = 0;
     if (y1 > 8) y1 = 8;
-    if (x + 8 <= p8g.clip_x0 || x >= p8g.clip_x1) return;
-    /* the pixels of the row that are inside the clip, as nibbles */
-    uint32_t keep = 0xffffffffu;
-    if (x < p8g.clip_x0) keep &= 0xffffffffu << 4 * (p8g.clip_x0 - x);
-    if (x + 8 > p8g.clip_x1) keep &= 0xffffffffu >> 4 * (x + 8 - p8g.clip_x1);
-    const unsigned shift = (unsigned)(x & 1) * 4u;
+    const uint32_t keep = clip_row(x);
+    if (!keep) return;
+    const int simple = p8g.pal_simple;
     for (int i = y0; i < y1; i++) {
-        uint32_t w = p8_rom_u32(row + i * 64) & keep;
-        if (!w) continue;
-        uint32_t t = w | w >> 1;
-        t = (t | t >> 2) & 0x11111111u;
-        uint32_t value = w << shift, mask = (t * 15u) << shift;
-        uint8_t *const d = &p8_screen[(y + i) * 64 + (x >> 1)];
-        if (shift && t >> 28) /* the pixel pushed out of the word */
-            d[4] = (uint8_t)((d[4] & 0xf0u) | w >> 28);
-        if (mask == 0xffffffffu && !((uintptr_t)d & 3u)) {
-            *(Word *)(void *)d = value;
-            continue;
+        uint32_t w = p8_rom_u32(row + (flip_y ? 7 - i : i) * 64);
+        if (flip_x) {
+            w = __builtin_bswap32(w);
+            w = (w >> 4 & 0x0f0f0f0fu) | (w << 4 & 0xf0f0f0f0u);
         }
-        for (uint8_t *o = d; mask; mask >>= 8, value >>= 8, o++) {
-            const unsigned m = (unsigned)mask & 0xffu;
-            if (m == 0xffu) *o = (uint8_t)value;
-            else if (m) *o = (uint8_t)((*o & ~m) | ((unsigned)value & m));
+        uint32_t t;
+        if (simple) t = set_nibbles(w); /* colour 0 transparent, the others themselves */
+        else {
+            uint32_t mapped = 0;
+            t = 0;
+            for (int k = 0; k < 32; k += 4) {
+                const unsigned c = p8g.pal_draw[w >> k & 15u];
+                if (c & 0x10u) continue;
+                mapped |= (uint32_t)(c & 15u) << k;
+                t |= 1u << k;
+            }
+            w = mapped;
         }
+        t &= keep;
+        if (t) put_row(x, y + i, w & t * 15u, t);
     }
 }
 
@@ -388,14 +425,18 @@ static void blit(int sx, int sy, int sw, int sh, int x, int y, int dw, int dh, i
     if (j0 < 0) j0 = 0;
     if (i1 > dw) i1 = dw;
     if (j1 > dh) j1 = dh;
-    for (int j = j0; j < j1; j++) {
-        const int down = (int)((int64_t)step_y * j >> 16);
+    /* the positions are summed: a 64-bit product for each pixel is slow */
+    int64_t along_y = (int64_t)step_y * j0;
+    const int64_t first_x = (int64_t)step_x * i0;
+    for (int j = j0; j < j1; j++, along_y += step_y) {
+        const int down = (int)(along_y >> 16);
         int v = back_y ? -down : down;
         v = sy + (flip_y ? height - 1 - v : v);
         if (wrap) v &= 127;
         else if ((unsigned)v >= 128u) continue;
-        for (int i = i0; i < i1; i++) {
-            const int across = (int)((int64_t)step_x * i >> 16);
+        int64_t along_x = first_x;
+        for (int i = i0; i < i1; i++, along_x += step_x) {
+            const int across = (int)(along_x >> 16);
             int u = back_x ? -across : across, line = v;
             u = sx + (flip_x ? width - 1 - u : u);
             if (wrap) {
@@ -423,7 +464,7 @@ void p8_gfx_spr(int n, int x, int y, int w, int h, int flip_x, int flip_y)
     P8_SCREEN_WRITE();
     x -= p8g.cam_x;
     y -= p8g.cam_y;
-    if (p8g.pal_simple && w == 8 && h == 8 && !flip_x && !flip_y) tile_simple((unsigned)n, x, y);
+    if (w == 8 && h == 8) tile((unsigned)n, x, y, flip_x, flip_y);
     else blit((n & 15) * 8, (n >> 4) * 8, w, h, x, y, w, h, flip_x, flip_y, 1);
 }
 
@@ -443,9 +484,7 @@ void p8_gfx_map(int celx, int cely, int sx, int sy, int cw, int ch, int layers)
         for (int i = i0; i < i1; i++) {
             const int n = p8_gfx_mget(celx + i, cely + j);
             if (!n || (layers && (p8_gfx_fget(n) & layers) != layers)) continue;
-            const int x = sx + i * 8, y = sy + j * 8;
-            if (p8g.pal_simple) tile_simple((unsigned)n, x, y);
-            else blit((n & 15) * 8, (n >> 4) * 8, 8, 8, x, y, 8, 8, 0, 0, 0);
+            tile((unsigned)n, sx + i * 8, sy + j * 8, 0, 0);
         }
 }
 
@@ -488,14 +527,12 @@ void p8_gfx_tline(int x0, int y0, int x1, int y1, uint32_t mx, uint32_t my, uint
 static void glyph(unsigned ch, int x, int y, unsigned col)
 {
     const uint8_t *const rows = font_map + (ch >> 4) * 512u + (ch & 15u) * 4u;
+    const uint32_t keep = clip_row(x);
+    if (!keep) return;
     for (int j = 0; j < 8; j++) {
-        uint32_t bits = p8_rom_u32(rows + j * 64);
-        for (int i = 0; bits; i++, bits >>= 4) {
-            if (!(bits & 15u)) continue;
-            const int px = x + i, py = y + j;
-            if (px >= p8g.clip_x0 && px < p8g.clip_x1 && py >= p8g.clip_y0 && py < p8g.clip_y1)
-                store(px, py, col);
-        }
+        if (y + j < p8g.clip_y0 || y + j >= p8g.clip_y1) continue;
+        const uint32_t t = set_nibbles(p8_rom_u32(rows + j * 64)) & keep;
+        if (t) put_row(x, y + j, t * col, t);
     }
 }
 

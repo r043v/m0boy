@@ -107,16 +107,21 @@ NATIVE(n_atan2)
     return one(base, (fix32_t)angle);
 }
 
+/* the root of x << 16, two bits of it at a time, in 32 bits: the remainder
+ * stays under twice the root */
 NATIVE(n_sqrt)
 {
     UNUSED;
     const fix32_t x = number(base, nargs, 0);
-    uint64_t rest = x > 0 ? (uint64_t)x << 16 : 0, root = 0;
-    for (uint64_t bit = 1ull << 46; bit; bit >>= 2) {
-        if (rest >= root + bit) {
-            rest -= root + bit;
-            root = (root >> 1) + bit;
-        } else root >>= 1;
+    uint32_t bits = x > 0 ? (uint32_t)x : 0, rest = 0, root = 0;
+    for (int i = 0; i < 24; i++) {
+        rest = rest << 2 | bits >> 30;
+        bits <<= 2;
+        root <<= 1;
+        if (rest > root * 2u) {
+            rest -= root * 2u + 1u;
+            root++;
+        }
     }
     return one(base, (fix32_t)root);
 }
@@ -1249,6 +1254,17 @@ NATIVE(n_poke) { UNUSED; return poke(base, nargs, 1); }
 NATIVE(n_poke2) { UNUSED; return poke(base, nargs, 2); }
 NATIVE(n_poke4) { UNUSED; return poke(base, nargs, 4); }
 
+/* The bytes of [a, a + length) when they are plain memory of one area, which
+ * the screen, the RAM and the upper half are.  The draw state and the cartridge
+ * data are not; nor is the cartridge, which may be in flash. */
+static uint8_t *plain(unsigned a, unsigned length)
+{
+    if (a >= 0x8000u) return a + length <= 0x10000u ? &mem_high[a - 0x8000u] : NULL;
+    if (a >= 0x6000u) return a + length <= 0x8000u ? &p8_screen[a - 0x6000u] : NULL;
+    if (a >= P8_CART_BYTES && a + length <= 0x5e00u) return &mem_ram[a - P8_CART_BYTES];
+    return NULL;
+}
+
 NATIVE(n_memcpy)
 {
     UNUSED;
@@ -1256,6 +1272,17 @@ NATIVE(n_memcpy)
     int length = A(2);
     if (length <= 0) return 0;
     if (length > 0x10000) length = 0x10000;
+    uint8_t *const d = plain(to, (unsigned)length);
+    if (d) {
+        const uint8_t *const s = plain(from, (unsigned)length);
+        const int cart = !s && from + (unsigned)length <= P8_CART_BYTES;
+        if (s || cart) {
+            if (to >= 0x6000u && to < 0x8000u) P8_SCREEN_WRITE();
+            if (s) memmove(d, s, (size_t)length);
+            else for (int i = 0; i < length; i++) d[i] = p8_rom_u8(&p8_cart[from + (unsigned)i]);
+            return 0;
+        }
+    }
     if (to <= from) for (int i = 0; i < length; i++) write8(to + (unsigned)i, read8(from + (unsigned)i));
     else for (int i = length - 1; i >= 0; i--) write8(to + (unsigned)i, read8(from + (unsigned)i));
     if (touches_cartdata(to, (unsigned)length)) save_cartdata();
@@ -1269,6 +1296,12 @@ NATIVE(n_memset)
     int length = A(2);
     if (length <= 0) return 0;
     if (length > 0x10000) length = 0x10000;
+    uint8_t *const d = plain(to, (unsigned)length);
+    if (d) {
+        if (to >= 0x6000u && to < 0x8000u) P8_SCREEN_WRITE();
+        memset(d, (int)(v & 255u), (size_t)length);
+        return 0;
+    }
     for (int i = 0; i < length; i++) write8(to + (unsigned)i, v);
     if (touches_cartdata(to, (unsigned)length)) save_cartdata();
     return 0;
