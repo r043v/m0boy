@@ -748,19 +748,9 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
     };
 
     auto emit_jcc = [&](unsigned code, bool mask16) {
-        unsigned mask;
-        switch (code) {
-        case 0: case 1: mask = 2048u; break;
-        case 2: case 3: mask = 1u; break;
-        case 4: case 5: mask = 64u; break;
-        case 6: case 7: mask = 1u | 64u; break;
-        case 8: case 9: mask = 128u; break;
-        case 10: case 11: mask = 4u; break;
-        case 12: case 13: mask = 128u | 2048u; break;
-        default: mask = 64u | 128u | 2048u; break;
-        }
+        const unsigned mask = x86::cond_flags(code);
         body << "    " << lazy_need(mask) << "\n";
-        emit_branch("dos_gen_cond(fl_, " + std::to_string(code) + "u)", mask16);
+        emit_branch("x86_gen_cond(fl_, " + std::to_string(code) + "u)", mask16);
     };
 
     if (x.string_op) {
@@ -834,8 +824,8 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
             Rm rm = prepare_rm(in, sw, pre);
             const std::string v = tmp();
             body << "    { uint32_t " << v << " = (uint32_t)(" << rm_read(in, rm, sw) << ");\n";
-            if (op == 0xbe) body << "      " << v << " = (uint32_t)dos_gen_sext(" << v << ", 1u);\n";
-            if (op == 0xbf) body << "      " << v << " = (uint32_t)dos_gen_sext(" << v << ", 2u);\n";
+            if (op == 0xbe) body << "      " << v << " = (uint32_t)x86_gen_sext(" << v << ", 8u);\n";
+            if (op == 0xbf) body << "      " << v << " = (uint32_t)x86_gen_sext(" << v << ", 16u);\n";
             body << "      " << reg_store(x.reg, ow, v) << "\n    }\n";
             finish_seq();
         } else if (op == 0xaf) {
@@ -945,7 +935,7 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
                 emit_branch(n + " != 0u", false);
             } else {                                  /* LOOPE (ZF) / LOOPNE (!ZF) */
                 body << "    " << lazy_need(64u) << "\n";
-                emit_branch(n + " != 0u && dos_gen_cond(fl_, " + (op == 0xe1 ? "4u)" : "5u)"), false);
+                emit_branch(n + " != 0u && x86_gen_cond(fl_, " + (op == 0xe1 ? "4u)" : "5u)"), false);
             }
         }
     } else if (op == 0x80 || op == 0x81 || op == 0x83) {

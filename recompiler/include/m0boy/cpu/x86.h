@@ -65,6 +65,12 @@ enum class Flow : uint8_t {
 };
 Flow flow(const Insn& x);
 
+/* FLAGS bits that condition `code` of Jcc / SETcc reads. */
+inline uint16_t cond_flags(unsigned code) {
+    static const uint16_t reads[8] = {2048, 1, 64, 1 | 64, 128, 4, 128 | 2048, 64 | 128 | 2048};
+    return reads[(code >> 1) & 7u];
+}
+
 /* `flat` selects the DOS 32-bit protected flat mode (prefixes 66/67/64/65,
  * 32-bit ModRM/SIB/displacements/immediates and the 0f subset); without it
  * the decoder keeps the V30MZ's 16-bit forms. */

@@ -87,6 +87,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                                                    "ws_flash.c", "ws_rtc.c", "ws_uart.c" };
         copy_template(tpl / "runtime" / "ws.h", src / "ws.h");
         copy_template(tpl / "runtime" / "ws_gen.h", src / "ws_gen.h");
+        copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "x86_gen.h", src / "x86_gen.h");
         for (const auto& name : runtime) copy_template(tpl / "runtime" / name, src / name);
         const std::vector<uint8_t> image(reinterpret_cast<const uint8_t*>(data.data()),
                                          reinterpret_cast<const uint8_t*>(data.data()) + rom_bytes);

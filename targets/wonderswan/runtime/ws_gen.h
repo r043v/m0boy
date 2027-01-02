@@ -7,6 +7,7 @@
 #define M0BOY_WS_GEN_H
 
 #include "ws.h"
+#include "x86_gen.h"
 
 #ifdef WS_NATIVE
 
@@ -63,13 +64,11 @@ static inline uint8_t ws_gen_rd8(Ws *ws, uint32_t address)
 
 static inline uint16_t ws_gen_rd16(Ws *ws, uint32_t address)
 {
-#ifdef WS_PORT
     /* One range check for a whole RAM word, including unaligned accesses.
      * Keep the two bus transactions at mapping and 20-bit boundaries. */
     address &= 0xfffffu;
     if (address + 1u < ws_gen_ram_size(ws))
         return (uint16_t)(ws->ram[address] | ((uint16_t)ws->ram[address + 1u] << 8));
-#endif
     uint16_t lo = ws_gen_rd8(ws, address);
     uint16_t hi = ws_gen_rd8(ws, (address + 1u) & 0xfffffu);
     return (uint16_t)(lo | (hi << 8));
@@ -179,19 +178,6 @@ static inline void ws_gen_out(Ws *ws, uint16_t port, bool word, uint32_t value)
 
 /* ---- flags: the interpreter's formulas, writing only live bits -------- */
 
-static inline int ws_gen_parity_even(uint32_t value)
-{
-#if defined(WS_PORT) && (defined(__GNUC__) || defined(__clang__))
-    return !__builtin_parity(value & 255u);
-#else
-    unsigned p = (unsigned)value & 255u;
-    p ^= p >> 4;
-    p ^= p >> 2;
-    p ^= p >> 1;
-    return !(p & 1u);
-#endif
-}
-
 static inline uint16_t ws_gen_flags_add(uint16_t fl, uint32_t left, uint32_t right,
                                         uint32_t raw, bool word, bool subtract,
                                         unsigned carry_in, uint16_t live)
@@ -218,7 +204,7 @@ static inline uint16_t ws_gen_flags_add(uint16_t fl, uint32_t left, uint32_t rig
     uint32_t result = raw & mask;
     if (m & WS_PF) {
         out &= (uint16_t)~WS_PF;
-        if (ws_gen_parity_even(result & 255u)) out |= WS_PF;
+        if (x86_gen_parity_even(result & 255u)) out |= WS_PF;
     }
     if (m & WS_ZF) {
         out &= (uint16_t)~WS_ZF;
@@ -242,7 +228,7 @@ static inline uint16_t ws_gen_flags_logic(uint16_t fl, uint32_t result, bool wor
     uint32_t r = result & mask;
     if (m & WS_PF) {
         out &= (uint16_t)~WS_PF;
-        if (ws_gen_parity_even(r & 255u)) out |= WS_PF;
+        if (x86_gen_parity_even(r & 255u)) out |= WS_PF;
     }
     if (m & WS_ZF) {
         out &= (uint16_t)~WS_ZF;
@@ -304,7 +290,7 @@ static inline uint32_t ws_gen_shift(uint16_t *fl, uint32_t value, unsigned count
                                                            : value ^ result;
     if (operation >= 4) {
         out &= (uint16_t)~m;
-        if ((m & WS_PF) && ws_gen_parity_even(result & 255u)) out |= WS_PF;
+        if ((m & WS_PF) && x86_gen_parity_even(result & 255u)) out |= WS_PF;
         if ((m & WS_ZF) && !result) out |= WS_ZF;
         if ((m & WS_SF) && (result & sign)) out |= WS_SF;
         if ((m & WS_CF) && carry) out |= WS_CF;
@@ -315,13 +301,6 @@ static inline uint32_t ws_gen_shift(uint16_t *fl, uint32_t value, unsigned count
     if (count == 1 && (m & WS_OF) && (overflow & sign)) out |= WS_OF;
     *fl = out;
     return result;
-}
-
-static inline int32_t ws_gen_signed_value(uint32_t value, unsigned bits)
-{
-    uint32_t sign = UINT32_C(1) << (bits - 1);
-    return (int32_t)(value & (sign - 1)) - (value & sign ? (int32_t)(sign - 1) : 0)
-           - ((value & sign) != 0);
 }
 
 static inline void ws_gen_push16_at(Ws *ws, uint16_t *sp, uint16_t ss, uint16_t value, WS_GEN_CLOCK)
@@ -395,7 +374,7 @@ static inline void ws_gen_decimal(uint16_t *fl, uint16_t *ax, bool subtract, boo
     unsigned overflow = flags & WS_OF;
     uint16_t new_flags = flags & (uint16_t)~WS_ARITH;
     uint32_t r = result & 255u;
-    if (ws_gen_parity_even(r)) new_flags |= WS_PF;
+    if (x86_gen_parity_even(r)) new_flags |= WS_PF;
     if (!r) new_flags |= WS_ZF;
     if (r & 0x80u) new_flags |= WS_SF;
     new_flags |= (uint16_t)(overflow | (adjust_low ? WS_AF : 0) |
@@ -428,8 +407,8 @@ static inline void ws_gen_div_at(Ws *ws, uint16_t *ax, uint16_t *dx, uint16_t *s
             }
         }
     } else if (!fault) {
-        int32_t numerator = ws_gen_signed_value(dividend, 2u * bits);
-        int32_t denominator = ws_gen_signed_value(value, bits);
+        int32_t numerator = (int32_t)x86_gen_sext(dividend, 2u * bits);
+        int32_t denominator = (int32_t)x86_gen_sext(value, bits);
         fault = numerator == INT32_MIN && denominator == -1;
         if (!fault) {
             int32_t quotient = numerator / denominator;

@@ -245,6 +245,7 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
         copy_template(tpl / "runtime" / "dos_assets.h", src / "dos_assets.h");
         copy_template(tpl / "runtime" / "dos_hash.h", src / "dos_hash.h");
         copy_template(tpl / "runtime" / "dos_gen.h", src / "dos_gen.h");
+        copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "x86_gen.h", src / "x86_gen.h");
         for (const char *name : {"m0_partial_cov.h", "m0_train.h"})
             copy_template(o.meta_templates.parent_path() / "common" / "runtime" / name, src / name);
         for (const char *name : {"dos_x86.c", "dos_le.c", "dos_services.c", "dos_stk.c", "dos_assets.c", "dos_memext.c"})

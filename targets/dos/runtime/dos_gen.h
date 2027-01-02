@@ -8,6 +8,7 @@
 #include <string.h>
 #include "dos_services.h"
 #include "dos_x86.h"
+#include "x86_gen.h"
 
 #ifdef DOS_GEN_NATIVE
 #if defined(__GNUC__)
@@ -110,34 +111,9 @@ static DOS_GEN_INLINE uint32_t dos_gen_alu(uint32_t *eflags, unsigned op, unsign
     result &= mask;
     if (!result) flags |= 64u;
     if (result & sign) flags |= 128u;
-#if defined(__GNUC__)
-    if (!__builtin_parity(result & 255u)) flags |= 4u;
-#else
-    unsigned parity = result & 255u;
-    parity ^= parity >> 4;
-    parity ^= parity >> 2;
-    parity ^= parity >> 1;
-    if (!(parity & 1u)) flags |= 4u;
-#endif
+    if (x86_gen_parity_even(result)) flags |= 4u;
     *eflags = flags;
     return result;
-}
-
-static DOS_GEN_INLINE int dos_gen_cond(uint32_t flags, unsigned code)
-{
-    const int signed_less = ((flags & 128u) != 0) != ((flags & 2048u) != 0);
-    int taken;
-    switch (code >> 1) {
-    case 0: taken = (flags & 2048u) != 0; break;
-    case 1: taken = (flags & 1u) != 0; break;
-    case 2: taken = (flags & 64u) != 0; break;
-    case 3: taken = (flags & (1u | 64u)) != 0; break;
-    case 4: taken = (flags & 128u) != 0; break;
-    case 5: taken = (flags & 4u) != 0; break;
-    case 6: taken = signed_less; break;
-    default: taken = signed_less || (flags & 64u) != 0; break;
-    }
-    return taken != ((code & 1u) != 0);
 }
 
 static DOS_GEN_INLINE int dos_gen_mem_ok(const DosX86 *cpu, unsigned seg, uint32_t offset, unsigned width)
@@ -148,15 +124,6 @@ static DOS_GEN_INLINE int dos_gen_mem_ok(const DosX86 *cpu, unsigned seg, uint32
     return 1;
 }
 
-
-static DOS_GEN_INLINE uint32_t dos_gen_sext(uint32_t value, unsigned width)
-{
-    const unsigned bits = width * 8u;
-    const uint32_t mask = bits == 32u ? 0xffffffffu : ((1u << bits) - 1u);
-    const uint32_t sign = 1u << (bits - 1u);
-    value &= mask;
-    return bits == 32u ? value : (value ^ sign) - sign;
-}
 
 /* The interpreter's shift() semantics, including its flag rules. */
 static DOS_GEN_INLINE uint32_t dos_gen_shift(uint32_t *eflags, unsigned op, unsigned width,
@@ -210,8 +177,8 @@ static DOS_GEN_INLINE void dos_gen_mul(uint32_t *eflags, unsigned width, uint32_
     const uint32_t mask = width == 4u ? 0xffffffffu : width == 2u ? 0xffffu : 0xffu;
     a &= mask;
     value &= mask;
-    uint64_t product = sign ? (uint64_t)((int64_t)(int32_t)dos_gen_sext(a, width) *
-                                         (int64_t)(int32_t)dos_gen_sext(value, width))
+    uint64_t product = sign ? (uint64_t)((int64_t)(int32_t)x86_gen_sext(a, width * 8u) *
+                                         (int64_t)(int32_t)x86_gen_sext(value, width * 8u))
                             : (uint64_t)a * value;
     *lo = (uint32_t)product & mask;
     *hi = (uint32_t)(product >> bits) & mask;
@@ -224,10 +191,10 @@ static DOS_GEN_INLINE uint32_t dos_gen_imul_r(uint32_t *eflags, unsigned width, 
 {
     const unsigned bits = width * 8u;
     const uint32_t mask = width == 4u ? 0xffffffffu : width == 2u ? 0xffffu : 0xffu;
-    const int64_t product = (int64_t)(int32_t)dos_gen_sext(a, width) *
-                            (int64_t)(int32_t)dos_gen_sext(b, width);
+    const int64_t product = (int64_t)(int32_t)x86_gen_sext(a, width * 8u) *
+                            (int64_t)(int32_t)x86_gen_sext(b, width * 8u);
     const uint32_t low = (uint32_t)product & mask;
-    const int overflow = product != (int32_t)dos_gen_sext(low, width);
+    const int overflow = product != (int32_t)x86_gen_sext(low, width * 8u);
     *eflags = (*eflags & ~(1u | 2048u)) | (overflow ? (1u | 2048u) : 0u);
     return low;
 }
@@ -250,7 +217,7 @@ static DOS_GEN_INLINE int dos_gen_div(unsigned width, uint32_t eax, uint32_t edx
     } else {
         const uint64_t signbit = UINT64_C(1) << (bits * 2u - 1u);
         const int64_t a = (int64_t)((numerator ^ signbit) - signbit);
-        const int64_t b = (int32_t)dos_gen_sext(value, width);
+        const int64_t b = (int32_t)x86_gen_sext(value, width * 8u);
         if (b == 0 || (a == (-INT64_C(9223372036854775807) - 1) && b == -1)) return 0;
         const int64_t q = a / b;
         const int64_t bound = INT64_C(1) << (bits - 1u);
@@ -307,13 +274,7 @@ static DOS_GEN_INLINE void dos_gen_lazy_eval(const DosGenLazy *d, unsigned mask,
         }
         if (mask & DOS_GEN_LAZY_PF) {
             f &= ~4u;
-#if defined(__GNUC__)
-            if (!__builtin_parity(r & 255u)) f |= 4u;
-#else
-            unsigned parity = r & 255u;
-            parity ^= parity >> 4; parity ^= parity >> 2; parity ^= parity >> 1;
-            if (!(parity & 1u)) f |= 4u;
-#endif
+            if (x86_gen_parity_even(r)) f |= 4u;
         }
         if (mask & DOS_GEN_LAZY_AF) {
             f &= ~16u;
@@ -330,13 +291,7 @@ static DOS_GEN_INLINE void dos_gen_lazy_eval(const DosGenLazy *d, unsigned mask,
         const uint32_t r = d->a;
         if (mask & DOS_GEN_LAZY_PF) {
             f &= ~4u;
-#if defined(__GNUC__)
-            if (!__builtin_parity(r & 255u)) f |= 4u;
-#else
-            unsigned parity = r & 255u;
-            parity ^= parity >> 4; parity ^= parity >> 2; parity ^= parity >> 1;
-            if (!(parity & 1u)) f |= 4u;
-#endif
+            if (x86_gen_parity_even(r)) f |= 4u;
         }
         if (mask & DOS_GEN_LAZY_ZF) { f &= ~64u; if (!r) f |= 64u; }
         if (mask & DOS_GEN_LAZY_SF) { f &= ~128u; if (r & sign) f |= 128u; }

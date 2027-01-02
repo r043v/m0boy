@@ -31,34 +31,7 @@ constexpr uint16_t WS_ARITH = WS_CF | WS_PF | WS_AF | WS_ZF | WS_SF | WS_OF;
 std::string hex16(uint32_t v) { char b[16]; snprintf(b, sizeof b, "0x%04X", v & 0xffffu); return b; }
 std::string hex32(uint32_t v) { char b[16]; snprintf(b, sizeof b, "0x%08Xu", v); return b; }
 
-uint16_t cond_reads(unsigned cc) {
-    switch (cc >> 1) {
-    case 0: return WS_OF;
-    case 1: return WS_CF;
-    case 2: return WS_ZF;
-    case 3: return WS_CF | WS_ZF;
-    case 4: return WS_SF;
-    case 5: return WS_PF;
-    case 6: return WS_SF | WS_OF;
-    default: return WS_ZF | WS_SF | WS_OF;
-    }
-}
-
-std::string cond_expr(unsigned cc) {
-    const bool inv = (cc & 1) != 0;
-    std::string e;
-    switch (cc >> 1) {
-    case 0: e = "(fl_ & WS_OF) != 0"; break;
-    case 1: e = "(fl_ & WS_CF) != 0"; break;
-    case 2: e = "(fl_ & WS_ZF) != 0"; break;
-    case 3: e = "(fl_ & (WS_CF | WS_ZF)) != 0"; break;
-    case 4: e = "(fl_ & WS_SF) != 0"; break;
-    case 5: e = "(fl_ & WS_PF) != 0"; break;
-    case 6: e = "((fl_ & WS_SF) != 0) != ((fl_ & WS_OF) != 0)"; break;
-    default: e = "((fl_ & WS_ZF) != 0) || (((fl_ & WS_SF) != 0) != ((fl_ & WS_OF) != 0))"; break;
-    }
-    return inv ? "!(" + e + ")" : e;
-}
+std::string cond_expr(unsigned cc) { return "x86_gen_cond(fl_, " + std::to_string(cc) + "u)"; }
 
 unsigned disp_bytes(uint8_t mod, uint8_t rm) {
     if (mod == 1) return 1;
@@ -399,7 +372,7 @@ void Emitter::analyze(Ins& in) const {
     else if (op >= 0x40 && op <= 0x4f) { clocks = 1; fw = WS_PF | WS_AF | WS_ZF | WS_SF | WS_OF; }
     else if (op >= 0x50 && op <= 0x5f) clocks = 1;
     else if (op >= 0x70 && op <= 0x7f) {
-        fr = cond_reads(op & 15);
+        fr = x86::cond_flags(op & 15);
         in.clocks_not_taken = (uint16_t)(1 + x.seg_prefixes + x.lock_prefixes);
         in.clocks_taken = (uint16_t)(3 + x.seg_prefixes + x.lock_prefixes);
         clocks = in.clocks_taken;
@@ -1383,11 +1356,11 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
                 if (w) o << " dx_ = (uint16_t)((" << prod << ") >> 16);";
             } else {
                 std::string sv = tmp(), sr = tmp();
-                o << " int32_t " << sv << " = ws_gen_signed_value(" << acc << ", " << bits << ");"
-                  << " int32_t " << sr << " = ws_gen_signed_value(" << v << ", " << bits << ");"
+                o << " int32_t " << sv << " = (int32_t)x86_gen_sext(" << acc << ", " << bits << ");"
+                  << " int32_t " << sr << " = (int32_t)x86_gen_sext(" << v << ", " << bits << ");"
                   << " int32_t " << prod << " = " << sv << " * " << sr << ";";
                 if (need)
-                    o << " fl_ = ws_gen_flags_mul(fl_, " << prod << " != ws_gen_signed_value("
+                    o << " fl_ = ws_gen_flags_mul(fl_, " << prod << " != (int32_t)x86_gen_sext("
                       << prod << ", " << bits << "), " << need << "u);";
                 o << " ax_ = (uint16_t)" << prod << ";";
                 if (w) o << " dx_ = (uint16_t)(((uint32_t)" << prod << ") >> 16);";
