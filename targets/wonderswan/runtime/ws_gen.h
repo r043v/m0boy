@@ -63,6 +63,13 @@ static inline uint8_t ws_gen_rd8(Ws *ws, uint32_t address)
 
 static inline uint16_t ws_gen_rd16(Ws *ws, uint32_t address)
 {
+#ifdef WS_PORT
+    /* One range check for a whole RAM word, including unaligned accesses.
+     * Keep the two bus transactions at mapping and 20-bit boundaries. */
+    address &= 0xfffffu;
+    if (address + 1u < ws_gen_ram_size(ws))
+        return (uint16_t)(ws->ram[address] | ((uint16_t)ws->ram[address + 1u] << 8));
+#endif
     uint16_t lo = ws_gen_rd8(ws, address);
     uint16_t hi = ws_gen_rd8(ws, (address + 1u) & 0xfffffu);
     return (uint16_t)(lo | (hi << 8));
@@ -172,11 +179,15 @@ static inline void ws_gen_out(Ws *ws, uint16_t port, bool word, uint32_t value)
 
 static inline int ws_gen_parity_even(uint32_t value)
 {
+#if defined(WS_PORT) && (defined(__GNUC__) || defined(__clang__))
+    return !__builtin_parity(value & 255u);
+#else
     unsigned p = (unsigned)value & 255u;
     p ^= p >> 4;
     p ^= p >> 2;
     p ^= p >> 1;
     return !(p & 1u);
+#endif
 }
 
 static inline uint16_t ws_gen_flags_add(uint16_t fl, uint32_t left, uint32_t right,
