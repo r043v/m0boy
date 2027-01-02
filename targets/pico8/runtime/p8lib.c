@@ -387,19 +387,44 @@ NATIVE(n_type)
     return text(base, name, strlen(name));
 }
 
+/* hexadecimal and decimal digits without printf, which brings the C
+ * library's formatter and its allocator into the console firmware */
+static char *put_hex(char *out, uint32_t v, int digits)
+{
+    while (digits--) *out++ = "0123456789abcdef"[v >> (digits * 4) & 15u];
+    return out;
+}
+
+static char *put_int(char *out, int32_t v)
+{
+    char digits[10];
+    uint32_t u = v < 0 ? 0u - (uint32_t)v : (uint32_t)v;
+    int n = 0;
+    if (v < 0) *out++ = '-';
+    do { digits[n++] = (char)('0' + u % 10u); u /= 10u; } while (u);
+    while (n) *out++ = digits[--n];
+    return out;
+}
+
 /* the text of a value: into `out` (24 bytes) unless it is already a string */
 static const char *shown(Val v, int flags, char *out, size_t *length)
 {
+    char *end = out;
     switch (v.t) {
     case P8_NUM: {
         const uint32_t raw = (uint32_t)v.u.n;
-        int n;
-        if ((flags & 3) == 3) n = snprintf(out, 24, "0x%08x", (unsigned)raw);
-        else if (flags & 1) n = snprintf(out, 24, "0x%04x.%04x", (unsigned)(raw >> 16), (unsigned)(raw & 0xffffu));
-        else if (flags & 2) n = snprintf(out, 24, "%ld", (long)v.u.n);
-        else n = p8_fix_to_str(out, v.u.n);
-        *length = (size_t)n;
-        return out;
+        if (flags & 1) {
+            *end++ = '0';
+            *end++ = 'x';
+            if (flags & 2) end = put_hex(end, raw, 8);
+            else {
+                end = put_hex(end, raw >> 16, 4);
+                *end++ = '.';
+                end = put_hex(end, raw & 0xffffu, 4);
+            }
+        } else if (flags & 2) end = put_int(end, (int32_t)v.u.n);
+        else end += p8_fix_to_str(out, v.u.n);
+        break;
     }
     case P8_STR:
         *length = v.u.s->len;
@@ -410,11 +435,17 @@ static const char *shown(Val v, int flags, char *out, size_t *length)
         return s;
     }
     default: {
-        const int n = v.t == P8_NIL ? snprintf(out, 24, "[nil]") : snprintf(out, 24, "[%s]", type_name(v.t));
-        *length = (size_t)n;
-        return out;
+        const char *const s = v.t == P8_NIL ? "nil" : type_name(v.t);
+        const size_t n = strlen(s);
+        *end++ = '[';
+        memcpy(end, s, n);
+        end += n;
+        *end++ = ']';
+        break;
     }
     }
+    *length = (size_t)(end - out);
+    return out;
 }
 
 NATIVE(n_tostr)

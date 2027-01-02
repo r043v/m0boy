@@ -272,14 +272,16 @@ const char *p8_gets_p(Val *d, const Val *t, const Str *k, unsigned slot);
 /* a field a record holds is read in line: no call, no search */
 __attribute__((always_inline)) static inline int p8_fld(Val *d, const Val *t, const Str *k, unsigned slot) {
     if (t->t == P8_TAB && SHAPED(t->u.t)) {
-        const Node *const node = t->u.t->node;
-        const uintptr_t *const rec = (const uintptr_t *)node - ((const uint16_t *)(const void *)node)[-1];
-        const P8Shape *const s = &p8_shapes[*(const uint8_t *)rec];
+        const uint8_t *const rec = (const uint8_t *)(const void *)t->u.t->node; /* a record's prefix */
+        const P8Shape *const s = &p8_shapes[rec[0]];
         const unsigned n = s->n;
         if (slot < n && s->keys[slot] == k) {
-            const VU *const values = (const VU *)(rec + 1);
-            const unsigned type = ((const uint8_t *)(values + n))[slot];
-            if (type != P8_NIL) { d->u = values[slot]; d->t = type; return 1; }
+            const unsigned type = rec[2 + slot];
+            if (type != P8_NIL) { /* the values follow the types, aligned */
+                d->u = ((const VU *)(const void *)(rec + ((2u + n + sizeof(VU) - 1u) & ~(sizeof(VU) - 1u))))[slot];
+                d->t = type;
+                return 1;
+            }
         }
     }
     return 0;

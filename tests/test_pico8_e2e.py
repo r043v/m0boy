@@ -48,6 +48,8 @@ function _init()
  msg="hello"
  -- methods: any wrong answer changes the picture
  if not check_methods() then msg="bad" end
+ if tostr(-1.5,1)~="0xfffe.8000" or tostr(3.25,3)~="0x00034000" or
+    tostr(-32768,2)~="-2147483648" or tostr(nil)..tostr({})~="[nil][table]" then msg="bad" end
 end
 function counter(n)
  local o={}
