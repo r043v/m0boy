@@ -11,6 +11,7 @@
 
 /* Opt-in APU exchange trace (DEEPEEL_SNES_APU_TRACE=path), never on by default. */
 FILE *snes_apu_trace_fp;
+uint8_t snes_apu_port_unread;
 static void snes_apu_trace_open(void) {
     static int tried;
     if (tried) return;
@@ -253,6 +254,9 @@ uint8_t snes_sound_exchange(unsigned port, int send, uint8_t value) {
     snes_apu_sync_access(send);
     if (send) {
         machine.smp.ports_in[port] = value;
+        snes_apu_port_unread |= (uint8_t)(1u << port);
+        FILE *tf = snes_apu_trace_file();
+        if (tf) fprintf(tf, "W f=%u p=%u v=%02x\n", machine.frames, port, value);
         snes_sound_command(port, value);
     }
     snes_smp_coro_grant();
@@ -520,6 +524,7 @@ static void io_write(uint16_t at, uint8_t v) {
     if (at >= 0x2140 && at <= 0x217f) {
         if (!machine.s9x_idle_skip) snes_apu_sync_access(1);
         snes_smp_port_write(at & 3, v);
+        snes_apu_port_unread |= (uint8_t)(1u << (at & 3));
         snes_smp_coro_grant();   /* the driver consumes the byte right here */
         {
             FILE *tf = snes_apu_trace_file();

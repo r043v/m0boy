@@ -179,6 +179,7 @@ uint8_t smp_read_special(uint16_t at) {
             }
             {
                 const uint8_t pv = machine.smp.ports_in[at & 3];
+                snes_apu_port_unread &= (uint8_t)~(1u << (at & 3));
                 smp_park_note(at, pv);
                 smp_portread_note(at, pv);
                 return pv;
@@ -231,6 +232,13 @@ static void smp_control(uint8_t v) {
              * (apu.cpp S9xSetAPUControl) */
             if (machine.s9x_idle_skip) s->ram[0xFD + t] = 0;
         }
+    /* `desync ports`: a command cleared by $F1 before the driver read it */
+    FILE *tf = v & 0x30 ? snes_apu_trace_file() : NULL;
+    if (tf && !machine.s9x_idle_skip)
+        for (unsigned n = 0; n < 4; n++)
+            if ((v & (n < 2 ? 0x10u : 0x20u)) && (snes_apu_port_unread >> n & 1u) && s->ports_in[n])
+                fprintf(tf, "L f=%u p=%u v=%02x\n", machine.frames, n, s->ports_in[n]);
+    if (v & 0x30) snes_apu_port_unread &= (uint8_t)~((v & 0x10 ? 3u : 0u) | (v & 0x20 ? 12u : 0u));
     if (v & 0x10) {
         s->ports_in[0] = s->ports_in[1] = 0;
         /* snes9x clears the A-RAM latches too (apu.cpp S9xSetAPUControl);
@@ -1346,6 +1354,7 @@ static uint32_t smp_skip_port_poll(snes_smp_t *s, int64_t *debt, int64_t den) {
     if ((br != 0xD0 && br != 0xF0) || rel != 0xFB) return 0;
     if (port < 0xF4 || port > 0xF7) return 0;
     const uint8_t val = machine.smp.ports_in[port & 3];
+    snes_apu_port_unread &= (uint8_t)~(1u << (port & 3));
     const int taken = br == 0xD0 ? val != imm : val == imm;
     if (!taken) return 0;
     const unsigned c1 = smp_instruction_cycles(0x78);

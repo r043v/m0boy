@@ -833,6 +833,8 @@ static inline uint8_t snes_bus_read_fast(uint32_t at) {
 /* the harness's trace hooks, for a build with -DSNES_TRACE */
 void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx);
 extern FILE *snes_apu_trace_fp;
+/* input ports the CPU wrote and the S-SMP has not read yet, one bit each */
+extern uint8_t snes_apu_port_unread;
 static inline FILE *snes_apu_trace_file(void) {
     if (__builtin_expect(snes_apu_trace_fp == NULL || snes_quiet, 1)) return NULL;
     return snes_apu_trace_fp;
