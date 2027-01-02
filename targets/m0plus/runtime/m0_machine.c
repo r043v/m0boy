@@ -37,11 +37,15 @@ static uint32_t scs_word(M0Machine *m, uint32_t address) {
     case 0xe000ed00u: return 0x410cc601u;                               /* CPUID: Cortex-M0+ r0p1 */
     case 0xe000ed04u: {
         /* VECTPENDING: the pending, enabled exception, PRIMASK or not */
-        M0Machine as_taken = *m;
-        as_taken.cpu.primask = 0; as_taken.cpu.exception = 0; as_taken.cpu.fault = 0;
+        /* in place: a copy of the whole machine on every ICSR read dominated
+         * the run time of real firmware */
+        const M0Cpu cpu = m->cpu;
+        m->cpu.primask = 0; m->cpu.exception = 0; m->cpu.fault = 0;
+        const uint32_t pending = m0_machine_pending_exception(m);
+        m->cpu = cpu;
         return (m->systick_pending ? 1u << 26 : 0) | (m->pendsv_pending ? 1u << 28 : 0) |
                ((m->nvic_pending & m->nvic_enable) ? 1u << 22 : 0) |
-               (uint32_t)m0_machine_pending_exception(&as_taken) << 12 | m->cpu.exception;
+               pending << 12 | m->cpu.exception;
     }
     case 0xe000ed1cu: return (uint32_t)m->svcall_priority << 24;
     case 0xe000ed08u: return m->cpu.vector_base;
