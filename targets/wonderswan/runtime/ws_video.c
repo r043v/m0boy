@@ -130,12 +130,22 @@ typedef struct { __m128i lo, hi; } Palette;
 
 static void mono_palettes(const Ws *ws, Palette palettes[16])
 {
-    for (unsigned p = 0; p < 16; ++p) {
-        uint32_t shades = 0;
-        for (unsigned color = 0; color < 4; ++color)
-            shades |= (uint32_t)palette_darkness(ws, p, color) << (8 * color);
-        palettes[p].lo = _mm_cvtsi32_si128((int)shades);
-        palettes[p].hi = _mm_setzero_si128();
+    /* Unpack the eight shades once. Each shuffle resolves four palettes. */
+    const __m128i mask = _mm_set1_epi8(7);
+    int packed;
+    memcpy(&packed, ws->display + 0x1c, sizeof(packed));
+    const __m128i d = _mm_cvtsi32_si128(packed);
+    const __m128i shades = _mm_and_si128(_mm_unpacklo_epi8(d, _mm_srli_epi16(d, 4)), _mm_set1_epi8(15));
+    for (unsigned p = 0; p < 16; p += 4) {
+        const __m128i entries = _mm_loadl_epi64((const __m128i *)(ws->display + 0x20 + p * 2));
+        const __m128i indices = _mm_unpacklo_epi8(entries, _mm_srli_epi16(entries, 4));
+        const __m128i colors = _mm_shuffle_epi8(shades, _mm_and_si128(indices, mask));
+        palettes[p].lo = colors;
+        palettes[p + 1].lo = _mm_srli_si128(colors, 4);
+        palettes[p + 2].lo = _mm_srli_si128(colors, 8);
+        palettes[p + 3].lo = _mm_srli_si128(colors, 12);
+        for (unsigned i = 0; i < 4; ++i)
+            palettes[p + i].hi = _mm_setzero_si128();
     }
 }
 
@@ -170,7 +180,10 @@ static inline __m128i row_select(__m128i keep, __m128i old, __m128i drawn)
 typedef struct { char none; } Palette;
 #endif
 
-static void draw_screen(const Ws *ws, unsigned vm, unsigned screen, unsigned line,
+#if WS_ROW_SIMD && (defined(__GNUC__) || defined(__clang__))
+__attribute__((always_inline))
+#endif
+static inline void draw_screen(const Ws *ws, unsigned vm, unsigned screen, unsigned line,
                         const Palette *mono, Pixel pixels[WS_WIDTH])
 {
     const uint8_t *io = ws->display;
@@ -324,8 +337,15 @@ static void render(const Ws *ws, unsigned line, Pixel pixels[WS_WIDTH])
         }
 #endif
         for (unsigned screen = 0; screen < 2; ++screen)
-            if (ws->display[0] & (1u << screen))
-                draw_screen(ws, vm, screen, line, mono, pixels);
+            if (ws->display[0] & (1u << screen)) {
+#if WS_ROW_SIMD
+                /* Specialize the tile loop once per layer, outside the hot path. */
+                if (!vm)
+                    draw_screen(ws, 0, screen, line, mono, pixels);
+                else
+#endif
+                    draw_screen(ws, vm, screen, line, mono, pixels);
+            }
         if (ws->display[0] & 4)
             draw_sprites(ws, vm, line, mono, pixels);
     }
